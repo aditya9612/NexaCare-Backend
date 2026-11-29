@@ -365,15 +365,13 @@ class AppointmentService:
             appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
             hospital_id=hospital_id,
         )
-        ipd = await self.repo.count_all(
+        ipd = await self.repo.count_ipd(
             patient_id=effective_patient_id, doctor_id=doctor_id, department_id=department_id,
-            appointment_type="IPD",
             appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
             hospital_id=hospital_id,
         )
-        opd = await self.repo.count_all(
+        opd = await self.repo.count_opd(
             patient_id=effective_patient_id, doctor_id=doctor_id, department_id=department_id,
-            appointment_type="OPD",
             appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
             hospital_id=hospital_id,
         )
@@ -708,6 +706,17 @@ class AppointmentService:
                 appointment.queue_status = "COMPLETED"
         elif appointment.appointment_status in (AppointmentStatus.NO_SHOW, "No Show", "no-show", "no_show"):
             appointment.queue_status = "SKIPPED"
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)
@@ -755,6 +764,17 @@ class AppointmentService:
         appointment.appointment_status = AppointmentStatus.PENDING
         if data.notes:
             appointment.notes = data.notes
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("reschedule", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -812,6 +832,17 @@ class AppointmentService:
         appointment.queue_status = "CANCELLED"
         if data.reason:
             appointment.notes = data.reason
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("cancel", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -870,6 +901,17 @@ class AppointmentService:
             raise BadRequestException("Cannot confirm a no-show appointment")
             
         appointment.appointment_status = AppointmentStatus.CONFIRMED
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("confirm", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         await self._notify_confirmation_safely(appointment, user_id)
@@ -1036,9 +1078,14 @@ class AppointmentService:
         pending_count = sum(1 for a in items if (a.appointment_status or "").lower() == "pending")
         confirmed_count = sum(1 for a in items if (a.appointment_status or "").lower() == "confirmed")
         in_progress_count = sum(1 for a in items if (a.appointment_status or "").lower() in ("in-progress", "in_progress") or (a.queue_status or "").upper() in ("CALLED", "IN_PROGRESS", "IN_CONSULTATION"))
-        admitted_count = sum(1 for a in items if (a.admission_status or "").lower() in ("admitted", "admit recommended", "admit-recommended"))
-        ipd_count = sum(1 for a in items if (a.appointment_type or "").upper() in ("IPD", "EMERGENCY"))
-        opd_count = sum(1 for a in items if (a.appointment_type or "").upper() == "OPD")
+        admitted_count = sum(1 for a in items if (a.admission_status or "").strip().lower() in ("admitted", "admit recommended", "admit-recommended", "admit_recommended") or getattr(a, "admission_recommended", False) is True)
+        is_ipd_item = lambda a: (
+            (a.admission_status or "").strip().lower() in ("admitted", "admit recommended", "admit-recommended", "admit_recommended")
+            or (a.appointment_type or "").strip().upper() in ("IPD", "EMERGENCY")
+            or getattr(a, "admission_recommended", False) is True
+        )
+        ipd_count = sum(1 for a in items if is_ipd_item(a))
+        opd_count = sum(1 for a in items if not is_ipd_item(a))
 
         return {
             "items": items,
@@ -1940,6 +1987,17 @@ class AppointmentService:
         appointment.triage_level = data.triage_level
         if data.triage_notes is not None:
             appointment.triage_notes = data.triage_notes
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_triage", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)
@@ -1964,6 +2022,17 @@ class AppointmentService:
             appointment.referral_reason = data.referral_reason
         if data.notes:
             appointment.notes = f"{appointment.notes or ''}\n[Disposition Notes]: {data.notes}".strip()
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_disposition", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)

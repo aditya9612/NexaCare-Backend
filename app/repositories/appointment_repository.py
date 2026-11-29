@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -91,6 +91,64 @@ class AppointmentRepository:
             search=search,
             hospital_id=hospital_id,
         )
+        return await self.db.scalar(query) or 0
+
+    async def count_ipd(
+        self,
+        patient_id: int | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        appointment_date: date | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        hospital_id: int | None = None,
+    ) -> int:
+        query = select(func.count(func.distinct(Appointment.id))).select_from(Appointment)
+        query = self._apply_filters(
+            query=query,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            appointment_date=appointment_date,
+            start_date=start_date,
+            end_date=end_date,
+            hospital_id=hospital_id,
+        )
+        is_ipd_cond = or_(
+            func.coalesce(func.lower(Appointment.appointment_type), "").in_(["ipd", "emergency"]),
+            func.coalesce(func.lower(Appointment.admission_status), "").in_(["admitted", "admit-recommended", "admit recommended", "admit_recommended"]),
+            func.coalesce(Appointment.admission_recommended, False).is_(True),
+        )
+        query = query.where(is_ipd_cond)
+        return await self.db.scalar(query) or 0
+
+    async def count_opd(
+        self,
+        patient_id: int | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        appointment_date: date | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        hospital_id: int | None = None,
+    ) -> int:
+        query = select(func.count(func.distinct(Appointment.id))).select_from(Appointment)
+        query = self._apply_filters(
+            query=query,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            appointment_date=appointment_date,
+            start_date=start_date,
+            end_date=end_date,
+            hospital_id=hospital_id,
+        )
+        is_ipd_cond = or_(
+            func.coalesce(func.lower(Appointment.appointment_type), "").in_(["ipd", "emergency"]),
+            func.coalesce(func.lower(Appointment.admission_status), "").in_(["admitted", "admit-recommended", "admit recommended", "admit_recommended"]),
+            func.coalesce(Appointment.admission_recommended, False).is_(True),
+        )
+        query = query.where(not_(is_ipd_cond))
         return await self.db.scalar(query) or 0
 
     def _apply_filters(

@@ -874,6 +874,18 @@ class PatientService:
                 return phone_clean
             return "-"
 
+        from datetime import timezone, timedelta
+        ist_tz = timezone(timedelta(hours=5, minutes=30))
+
+        def format_datetime_ist(dt) -> str:
+            if not dt:
+                return ""
+            if isinstance(dt, datetime):
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
+            return str(dt)
+
         nurse_id = None
         if current_user and current_user.role and current_user.role.name.lower() == "nurse":
             from app.models.nurse_model import Nurse
@@ -935,8 +947,7 @@ class PatientService:
             ws.cell(row=2, column=1, value=" | ".join(sub_info) if sub_info else "Patient Management System").font = Font(size=9, italic=True, color="475569")
 
             # Row 3: Patients Report + Generated timestamp
-            from app.utils.helpers import utc_now
-            gen_time = utc_now().strftime("%Y-%m-%d %H:%M:%S")
+            gen_time = datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
             ws.cell(row=3, column=1, value=f"PATIENTS REPORT  |  Total Records: {len(patients)}  |  Generated At: {gen_time}").font = Font(size=10, bold=True, color="1E293B")
 
             # Embed logo if available (preserve aspect ratio and anchor neatly in top header)
@@ -996,7 +1007,7 @@ class PatientService:
                     format_full_address(p.address, p.city, p.state, p.pincode),
                     format_emergency_contact(p.emergency_contact_name, p.emergency_contact_number, "\n"),
                     p.diagnosis or "",
-                    p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at)
+                    format_datetime_ist(p.created_at)
                 ]
                 for col_idx, val in enumerate(row, start=1):
                     cell = ws.cell(row=row_idx, column=col_idx, value=sanitize_excel_cell(val))
@@ -1061,7 +1072,7 @@ class PatientService:
                     "weight": p.weight if p.weight is not None else "-",
                     "blood_pressure": p.blood_pressure or "-",
                     "emergency_contact": format_emergency_contact(p.emergency_contact_name, p.emergency_contact_number, "<br/>"),
-                    "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at),
+                    "created_at": format_datetime_ist(p.created_at),
                 })
 
             pdf_logo_src = None
@@ -1080,7 +1091,7 @@ class PatientService:
 
             html_content = template.render(
                 patients=formatted_patients,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S"),
                 hospital_name=hospital_name,
                 hospital_address=hospital_address,
                 hospital_phone=hospital_phone,

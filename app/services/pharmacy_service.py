@@ -515,6 +515,8 @@ class PharmacyService:
         page: int = 1,
         size: int = 20,
         status: str | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
         doctor_id: int | None = None,
         patient_id: int | None = None,
         appointment_id: int | None = None,
@@ -525,6 +527,16 @@ class PharmacyService:
         current_user: Any | None = None,
     ):
         hospital_id = resolve_tenant_id(current_user)
+
+        if prescription_status is not None and prescription_status.strip():
+            clean_status = prescription_status.strip().lower()
+            if clean_status not in ("active", "completed"):
+                raise BadRequestException("Invalid prescription_status. Must be 'active' or 'completed'")
+            prescription_status = clean_status
+        else:
+            prescription_status = None
+
+        search = search.strip() if search and search.strip() else None
 
         # Validate doctor_id against tenant hospital
         if doctor_id is not None:
@@ -551,6 +563,8 @@ class PharmacyService:
             skip=skip,
             limit=size,
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -562,6 +576,8 @@ class PharmacyService:
         )
         total = await self.prescription_repo.count_all(
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -580,6 +596,8 @@ class PharmacyService:
             start_date=start_date,
             end_date=end_date,
             hospital_id=hospital_id,
+            prescription_status=prescription_status,
+            search=search,
         )
         pages = math.ceil(total / size) if size else 0
 

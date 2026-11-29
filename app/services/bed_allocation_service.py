@@ -721,6 +721,17 @@ class BedAllocationService:
         if patient_app:
             patient_app.admission_status = AdmissionStatus.DISCHARGED
 
+        from app.models.nurse_model import NursePatientAssignment
+        from sqlalchemy import update
+        await self.db.execute(
+            update(NursePatientAssignment)
+            .where(
+                NursePatientAssignment.patient_id == patient_id,
+                NursePatientAssignment.status == "Active",
+            )
+            .values(status="Inactive")
+        )
+
         await self.db.flush()
 
         log = BedActivityLog(

@@ -1448,6 +1448,19 @@ class DischargeService:
             discharge.appointment.appointment_status = AppointmentStatus.COMPLETED
             discharge.appointment.check_out_time = utc_now()
 
+        # Deactivate nurse patient assignments for discharged patient
+        if discharge.patient_id:
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == discharge.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
+
         # Bed Status: Transition from OCCUPIED to CLEANING
         if discharge.bed_id:
             bed = await self.db.get(Bed, discharge.bed_id)

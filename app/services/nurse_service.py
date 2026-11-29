@@ -1158,6 +1158,15 @@ class NurseService:
         if not row:
             raise NotFoundException("Patient is not assigned to this nurse")
         patient, assignment = row
+
+        is_discharged = await self.assignment_repo.is_patient_discharged(patient_id)
+        assignment_status = assignment.status
+        if is_discharged:
+            assignment_status = "Inactive"
+            if assignment.status != "Inactive":
+                assignment.status = "Inactive"
+                await self.db.flush()
+
         return NurseAssignedPatientProfileResponse(
             id=patient.id,
             patient_code=patient.patient_code,
@@ -1179,7 +1188,7 @@ class NurseService:
             allergies=patient.allergies,
             diagnosis=patient.chronic_disease,
             patient_status=assignment.patient_status,
-            assignment_status=assignment.status,
+            assignment_status=assignment_status,
             status=patient.status,
             assignment_notes=assignment.notes,
             insurance_provider=patient.insurance_provider,
@@ -1199,9 +1208,16 @@ class NurseService:
         patient = await self.assignment_repo.get_patient_by_id(patient_id)
         if not patient:
             raise NotFoundException("Patient not found")
-        assignment = await self.assignment_repo.get_assigned_patient(nurse_id, patient_id)
-        if not assignment:
+        row = await self.assignment_repo.get_assigned_patient(nurse_id, patient_id)
+        if not row:
             raise NotFoundException("Patient is not assigned to this nurse")
+        patient, assignment = row
+
+        if await self.assignment_repo.is_patient_discharged(patient_id):
+            raise BadRequestException("Cannot record vitals for a discharged patient.")
+        if assignment.status == "Inactive":
+            raise BadRequestException("Cannot record vitals for an inactive assignment.")
+
         vital_data = data.model_dump()
         temp_unit = vital_data.pop("temperature_unit", "C")
 
@@ -1362,6 +1378,9 @@ class NurseService:
         vital = await self.vital_repo.get_by_id(vital_id)
         if not vital:
             raise NotFoundException("Vital record not found")
+
+        if vital.patient_id and await self.assignment_repo.is_patient_discharged(vital.patient_id):
+            raise BadRequestException("Cannot update vitals for a discharged patient.")
 
         if data.temperature is not None:
             vital.temperature = data.temperature
@@ -1928,6 +1947,9 @@ class NurseService:
         if not patient or getattr(patient, "is_deleted", False):
             raise NotFoundException(f"Patient with ID {data.patient_id} not found")
 
+        if await self.assignment_repo.is_patient_discharged(data.patient_id):
+            raise BadRequestException("Cannot create prescription for a discharged patient.")
+
         # 3. Resolve doctor (prioritize valid doctor_id)
         doctor = None
         if data.doctor_id:
@@ -2025,6 +2047,9 @@ class NurseService:
         if not presc:
             raise NotFoundException("Prescription not found")
 
+        if presc.patient_id and await self.assignment_repo.is_patient_discharged(presc.patient_id):
+            raise BadRequestException("Cannot administer medication to a discharged patient.")
+
         res = await self.db.execute(select(Nurse).where(Nurse.user_id == user_id))
         nurse = res.scalar_one_or_none()
         nurse_id = nurse.id if nurse else None
@@ -2062,6 +2087,12 @@ class NurseService:
 
         if prescription_id is not None and log.prescription_id != prescription_id:
             raise NotFoundException("Medication log does not belong to the specified prescription")
+
+        if log.prescription_id:
+            from app.models.nurse_model import NursePrescription
+            presc = await self.db.get(NursePrescription, log.prescription_id)
+            if presc and presc.patient_id and await self.assignment_repo.is_patient_discharged(presc.patient_id):
+                raise BadRequestException("Cannot administer medication to a discharged patient.")
 
         update_dict = data.model_dump(exclude_unset=True) if hasattr(data, "model_dump") else data.dict(exclude_unset=True)
         for field, value in update_dict.items():
@@ -2738,6 +2769,9 @@ class NurseService:
         if not patient or patient.is_deleted:
             raise NotFoundException("Patient not found")
 
+        if await self.assignment_repo.is_patient_discharged(data.patient_id):
+            raise BadRequestException("Cannot assign a discharged patient to a nurse.")
+
         # Check if patient currently has an active bed allocation
         from sqlalchemy import select
         from app.models.bed_allocation_model import Bed
@@ -2777,6 +2811,9 @@ class NurseService:
         patient = await self.db.get(Patient, data.patient_id)
         if not patient or patient.is_deleted:
             raise NotFoundException("Patient not found")
+
+        if await self.assignment_repo.is_patient_discharged(data.patient_id):
+            raise BadRequestException("Cannot assign tasks to a discharged patient.")
 
         # Validate that the patient is actively allocated to this nurse
         assignment = await self.assignment_repo.get_active_assignment(nurse_id, data.patient_id)

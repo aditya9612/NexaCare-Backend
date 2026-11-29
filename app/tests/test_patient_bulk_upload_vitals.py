@@ -181,3 +181,124 @@ async def test_import_patients_from_excel_invalid_weight():
     assert len(result["errors"]) == 1
     assert "weight" in result["errors"][0]["error"].lower()
 
+
+@pytest.mark.asyncio
+async def test_bulk_template_and_import_support_history_with_legacy_compatibility():
+    mock_db = AsyncMock()
+    service = PatientService(mock_db)
+    service.create = AsyncMock()
+
+    # 1. Generated template includes Personal History & Family History while keeping Weight/BP
+    stream = await service.generate_patient_bulk_template()
+    wb = openpyxl.load_workbook(stream)
+    ws = wb.active
+    headers = [cell.value for cell in ws[1]]
+    assert "Personal History" in headers
+    assert "Family History" in headers
+    assert "Weight (kg)" in headers
+    assert "Blood Pressure" in headers
+
+    # 2. Import Excel with new history columns
+    wb_new = openpyxl.Workbook()
+    ws_new = wb_new.active
+    ws_new.append(["First Name *", "Last Name *", "Diagnosis *", "Personal History", "Family History", "Phone"])
+    ws_new.append(["Meera", "Joshi", "Fever", "Non-smoker", "Mother: Asthma", "9876500001"])
+    buf_new = BytesIO()
+    wb_new.save(buf_new)
+    buf_new.seek(0)
+    mock_file_new = AsyncMock()
+    mock_file_new.read.return_value = buf_new.getvalue()
+
+    res_new = await service.import_patients_from_excel(file=mock_file_new, user_id=1)
+    assert res_new["created"] == 1
+    assert res_new["failed"] == 0
+    created_new = service.create.call_args_list[-1][0][0]
+    assert created_new.personal_history == "Non-smoker"
+    assert created_new.family_history == "Mother: Asthma"
+
+    # 3. Older Excel template without history columns remains 100% compatible
+    wb_old = openpyxl.Workbook()
+    ws_old = wb_old.active
+    ws_old.append(["First Name *", "Last Name *", "Diagnosis *", "Phone"])
+    ws_old.append(["Kiran", "Desai", "Cough", "9876500002"])
+    buf_old = BytesIO()
+    wb_old.save(buf_old)
+    buf_old.seek(0)
+    mock_file_old = AsyncMock()
+    mock_file_old.read.return_value = buf_old.getvalue()
+
+    res_old = await service.import_patients_from_excel(file=mock_file_old, user_id=1)
+    assert res_old["created"] == 1
+    assert res_old["failed"] == 0
+    created_old = service.create.call_args_list[-1][0][0]
+    assert created_old.personal_history is None
+    assert created_old.family_history is None
+
+
+@pytest.mark.asyncio
+async def test_export_patients_excel_and_pdf_in_memory_preserves_columns_and_adds_history():
+    from datetime import datetime
+    from unittest.mock import patch
+    from app.services.branding_resolver_service import HospitalBrandingContext
+
+    mock_db = AsyncMock()
+    service = PatientService(mock_db)
+    p = Patient(
+        id=901,
+        patient_code="PAT-901",
+        first_name="Asha",
+        last_name=" Kulkarni",
+        gender="Female",
+        dob=date(1992, 3, 14),
+        blood_group="O+",
+        weight=62.0,
+        blood_pressure="118/76",
+        phone="9876543210",
+        email="asha@example.com",
+        address="10 MG Road",
+        city="Pune",
+        state="Maharashtra",
+        pincode="411001",
+        diagnosis="Migraine",
+        personal_history="=cmd_non_smoker",
+        family_history="Mother: Migraine",
+        status="active",
+        created_at=datetime(2026, 11, 20, 10, 0),
+    )
+    service.repo.list_all = AsyncMock(return_value=[p])
+    branding = HospitalBrandingContext(
+        hospital_id=1,
+        hospital_name="Mock Export Hospital",
+        hospital_address="Pune",
+        hospital_phone="+91-20-11112222",
+        hospital_email="care@mock.example",
+    )
+
+    class _AdminRole:
+        name = "hospital_admin"
+
+    class _Admin:
+        id = 1
+        hospital_id = 1
+        role = _AdminRole()
+
+    with patch("app.services.branding_resolver_service.BrandingResolverService.resolve_branding", AsyncMock(return_value=branding)):
+        excel_stream, excel_mime = await service.export_patients("excel", current_user=_Admin(), hospital_id=1)
+        pdf_bytes, pdf_mime = await service.export_patients("pdf", current_user=_Admin(), hospital_id=1)
+
+    assert excel_mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    wb = openpyxl.load_workbook(excel_stream)
+    ws = wb.active
+    assert ws.cell(row=5, column=1).value == "Sr. No."
+    assert ws.cell(row=5, column=7).value == "Weight (kg)"
+    assert ws.cell(row=5, column=8).value == "Blood Pressure"
+    assert ws.cell(row=5, column=15).value == "Personal History"
+    assert ws.cell(row=5, column=16).value == "Family History"
+    assert ws.cell(row=6, column=7).value == 62.0
+    assert ws.cell(row=6, column=8).value == "118/76"
+    assert ws.cell(row=6, column=15).value == "'=cmd_non_smoker"
+    assert ws.cell(row=6, column=16).value == "Mother: Migraine"
+
+    assert pdf_mime == "application/pdf"
+    assert isinstance(pdf_bytes, bytes) and pdf_bytes.startswith(b"%PDF")
+

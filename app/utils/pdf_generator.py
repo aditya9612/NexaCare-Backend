@@ -114,13 +114,12 @@ def html_to_pdf(html_content: str) -> bytes:
     return pdf_bytes
 
 
-def resolve_logo_as_data_uri(logo_path: str | None, fallback: bool = True) -> str | None:
+def resolve_logo_as_data_uri(logo_path: str | None, fallback: bool = False) -> str | None:
     """
     Converts a local image path or existing data URI to a Base64 Data URI.
     Supports PNG, JPG, and JPEG files.
     Verifies that the file exists before reading.
-    Returns default logo if logo_path is missing/invalid and fallback=True.
-    Returns None if logo cannot be resolved.
+    Returns None if logo_path is missing, invalid, or file does not exist (unless fallback=True).
     """
     import base64
     import mimetypes

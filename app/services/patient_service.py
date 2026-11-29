@@ -564,7 +564,8 @@ class PatientService:
             "First Name *", "Last Name *", "Gender", "Date of Birth", "Blood Group", 
             "Marital Status", "Phone", "Email", "Address", "City", "State", 
             "Pincode", "Emergency Contact Name", "Emergency Contact Number", 
-            "Allergies", "Medical History", "Chronic Disease", "Diagnosis *", 
+            "Allergies", "Medical History", "Chronic Disease",
+            "Personal History", "Family History", "Diagnosis *",
             "Weight (kg)", "Blood Pressure", 
             "Insurance Provider", "Insurance Number", "Status", "Preferred Language"
         ]
@@ -573,8 +574,8 @@ class PatientService:
         ws.append([
             "John", "Doe", "Male", "1985-05-15", "O+", "Married", "9876543210", 
             "john.doe@example.com", "123 Health Street", "Mumbai", "Maharashtra", 
-            "400001", "Jane Doe", "9876543211", "Peanuts", "Hypertension", "None", 
-            "Routine Checkup", 70.5, "120/80", "Star Health", "SH123456", "active", "English"
+            "400001", "Jane Doe", "9876543211", "Peanuts", "Hypertension", "None",
+            "Non-smoker", "None", "Routine Checkup", 70.5, "120/80", "Star Health", "SH123456", "active", "English"
         ])
 
         mandatory_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
@@ -670,6 +671,10 @@ class PatientService:
             "allergies": "allergies",
             "medical history": "medical_history",
             "chronic disease": "chronic_disease",
+            "personal history": "personal_history",
+            "personal_history": "personal_history",
+            "family history": "family_history",
+            "family_history": "family_history",
             "diagnosis": "diagnosis",
             "weight": "weight",
             "weight (kg)": "weight",
@@ -952,7 +957,8 @@ class PatientService:
             headers = [
                 "Sr. No.", "Patient Code", "Full Name", "Gender", "DOB", 
                 "Blood Group", "Weight (kg)", "Blood Pressure", "Phone", "Email", "Full Address", 
-                "Emergency Contact", "Diagnosis", "Created At"
+                "Emergency Contact", "Diagnosis", "Created At",
+                "Personal History", "Family History",
             ]
 
             header_fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
@@ -984,7 +990,9 @@ class PatientService:
                     format_full_address(p.address, p.city, p.state, p.pincode),
                     format_emergency_contact(p.emergency_contact_name, p.emergency_contact_number, "\n"),
                     p.diagnosis or "",
-                    p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at)
+                    p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at),
+                    getattr(p, "personal_history", None) or "",
+                    getattr(p, "family_history", None) or "",
                 ]
                 for col_idx, val in enumerate(row, start=1):
                     cell = ws.cell(row=row_idx, column=col_idx, value=sanitize_excel_cell(val))

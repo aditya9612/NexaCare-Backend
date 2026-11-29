@@ -31,6 +31,16 @@ class LabTest(Base, TimestampMixin, SoftDeleteMixin):
     orders: Mapped[list["TestOrder"]] = relationship(back_populates="lab_test")
     department = relationship("Department", back_populates="lab_tests")
 
+    @property
+    def catalog_status(self) -> str:
+        return "Active" if self.is_active else "Inactive"
+
+    @catalog_status.setter
+    def catalog_status(self, value: str | None) -> None:
+        if value is not None:
+            clean = str(value).strip().lower()
+            self.is_active = clean in ("active", "true", "1")
+
 
 class TestOrder(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "test_orders"

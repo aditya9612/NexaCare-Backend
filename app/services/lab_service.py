@@ -120,14 +120,17 @@ class LabService:
             select(User).options(joinedload(User.role)).where(User.id == user_id)
         )
         role_name = ""
-        if user and user.role and user.role.name:
-            role_name = user.role.name
+        if current_user and getattr(current_user, "role", None):
+            r = getattr(current_user, "role")
+            role_name = getattr(r, "name", None) or (r if isinstance(r, str) else "")
+        elif user and user.role and getattr(user.role, "name", None):
+            role_name = user.role.name if isinstance(user.role.name, str) else ""
         elif user and user.role_id:
             role = await self.db.get(Role, user.role_id)
-            if role and role.name:
-                role_name = role.name
+            if role and getattr(role, "name", None):
+                role_name = role.name if isinstance(role.name, str) else ""
 
-        clean_role = role_name.strip().lower().replace("_", " ")
+        clean_role = str(role_name).strip().lower().replace("_", " ")
         is_doctor = clean_role in {"doctor"} or role_name == UserRole.DOCTOR
 
         result = await self.db.execute(
@@ -189,6 +192,9 @@ class LabService:
         dump["test_name"] = normalized_name
         dump["department_id"] = department_id
         dump["doctor_id"] = doctor_id
+        catalog_status = dump.pop("catalog_status", None)
+        if catalog_status is not None:
+            dump["is_active"] = str(catalog_status).strip().lower() in ("active", "true", "1")
         from sqlalchemy.exc import IntegrityError
         test = LabTest(test_code=generate_lab_test_code(), hospital_id=hospital_id, **dump)
         try:
@@ -276,7 +282,12 @@ class LabService:
             if not matched_doc:
                 raise NotFoundException("Doctor not found in this hospital")
 
-        for key, value in data.model_dump(exclude_unset=True).items():
+        update_dump = data.model_dump(exclude_unset=True)
+        if "catalog_status" in update_dump:
+            c_status = update_dump.pop("catalog_status")
+            if c_status is not None:
+                update_dump["is_active"] = str(c_status).strip().lower() in ("active", "true", "1")
+        for key, value in update_dump.items():
             setattr(test, key, value)
         test = await self.test_repo.update(test)
         await self.audit_repo.create("update", "lab", user_id=user_id, resource_id=str(test.id))

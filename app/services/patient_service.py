@@ -162,6 +162,10 @@ class PatientService:
         start_date: date | None = None,
         end_date: date | None = None,
         doctor_id: int | None = None,
+        status: str | None = None,
+        blood_group: str | None = None,
+        gender: str | None = None,
+        search: str | None = None,
         current_user = None,
     ):
         if start_date and end_date and start_date > end_date:
@@ -226,6 +230,10 @@ class PatientService:
             allowed_patient_ids=allowed_patient_ids,
             hospital_id=hospital_id,
             doctor_id=doctor_id,
+            status=status,
+            blood_group=blood_group,
+            gender=gender,
+            search=search,
         )
         total = await self.repo.count_all(
             start_date=start_date,
@@ -234,6 +242,10 @@ class PatientService:
             allowed_patient_ids=allowed_patient_ids,
             hospital_id=hospital_id,
             doctor_id=doctor_id,
+            status=status,
+            blood_group=blood_group,
+            gender=gender,
+            search=search,
         )
         
         patient_responses = [PatientResponse.model_validate(p) for p in items]

@@ -55,6 +55,10 @@ class PatientRepository:
         allowed_patient_ids: list[int] | None = None,
         hospital_id: int | None = None,
         doctor_id: int | None = None,
+        status: str | None = None,
+        blood_group: str | None = None,
+        gender: str | None = None,
+        search: str | None = None,
     ) -> list[Patient]:
         from datetime import datetime, time
         query = self._base_query(
@@ -69,6 +73,14 @@ class PatientRepository:
         if end_date:
             end_dt = datetime.combine(end_date, time.max)
             query = query.where(Patient.created_at <= end_dt)
+        if status and status.strip():
+            query = query.where(func.lower(Patient.status) == status.strip().lower())
+        if blood_group and blood_group.strip():
+            query = query.where(func.upper(Patient.blood_group) == blood_group.strip().upper())
+        if gender and gender.strip():
+            query = query.where(func.lower(Patient.gender) == gender.strip().lower())
+        if search and search.strip():
+            query = query.where(self._search_filter(search.strip()))
 
         column = getattr(Patient, sort_by, Patient.created_at)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -83,6 +95,10 @@ class PatientRepository:
         allowed_patient_ids: list[int] | None = None,
         hospital_id: int | None = None,
         doctor_id: int | None = None,
+        status: str | None = None,
+        blood_group: str | None = None,
+        gender: str | None = None,
+        search: str | None = None,
     ) -> int:
         from datetime import datetime, time
         query = select(func.count()).select_from(Patient).where(Patient.is_deleted.is_(False))
@@ -114,6 +130,14 @@ class PatientRepository:
         if end_date:
             end_dt = datetime.combine(end_date, time.max)
             query = query.where(Patient.created_at <= end_dt)
+        if status and status.strip():
+            query = query.where(func.lower(Patient.status) == status.strip().lower())
+        if blood_group and blood_group.strip():
+            query = query.where(func.upper(Patient.blood_group) == blood_group.strip().upper())
+        if gender and gender.strip():
+            query = query.where(func.lower(Patient.gender) == gender.strip().lower())
+        if search and search.strip():
+            query = query.where(self._search_filter(search.strip()))
 
         result = await self.db.scalar(query)
         return result or 0

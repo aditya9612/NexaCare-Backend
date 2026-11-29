@@ -1218,7 +1218,24 @@ class NurseService:
         if assignment.status == "Inactive":
             raise BadRequestException("Cannot record vitals for an inactive assignment.")
 
+        if data.recorded_at:
+            from datetime import timezone, timedelta
+            ist_tz = timezone(timedelta(hours=5, minutes=30))
+            now_ist = datetime.now(ist_tz)
+            rec_dt = data.recorded_at
+            if rec_dt.tzinfo is not None:
+                rec_ist = rec_dt.astimezone(ist_tz)
+            else:
+                rec_ist = rec_dt.replace(tzinfo=ist_tz)
+
+            if rec_ist < (now_ist - timedelta(minutes=2)):
+                raise BadRequestException(
+                    "Vital record can only be record current time and current date onwards. Past date not allowed to record vitals."
+                )
+
         vital_data = data.model_dump()
+        if "recorded_at" in vital_data and vital_data["recorded_at"] and getattr(vital_data["recorded_at"], "tzinfo", None) is not None:
+            vital_data["recorded_at"] = vital_data["recorded_at"].replace(tzinfo=None)
         temp_unit = vital_data.pop("temperature_unit", "C")
 
         temp_val = data.temperature
@@ -2819,6 +2836,11 @@ class NurseService:
         assignment = await self.assignment_repo.get_active_assignment(nurse_id, data.patient_id)
         if not assignment:
             raise BadRequestException("Task can only be assigned to allocated patients only")
+
+        # Validate that due_date is present or future date
+        from app.utils.helpers import get_today_ist
+        if data.due_date and data.due_date < get_today_ist():
+            raise BadRequestException("Task due date cannot be in the past. Only present and future dates are allowed.")
 
         task = NurseTask(
             nurse_id=nurse_id,

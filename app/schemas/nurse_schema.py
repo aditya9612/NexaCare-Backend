@@ -516,7 +516,7 @@ class PatientVitalCreate(BaseSchema):
     blood_pressure: str = Field(..., min_length=1, max_length=20, description="Blood pressure reading (e.g. 120/80)")
     pulse_rate: int = Field(..., ge=1, description="Pulse rate in beats per minute")
     oxygen_saturation: float = Field(..., ge=0.0, le=100.0, description="Oxygen saturation percentage")
-    recorded_at: datetime = Field(..., description="When the vitals were recorded")
+    recorded_at: datetime = Field(..., description="When the vitals were recorded (must be current time and current date onwards)")
     notes: str | None = Field(None, description="Optional supplementary instructions or clinical notes")
 
     @field_validator("temperature_unit")
@@ -878,7 +878,7 @@ class NurseTaskCreate(BaseSchema):
     )
     description: str | None = None
     patient_id: int
-    due_date: date
+    due_date: date = Field(..., description="Task due date (must be present or future date)")
     priority: Literal["Low", "Medium", "High"] = "Medium"
 
 

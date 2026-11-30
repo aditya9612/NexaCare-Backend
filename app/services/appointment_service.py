@@ -477,6 +477,20 @@ class AppointmentService:
                 patient_code=patient_code,
                 hospital_id=appointment.hospital_id,
             )
+
+            try:
+                await NotificationService(self.db).notify_receptionists(
+                    hospital_id=appointment.hospital_id,
+                    title="Appointment Confirmed",
+                    message=f"Appointment #{appointment.appointment_number} for {patient_name} on {appointment.appointment_date} at {appointment.appointment_time} has been confirmed.",
+                    notification_type="APPOINTMENT_CONFIRMED",
+                    reference_type="APPOINTMENT",
+                    reference_id=appointment.id,
+                    priority="NORMAL",
+                )
+            except Exception as recp_exc:
+                import logging
+                logging.getLogger(__name__).warning("Failed to dispatch receptionist confirmation notification: %s", recp_exc)
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch appointment notification: %s", exc)
@@ -1217,14 +1231,14 @@ class AppointmentService:
         if not is_consultation_completed:
             from sqlalchemy import select, func
             from app.models.clinical_record_model import ClinicalRecord
-            from app.models.doctor_model import DoctorMedicalRecord
+            from app.models.doctor_medical_record_model import DoctorMedicalRecord
             from app.models.pharmacy_model import Prescription
 
             has_clinical = await self.db.scalar(
                 select(func.count(ClinicalRecord.id)).where(ClinicalRecord.appointment_id == appointment.id)
             ) or 0
             has_medical = await self.db.scalar(
-                select(func.count(DoctorMedicalRecord.id)).where(DoctorMedicalRecord.appointment_id == appointment.id)
+                select(func.count(DoctorMedicalRecord.id)).where(DoctorMedicalRecord.patient_id == appointment.patient_id)
             ) or 0
             has_rx = await self.db.scalar(
                 select(func.count(Prescription.id)).where(Prescription.appointment_id == appointment.id)
@@ -1401,6 +1415,14 @@ class AppointmentService:
             appointment.appointment_status = AppointmentStatus.COMPLETED
             
         await self.db.flush()
+        try:
+            await self._create_queue_notification(
+                appointment,
+                f"Appointment #{appointment.appointment_number} completed (Token {appointment.queue_token or 'N/A'})",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch completion notification: %s", notif_exc)
         return appointment
 
     async def skip_token(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1456,6 +1478,20 @@ class AppointmentService:
                 reference_id=appointment.id,
                 priority="NORMAL"
             )
+
+        try:
+            await notif_service.notify_receptionists(
+                hospital_id=appointment.hospital_id,
+                title="Appointment Queue Alert",
+                message=message,
+                notification_type="QUEUE_ALERT",
+                reference_type="APPOINTMENT",
+                reference_id=appointment.id,
+                priority="NORMAL",
+            )
+        except Exception as recp_notif_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
 
     async def get_confirmed_visit_list(
         self,

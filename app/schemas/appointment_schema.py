@@ -162,6 +162,8 @@ class AppointmentUpdate(BaseSchema):
 
 class AppointmentResponse(BaseSchema):
     id: int
+    hospital_id: int | None = None
+    hospital_name: str | None = None
     appointment_number: str
     patient_id: int
     doctor_id: int

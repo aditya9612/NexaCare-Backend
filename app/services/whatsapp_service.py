@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,11 +110,15 @@ class WhatsAppService:
         )
 
     async def broadcast(self, data: BroadcastRequest, user_id: int) -> dict:
+        scheduled_at = data.scheduled_at
+        if scheduled_at is not None and scheduled_at.tzinfo is not None:
+            scheduled_at = scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+
         campaign = WhatsAppCampaign(
             campaign_name=data.campaign_name,
             message_content=data.message_content,
-            status=CampaignStatus.SCHEDULED if data.scheduled_at else CampaignStatus.RUNNING,
-            scheduled_at=data.scheduled_at,
+            status=CampaignStatus.SCHEDULED if scheduled_at else CampaignStatus.RUNNING,
+            scheduled_at=scheduled_at,
             total_recipients=len(data.phone_numbers),
             created_by=user_id,
         )

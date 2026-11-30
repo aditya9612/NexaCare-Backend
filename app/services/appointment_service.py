@@ -1223,20 +1223,29 @@ class AppointmentService:
         if not is_consultation_completed:
             from sqlalchemy import select, func
             from app.models.clinical_record_model import ClinicalRecord
-            from app.models.doctor_model import DoctorMedicalRecord
             from app.models.pharmacy_model import Prescription
+            from app.models.lab_model import TestOrder
 
             has_clinical = await self.db.scalar(
-                select(func.count(ClinicalRecord.id)).where(ClinicalRecord.appointment_id == appointment.id)
-            ) or 0
-            has_medical = await self.db.scalar(
-                select(func.count(DoctorMedicalRecord.id)).where(DoctorMedicalRecord.appointment_id == appointment.id)
+                select(func.count(ClinicalRecord.id)).where(
+                    ClinicalRecord.appointment_id == appointment.id,
+                    ClinicalRecord.is_deleted == False
+                )
             ) or 0
             has_rx = await self.db.scalar(
-                select(func.count(Prescription.id)).where(Prescription.appointment_id == appointment.id)
+                select(func.count(Prescription.id)).where(
+                    Prescription.appointment_id == appointment.id,
+                    Prescription.is_deleted == False
+                )
+            ) or 0
+            has_lab = await self.db.scalar(
+                select(func.count(TestOrder.id)).where(
+                    TestOrder.appointment_id == appointment.id,
+                    TestOrder.is_deleted == False
+                )
             ) or 0
 
-            if has_clinical > 0 or has_medical > 0 or has_rx > 0:
+            if has_clinical > 0 or has_rx > 0 or has_lab > 0:
                 is_consultation_completed = True
 
         # Enforce that patient cannot check out before the appointment start time without completed consultation

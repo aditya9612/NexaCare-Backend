@@ -47,3 +47,7 @@ class DoctorSchedule(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     doctor = relationship("Doctor", back_populates="schedules")
+
+
+# Re-export for compatibility
+from app.models.doctor_medical_record_model import DoctorMedicalRecord  # noqa: F401

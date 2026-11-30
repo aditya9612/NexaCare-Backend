@@ -5,6 +5,7 @@ from app.models.billing_model import Bill, Billing, BillItem, Insurance, Insuran
 from app.models.chat_model import AIResponse, ChatIntent, ChatMessage, ChatSession, ConversationMemory
 from app.models.department_model import Department
 from app.models.doctor_model import Doctor, DoctorSchedule
+from app.models.doctor_medical_record_model import DoctorMedicalRecord, PatientDiagnosis, TreatmentNote
 from app.models.inventory_model import InventoryItem, ReorderAlert, StockTransaction, Warehouse
 from app.models.vendor_model import Vendor
 from app.models.lab_model import LabReport, LabTest, Sample, TestOrder, TestResult
@@ -118,6 +119,9 @@ __all__ = [
     "FamilyMember",
     "Doctor",
     "DoctorSchedule",
+    "DoctorMedicalRecord",
+    "PatientDiagnosis",
+    "TreatmentNote",
     "Department",
     "Appointment",
     "Billing",

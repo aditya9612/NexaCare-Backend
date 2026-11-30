@@ -56,12 +56,25 @@ class EmailRepository:
         if today is None:
             today = date.today()
 
-        # Step 1: Query upcoming follow-up appointments
+        excluded_statuses = [
+            AppointmentStatus.CANCELLED,
+            AppointmentStatus.NO_SHOW,
+            AppointmentStatus.COMPLETED,
+            "Cancelled",
+            "cancelled",
+            "No Show",
+            "no-show",
+            "no_show",
+            "Completed",
+            "completed",
+        ]
+
+        # Step 1: Query upcoming follow-up appointments first
         apt_conditions = [
             Appointment.patient_id == patient_id,
             Appointment.appointment_date >= today,
             func.lower(Appointment.appointment_type).in_(["follow_up", "follow-up", "followup"]),
-            Appointment.appointment_status.notin_([AppointmentStatus.CANCELLED, AppointmentStatus.NO_SHOW]),
+            Appointment.appointment_status.notin_(excluded_statuses),
         ]
         if hospital_id is not None:
             apt_conditions.append(Appointment.hospital_id == hospital_id)
@@ -78,11 +91,32 @@ class EmailRepository:
         if upcoming_apt:
             return (upcoming_apt, "ELIGIBLE_APPOINTMENT", None)
 
+        # Step 1b: Query ANY upcoming active appointment (scheduled, consultation, walk-in, etc.)
+        any_apt_conditions = [
+            Appointment.patient_id == patient_id,
+            Appointment.appointment_date >= today,
+            Appointment.appointment_status.notin_(excluded_statuses),
+        ]
+        if hospital_id is not None:
+            any_apt_conditions.append(Appointment.hospital_id == hospital_id)
+
+        any_apt_stmt = (
+            select(Appointment)
+            .options(selectinload(Appointment.doctor), selectinload(Appointment.patient))
+            .where(*any_apt_conditions)
+            .order_by(Appointment.appointment_date.asc(), Appointment.appointment_time.asc())
+            .limit(1)
+        )
+        any_apt_res = await self.db.execute(any_apt_stmt)
+        any_apt = any_apt_res.scalar_one_or_none()
+        if any_apt:
+            return (any_apt, "ELIGIBLE_APPOINTMENT", None)
+
         # Step 2: Query fallback Discharge record
         dc_conditions = [
             Discharge.patient_id == patient_id,
             Discharge.follow_up_date.isnot(None),
-            Discharge.discharge_status.notin_(["CANCELLED"]),
+            Discharge.discharge_status.notin_(["CANCELLED", "cancelled"]),
         ]
         if hospital_id is not None:
             dc_conditions.append(Discharge.hospital_id == hospital_id)
@@ -98,20 +132,21 @@ class EmailRepository:
         if upcoming_dc:
             return (upcoming_dc, "ELIGIBLE_DISCHARGE", None)
 
-        # Step 3: Check if there was any past follow-up date (Appointment or Discharge)
+        # Step 3: Check if there was any past appointment or discharge date
+        past_apt_conditions = [
+            Appointment.patient_id == patient_id,
+            Appointment.appointment_date < today,
+            Appointment.appointment_status.notin_([AppointmentStatus.CANCELLED, "Cancelled", "cancelled"]),
+        ]
+        if hospital_id is not None:
+            past_apt_conditions.append(Appointment.hospital_id == hospital_id)
+
         past_apt_stmt = (
             select(Appointment)
-            .where(
-                Appointment.patient_id == patient_id,
-                Appointment.appointment_date < today,
-                func.lower(Appointment.appointment_type).in_(["follow_up", "follow-up", "followup"]),
-                Appointment.appointment_status.notin_([AppointmentStatus.CANCELLED]),
-            )
+            .where(*past_apt_conditions)
             .order_by(Appointment.appointment_date.desc())
             .limit(1)
         )
-        if hospital_id is not None:
-            past_apt_stmt = past_apt_stmt.where(Appointment.hospital_id == hospital_id)
         past_apt_res = await self.db.execute(past_apt_stmt)
         past_apt = past_apt_res.scalar_one_or_none()
 
@@ -120,7 +155,7 @@ class EmailRepository:
             .where(
                 Discharge.patient_id == patient_id,
                 Discharge.follow_up_date < today,
-                Discharge.discharge_status.notin_(["CANCELLED"]),
+                Discharge.discharge_status.notin_(["CANCELLED", "cancelled"]),
             )
             .order_by(Discharge.follow_up_date.desc())
             .limit(1)
@@ -131,7 +166,7 @@ class EmailRepository:
         past_dc = past_dc_res.scalar_one_or_none()
 
         if past_apt or past_dc:
-            return (past_apt or past_dc, "PAST_FOLLOW_UP", "Follow-up date has already passed")
+            return (past_apt or past_dc, "PAST_FOLLOW_UP", "Appointment / Follow-up date has already passed")
 
         return (None, "NO_RECORD", "No valid upcoming appointment or follow-up record found")
 

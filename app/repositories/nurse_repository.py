@@ -641,6 +641,54 @@ class NursePatientAssignmentRepository:
         )
         return result.scalar_one_or_none()
 
+    async def deactivate_assignments_for_patient(self, patient_id: int) -> None:
+        from sqlalchemy import update
+        await self.db.execute(
+            update(NursePatientAssignment)
+            .where(
+                NursePatientAssignment.patient_id == patient_id,
+                NursePatientAssignment.status == "Active",
+            )
+            .values(status="Inactive")
+        )
+        await self.db.flush()
+
+    async def is_patient_discharged(self, patient_id: int) -> bool:
+        from app.models.appointment_model import Appointment
+        from app.models.discharge_model import Discharge
+
+        # 1. If patient has an active appointment with admission_status "Admitted", they are actively admitted
+        has_active_adm = await self.db.scalar(
+            select(Appointment.id).where(
+                Appointment.patient_id == patient_id,
+                func.lower(Appointment.admission_status) == "admitted",
+            ).limit(1)
+        )
+        if has_active_adm:
+            return False
+
+        # 2. Check if patient has any appointment with admission_status == "Discharged"
+        has_discharged_appt = await self.db.scalar(
+            select(Appointment.id).where(
+                Appointment.patient_id == patient_id,
+                func.lower(Appointment.admission_status) == "discharged",
+            ).limit(1)
+        )
+        if has_discharged_appt:
+            return True
+
+        # 3. Check if patient has a completed discharge record
+        has_discharge_record = await self.db.scalar(
+            select(Discharge.id).where(
+                Discharge.patient_id == patient_id,
+                func.upper(Discharge.discharge_status) == "DISCHARGED",
+            ).limit(1)
+        )
+        if has_discharge_record:
+            return True
+
+        return False
+
 
 class NurseNotificationRepository:
     def __init__(self, db: AsyncSession):

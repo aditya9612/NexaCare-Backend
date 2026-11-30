@@ -255,8 +255,9 @@ class StaffService:
         role_counts = await self.repo.get_role_counts(hospital_id=hospital_id)
 
         await self._enrich_nurse_info_bulk(items)
+        staff_items = [StaffResponse.model_validate(item) for item in items]
         paginated = build_paginated_result(
-            [StaffResponse.model_validate(item) for item in items],
+            staff_items,
             total,
             page,
             size

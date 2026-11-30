@@ -271,6 +271,22 @@ class PharmacyService:
             await self.db.flush()
 
         await self.audit_repo.create("create", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_pharmacists(
+                hospital_id=hospital_id or getattr(medicine, "hospital_id", None),
+                title="New Inventory Item Added",
+                message=f"New medicine '{medicine.name}' (Batch: {medicine.batch_number or 'N/A'}, Qty: {medicine.stock_quantity or 0}) added to inventory.",
+                notification_type="INVENTORY_ITEM_ADDED",
+                reference_type="MEDICINE",
+                reference_id=medicine.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch new inventory notification to pharmacists: %s", notif_err)
+
         return MedicineResponse.model_validate(medicine)
 
     async def list_medicines(
@@ -518,7 +534,6 @@ class PharmacyService:
             from app.services.notification_service import NotificationService
             import logging
             notif_service = NotificationService(self.db)
-
             if patient_exists and patient_exists.user_id:
                 await notif_service.dispatch_notification(
                     user_id=patient_exists.user_id,
@@ -532,35 +547,16 @@ class PharmacyService:
                     phone=patient_exists.phone,
                 )
 
-            if prescription.hospital_id is not None:
-                from app.models.role_model import Role
-                from app.models.user_model import User
-                from sqlalchemy import func, select
-
-                pharm_stmt = (
-                    select(User)
-                    .join(Role, User.role_id == Role.id)
-                    .where(
-                        User.hospital_id == prescription.hospital_id,
-                        User.is_active.is_(True),
-                        func.lower(Role.name).in_(["pharmacist", "pharmacy"]),
-                    )
-                )
-                pharm_res = await self.db.execute(pharm_stmt)
-                pharmacists = pharm_res.scalars().all()
-                unique_pharmacists = {u.id: u for u in pharmacists}.values()
-                patient_display = f"{patient_exists.first_name} {patient_exists.last_name}".strip() if patient_exists else "Patient"
-                for pharm in unique_pharmacists:
-                    await notif_service.dispatch_notification(
-                        user_id=pharm.id,
-                        title="New Prescription Issued",
-                        message=f"New prescription #{prescription.prescription_number} issued for {patient_display}. Ready for dispensing.",
-                        notification_type="PHARMACY_NEW_PRESCRIPTION",
-                        reference_type="PRESCRIPTION",
-                        reference_id=prescription.id,
-                        priority="NORMAL",
-                        hospital_id=prescription.hospital_id,
-                    )
+            patient_name = f"{patient_exists.first_name} {patient_exists.last_name}".strip() if patient_exists else "Patient"
+            await notif_service.notify_pharmacists(
+                hospital_id=hospital_id or getattr(prescription, "hospital_id", None),
+                title="New Prescription Issued",
+                message=f"New prescription #{prescription.prescription_number} issued for patient {patient_name}. Ready for dispensing.",
+                notification_type="PRESCRIPTION_ISSUED",
+                reference_type="PRESCRIPTION",
+                reference_id=prescription.id,
+                priority="NORMAL",
+            )
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch prescription issued notification: %s", exc)
@@ -572,6 +568,8 @@ class PharmacyService:
         page: int = 1,
         size: int = 20,
         status: str | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
         doctor_id: int | None = None,
         patient_id: int | None = None,
         appointment_id: int | None = None,
@@ -582,6 +580,16 @@ class PharmacyService:
         current_user: Any | None = None,
     ):
         hospital_id = resolve_tenant_id(current_user)
+
+        if prescription_status is not None and prescription_status.strip():
+            clean_status = prescription_status.strip().lower()
+            if clean_status not in ("active", "completed"):
+                raise BadRequestException("Invalid prescription_status. Must be 'active' or 'completed'")
+            prescription_status = clean_status
+        else:
+            prescription_status = None
+
+        search = search.strip() if search and search.strip() else None
 
         # Validate doctor_id against tenant hospital
         if doctor_id is not None:
@@ -608,6 +616,8 @@ class PharmacyService:
             skip=skip,
             limit=size,
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -619,6 +629,8 @@ class PharmacyService:
         )
         total = await self.prescription_repo.count_all(
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -637,6 +649,8 @@ class PharmacyService:
             start_date=start_date,
             end_date=end_date,
             hospital_id=hospital_id,
+            prescription_status=prescription_status,
+            search=search,
         )
         pages = math.ceil(total / size) if size else 0
 
@@ -1162,6 +1176,29 @@ class PharmacyService:
         except Exception as notif_exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch doctor prescription dispensed notification: %s", notif_exc)
+
+        # Check low stock / shortage for dispensed medicines and notify pharmacists
+        try:
+            from app.services.notification_service import NotificationService
+            notif_service = NotificationService(self.db)
+            for ctx in item_contexts:
+                med = ctx.get("medicine")
+                if med:
+                    curr_stock = (med.stock_quantity or 0)
+                    reorder_lvl = (med.reorder_level if med.reorder_level is not None else 10)
+                    if curr_stock <= reorder_lvl:
+                        await notif_service.notify_pharmacists(
+                            hospital_id=hospital_id or getattr(med, "hospital_id", None),
+                            title="Medicine Stock Alert: Low Stock",
+                            message=f"Medicine '{med.name}' is running low on stock. Current stock: {curr_stock} (Reorder level: {reorder_lvl}).",
+                            notification_type="MEDICINE_SHORTAGE",
+                            reference_type="MEDICINE",
+                            reference_id=med.id,
+                            priority="HIGH",
+                        )
+        except Exception as low_stock_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch low stock alert to pharmacists: %s", low_stock_exc)
 
         return {
             "prescription": self._prescription_response(prescription),

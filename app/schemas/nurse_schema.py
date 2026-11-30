@@ -217,26 +217,12 @@ class PatientHandoverItemResponse(BaseSchema):
 
 class NurseHandoverNoteCreate(BaseSchema):
     shift_id: int = Field(..., description="Linked shift ID", gt=0)
-    incoming_nurse_id: int | None = Field(None, description="Incoming/Upcoming nurse ID (another nurse)", gt=0)
-    upcoming_nurse_id: int | None = Field(None, description="Alias for incoming_nurse_id", gt=0)
-    another_nurse_id: int | None = Field(None, description="Alias for incoming_nurse_id", gt=0)
-    patient_id: int | None = Field(None, description="Patient ID", gt=0)
-    pending_tasks: str | list[str] | None = Field(None, description="Pending tasks for incoming nurse/shift")
     handover_date: date = Field(..., description="Date of the handover")
     summary: str = Field(..., description="Summary of the shift handover", min_length=1)
     notes: str | None = Field(None, description="Additional notes")
     patient_handovers: list[PatientHandoverItemCreate] = Field(
         default_factory=list, description="List of patient-specific handovers"
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_aliases(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            incoming = data.get("incoming_nurse_id") or data.get("upcoming_nurse_id") or data.get("another_nurse_id")
-            if incoming:
-                data["incoming_nurse_id"] = incoming
-        return data
 
     @field_validator("summary")
     @classmethod
@@ -256,25 +242,11 @@ class NurseHandoverNoteCreate(BaseSchema):
 
 class NurseHandoverNoteUpdate(BaseSchema):
     shift_id: int | None = Field(None, gt=0)
-    incoming_nurse_id: int | None = Field(None, gt=0)
-    upcoming_nurse_id: int | None = Field(None, gt=0)
-    another_nurse_id: int | None = Field(None, gt=0)
-    patient_id: int | None = Field(None, gt=0)
-    pending_tasks: str | list[str] | None = None
     handover_date: date | None = None
     summary: str | None = Field(None, min_length=1)
     status: str | None = Field(None, min_length=1, max_length=50)
     notes: str | None = None
     patient_handovers: list[PatientHandoverItemCreate] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_aliases(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            incoming = data.get("incoming_nurse_id") or data.get("upcoming_nurse_id") or data.get("another_nurse_id")
-            if incoming:
-                data["incoming_nurse_id"] = incoming
-        return data
 
     @field_validator("summary", "status")
     @classmethod
@@ -516,7 +488,7 @@ class PatientVitalCreate(BaseSchema):
     blood_pressure: str = Field(..., min_length=1, max_length=20, description="Blood pressure reading (e.g. 120/80)")
     pulse_rate: int = Field(..., ge=1, description="Pulse rate in beats per minute")
     oxygen_saturation: float = Field(..., ge=0.0, le=100.0, description="Oxygen saturation percentage")
-    recorded_at: datetime = Field(..., description="When the vitals were recorded")
+    recorded_at: datetime = Field(..., description="When the vitals were recorded (must be current time and current date onwards)")
     notes: str | None = Field(None, description="Optional supplementary instructions or clinical notes")
 
     @field_validator("temperature_unit")
@@ -664,10 +636,42 @@ class NurseTaskListWithCountsResponse(PaginatedResponse[NurseTaskResponse]):
 
 
 
+COMMONLY_USED_NURSE_TASKS = [
+    "Check Patient Vitals",
+    "Administer Medication",
+    "Monitor Patient Condition",
+    "Wound Dressing",
+    "Monitor IV Fluid",
+    "Other (Create Custom Task)",
+    "Lab Sample Collection",
+]
+
+
 class NurseTaskStatusUpdate(BaseSchema):
-    status: Literal["Pending", "Completed", "Delayed"] = Field(
-        ..., description="Task status (Pending, Completed, or Delayed)"
+    title: str | None = Field(
+        None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Task title. Commonly used options: 'Check Patient Vitals', 'Administer Medication', "
+            "'Monitor Patient Condition', 'Wound Dressing', 'Monitor IV Fluid', "
+            "'Lab Sample Collection', or custom title when 'Other (Create Custom Task)' is selected."
+        ),
+        json_schema_extra={
+            "example": "Check Patient Vitals",
+            "options": COMMONLY_USED_NURSE_TASKS,
+        },
     )
+    description: str | None = Field(None, description="Detailed task description or special instructions")
+    patient_id: int | None = Field(None, description="Patient ID (must be allocated to this nurse)")
+    due_date: date | None = Field(None, description="Due date for completing the task")
+    priority: Literal["Low", "Medium", "High"] | None = Field("Medium", description="Task priority")
+    status: Literal["Pending", "Completed", "Delayed"] | None = Field(
+        None, description="Task status (Pending, Completed, or Delayed)"
+    )
+
+
+NurseTaskUpdate = NurseTaskStatusUpdate
 
 
 class NursePatientLabTestResponse(BaseSchema):
@@ -845,10 +849,23 @@ class NurseDashboardResponse(BaseSchema):
 
 
 class NurseTaskCreate(BaseSchema):
-    title: str = Field(..., min_length=1, max_length=255)
+    title: str = Field(
+        ...,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Task title. Commonly used options: 'Check Patient Vitals', 'Administer Medication', "
+            "'Monitor Patient Condition', 'Wound Dressing', 'Monitor IV Fluid', "
+            "'Lab Sample Collection', or custom title when 'Other (Create Custom Task)' is selected."
+        ),
+        json_schema_extra={
+            "example": "Check Patient Vitals",
+            "options": COMMONLY_USED_NURSE_TASKS,
+        },
+    )
     description: str | None = None
     patient_id: int
-    due_date: date
+    due_date: date = Field(..., description="Task due date (must be present or future date)")
     priority: Literal["Low", "Medium", "High"] = "Medium"
 
 

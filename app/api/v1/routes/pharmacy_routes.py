@@ -344,6 +344,8 @@ async def list_prescriptions(
     page: int = 1,
     size: int = 20,
     status: str | None = None,
+    prescription_status: Optional[str] = Query(None, description="Filter by prescription status ('active' or 'completed')"),
+    search: Optional[str] = Query(None, description="Search prescriptions by number, patient name/code, or doctor name"),
     doctor_id: Optional[int] = Query(None, description="Filter prescriptions by doctor ID", ge=1),
     patient_id: int | None = Query(None),
     appointment_id: int | None = Query(None),
@@ -398,11 +400,12 @@ async def list_prescriptions(
 
     p_id = patient_id if isinstance(patient_id, int) else None
     apt_id = appointment_id if isinstance(appointment_id, int) else None
-
     result = await PharmacyService(db).list_prescriptions(
         page=page,
         size=size,
         status=status,
+        prescription_status=prescription_status,
+        search=search,
         doctor_id=target_doctor_id,
         patient_id=p_id,
         appointment_id=apt_id,

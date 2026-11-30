@@ -192,8 +192,14 @@ async def list_patients(
     start_date: date | None = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: date | None = Query(None, description="End date (YYYY-MM-DD)"),
     doctor_id: int | None = Query(None, description="Filter patients by doctor ID", ge=1),
+    status: str | None = Query(None, description="Filter patients by status (e.g. active, inactive)"),
+    blood_group: str | None = Query(None, description="Filter patients by blood group (e.g. A+, B+, O+, AB+, etc.)"),
+    gender: str | None = Query(None, description="Filter patients by gender (e.g. Male, Female, Other)"),
+    search: str | None = Query(None, description="Search patients by name, code, phone, or email"),
+    q: str | None = Query(None, description="Search query alias (same as search)"),
     _: User = Depends(require_permission("patients", "read")),
 ):
+    search_query = search if search is not None else q
     result = await PatientService(db).list_patients(
         page=page,
         size=size,
@@ -202,6 +208,10 @@ async def list_patients(
         start_date=start_date,
         end_date=end_date,
         doctor_id=doctor_id,
+        status=status,
+        blood_group=blood_group,
+        gender=gender,
+        search=search_query,
         current_user=current_user,
     )
     return APIResponse(message="Patients retrieved", data=result)

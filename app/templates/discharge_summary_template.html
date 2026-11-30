@@ -146,10 +146,10 @@
         break-after: avoid;
     }
 
-    /* Single Bordered Rectangular Patient Information Block with QR Code */
+    /* Single Bordered Rectangular Patient Information Block */
     .rh-patient-box {
         border: 1px solid #222222;
-        padding: 6px 8px;
+        padding: 7px 9px;
         margin-bottom: 10px;
         page-break-inside: avoid;
         break-inside: avoid;
@@ -158,19 +158,9 @@
         width: 100%;
         border-collapse: collapse;
         table-layout: fixed;
-        font-size: 7.8pt;
-        line-height: 1.38;
+        font-size: 8.5pt;
+        line-height: 1.4;
         color: #111111;
-    }
-    .rh-qr-cell {
-        width: 54px;
-        vertical-align: middle;
-        padding: 0 8px 0 0;
-    }
-    .rh-qr-svg {
-        display: block;
-        width: 46px;
-        height: 46px;
     }
     .rh-pat-main {
         vertical-align: top;
@@ -579,42 +569,14 @@
 
     <div class="doc-main-title">DISCHARGE SUMMARY</div>
 
-    <!-- C. Single Bordered Rectangular Patient Information Block with QR Code -->
+    <!-- C. Single Bordered Rectangular Patient Information Block -->
     <div class="rh-patient-box">
         <table class="rh-patient-grid">
             <colgroup>
-                <col style="width: 54px;" />
-                <col style="width: 56%;" />
-                <col style="width: auto;" />
+                <col style="width: 58%;" />
+                <col style="width: 42%;" />
             </colgroup>
             <tr>
-                <td class="rh-qr-cell">
-                    {% set qr_seed = (data.patient.code or '') ~ (data.discharge.discharge_number or '') ~ (data.appointment.admission_number or '') %}
-                    <svg class="rh-qr-svg" width="46" height="46" viewBox="0 0 21 21" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Patient QR Code">
-                        <rect width="21" height="21" fill="#ffffff"/>
-                        <!-- Top-left finder -->
-                        <rect x="0" y="0" width="7" height="7" fill="#111111"/><rect x="1" y="1" width="5" height="5" fill="#ffffff"/><rect x="2" y="2" width="3" height="3" fill="#111111"/>
-                        <!-- Top-right finder -->
-                        <rect x="14" y="0" width="7" height="7" fill="#111111"/><rect x="15" y="1" width="5" height="5" fill="#ffffff"/><rect x="16" y="2" width="3" height="3" fill="#111111"/>
-                        <!-- Bottom-left finder -->
-                        <rect x="0" y="14" width="7" height="7" fill="#111111"/><rect x="1" y="15" width="5" height="5" fill="#ffffff"/><rect x="2" y="16" width="3" height="3" fill="#111111"/>
-                        <!-- Timing & data modules -->
-                        <rect x="8" y="6" width="1" height="1" fill="#111111"/><rect x="10" y="6" width="1" height="1" fill="#111111"/><rect x="12" y="6" width="1" height="1" fill="#111111"/>
-                        <rect x="6" y="8" width="1" height="1" fill="#111111"/><rect x="6" y="10" width="1" height="1" fill="#111111"/><rect x="6" y="12" width="1" height="1" fill="#111111"/>
-                        <rect x="8" y="1" width="2" height="1" fill="#111111"/><rect x="11" y="2" width="1" height="2" fill="#111111"/><rect x="9" y="4" width="3" height="1" fill="#111111"/>
-                        <rect x="1" y="8" width="2" height="1" fill="#111111"/><rect x="4" y="9" width="1" height="2" fill="#111111"/><rect x="2" y="11" width="3" height="1" fill="#111111"/>
-                        <rect x="8" y="8" width="2" height="2" fill="#111111"/><rect x="11" y="9" width="2" height="1" fill="#111111"/><rect x="15" y="9" width="2" height="1" fill="#111111"/><rect x="18" y="8" width="2" height="2" fill="#111111"/>
-                        <rect x="9" y="11" width="1" height="2" fill="#111111"/><rect x="12" y="11" width="2" height="2" fill="#111111"/><rect x="16" y="11" width="1" height="2" fill="#111111"/><rect x="19" y="11" width="2" height="1" fill="#111111"/>
-                        <rect x="8" y="14" width="2" height="1" fill="#111111"/><rect x="12" y="14" width="1" height="2" fill="#111111"/><rect x="14" y="14" width="3" height="1" fill="#111111"/><rect x="19" y="14" width="1" height="2" fill="#111111"/>
-                        <rect x="9" y="16" width="2" height="2" fill="#111111"/><rect x="14" y="16" width="2" height="1" fill="#111111"/><rect x="17" y="16" width="2" height="2" fill="#111111"/>
-                        <rect x="8" y="19" width="3" height="1" fill="#111111"/><rect x="13" y="18" width="2" height="2" fill="#111111"/><rect x="16" y="19" width="2" height="1" fill="#111111"/><rect x="19" y="19" width="2" height="2" fill="#111111"/>
-                        {% if qr_seed|length % 2 == 0 %}
-                        <rect x="10" y="13" width="2" height="1" fill="#111111"/><rect x="18" y="13" width="1" height="1" fill="#111111"/>
-                        {% else %}
-                        <rect x="11" y="14" width="1" height="2" fill="#111111"/><rect x="16" y="13" width="2" height="1" fill="#111111"/>
-                        {% endif %}
-                    </svg>
-                </td>
                 <td class="rh-pat-main">
                     <table class="rh-pat-mid-table">
                         <colgroup>

@@ -10,6 +10,13 @@ class HospitalBase(BaseSchema):
     address: str | None = Field(None, max_length=500)
     website: str | None = Field(None, max_length=255)
     logo_path: str | None = Field(None, max_length=500)
+    is_nabh_accredited: bool = False
+    accreditation_logo_path: str | None = Field(None, max_length=500)
+
+    @field_validator("is_nabh_accredited", mode="before")
+    @classmethod
+    def coerce_nabh_flag(cls, value: bool | None) -> bool:
+        return False if value is None else value
 
 
 class HospitalCreate(HospitalBase):
@@ -39,7 +46,17 @@ class HospitalUpdate(BaseSchema):
     address: str | None = Field(None, max_length=500)
     website: str | None = Field(None, max_length=255)
     logo_path: str | None = Field(None, max_length=500)
+    is_nabh_accredited: bool | None = None
+    accreditation_logo_path: str | None = Field(None, max_length=500)
     is_active: bool | None = None
+
+    @field_validator("accreditation_logo_path")
+    @classmethod
+    def clean_accreditation_path(cls, value: str | None) -> str | None:
+        if value is not None:
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
 
     @field_validator("name", "address", "website")
     @classmethod

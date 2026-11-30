@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Discharge Summary - {{ data.patient.name }}</title>
+<style>
+    @page {
+        size: A4 portrait;
+        margin: 11mm 12mm 13mm 12mm;
+        @bottom-center {
+            content: "Page " counter(page) " of " counter(pages);
+            font-size: 7.5pt;
+            color: #444444;
+            font-family: 'DejaVuSans', 'NotoSansDevanagari', Arial, sans-serif;
+        }
+    }
+
+    * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+    }
+
+    body {
+        font-family: 'DejaVuSans', 'NotoSansDevanagari', Arial, sans-serif;
+        font-size: 8.8pt;
+        line-height: 1.38;
+        color: #111111;
+        background: #ffffff;
+    }
+
+    /* Continuous Section Flow — no forced page breaks between sections */
+    .section-page {
+        margin-top: 14px;
+    }
+    .section-page:first-child {
+        margin-top: 0;
+    }
+
+    /* Page 1 Hospital Branding Header — Ruby Hall Clinic Master Reference Match */
+    .rh-brand-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        margin-bottom: 8px;
+        border-bottom: 1px solid #d1d5db;
+    }
+    .rh-brand-left {
+        vertical-align: middle;
+        padding: 0 10px 6px 0;
+    }
+    .rh-brand-inner {
+        width: 100%;
+        border-collapse: collapse;
+    }
+    .rh-logo-cell {
+        width: 1px;
+        vertical-align: middle;
+        padding: 0 10px 0 0;
+    }
+    .hospital-logo {
+        display: block;
+        max-height: 46px;
+        max-width: 112px;
+        object-fit: contain;
+    }
+    .hospital-info-cell {
+        vertical-align: middle;
+        padding: 0;
+    }
+    .hospital-info-cell h1 {
+        font-size: 14.5pt;
+        font-weight: bold;
+        color: #111111;
+        line-height: 1.15;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-brand-right {
+        width: 120px;
+        vertical-align: middle;
+        text-align: right;
+        padding: 0 0 6px 0;
+    }
+    .accreditation-logo {
+        display: inline-block;
+        max-height: 48px;
+        max-width: 72px;
+        object-fit: contain;
+    }
+
+    /* Two-Column Doctor (Left) & Hospital (Right) Details */
+    .rh-doc-hosp-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        margin-bottom: 6px;
+        font-size: 9.2pt;
+        line-height: 1.42;
+        color: #111111;
+    }
+    .rh-doc-col {
+        vertical-align: top;
+        padding: 0 12px 0 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-hosp-col {
+        vertical-align: top;
+        padding: 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-doc-name {
+        font-weight: bold;
+        font-size: 9.5pt;
+        text-transform: uppercase;
+        color: #111111;
+    }
+    .rh-doc-role {
+        font-weight: normal;
+        text-transform: uppercase;
+        color: #111111;
+    }
+    .rh-doc-qual {
+        font-weight: normal;
+        color: #111111;
+    }
+    .rh-doc-reg {
+        margin-top: 4px;
+        color: #111111;
+    }
+    .rh-hosp-row-gap {
+        margin-top: 4px;
+    }
+
+    .doc-main-title {
+        text-align: center;
+        font-size: 10pt;
+        font-weight: bold;
+        letter-spacing: 0.45px;
+        text-transform: uppercase;
+        color: #111111;
+        margin: 2px 0 5px 0;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+
+    /* Single Bordered Rectangular Patient Information Block with QR Code */
+    .rh-patient-box {
+        border: 1px solid #222222;
+        padding: 6px 8px;
+        margin-bottom: 10px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .rh-patient-grid {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 7.8pt;
+        line-height: 1.38;
+        color: #111111;
+    }
+    .rh-qr-cell {
+        width: 54px;
+        vertical-align: middle;
+        padding: 0 8px 0 0;
+    }
+    .rh-qr-svg {
+        display: block;
+        width: 46px;
+        height: 46px;
+    }
+    .rh-pat-main {
+        vertical-align: top;
+        padding: 0 10px 0 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-pat-mid-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+    }
+    .rh-pat-mid-table td {
+        padding: 0 6px 0 0;
+        vertical-align: top;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-pat-mid-table td:last-child {
+        padding-right: 0;
+    }
+    .rh-pat-right {
+        vertical-align: top;
+        padding: 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-consult-line {
+        margin-top: 2px;
+    }
+
+    /* Clinical Sections - Plain Typography with Clean Indentation & Natural Flow */
+    .clin-block {
+        margin-bottom: 9.5px;
+    }
+    .clin-sub-atomic {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .clin-heading {
+        font-weight: bold;
+        font-size: 8.8pt;
+        color: #111111;
+        margin-bottom: 2px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .clin-val {
+        padding-left: 20px;
+        color: #111111;
+        white-space: pre-wrap;
+        orphans: 3;
+        widows: 3;
+    }
+    .clin-sub-heading {
+        font-weight: bold;
+        font-size: 8.6pt;
+        color: #111111;
+        padding-left: 14px;
+        margin-top: 5px;
+        margin-bottom: 2px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .clin-val-deep {
+        padding-left: 32px;
+        color: #111111;
+        orphans: 3;
+        widows: 3;
+    }
+
+    /* Investigations & Imaging Headings and Plain Clinical Report Tables */
+    .page-title-left {
+        font-size: 11pt;
+        font-weight: bold;
+        color: #111111;
+        margin-bottom: 8px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .page-subtitle-left {
+        font-size: 9.5pt;
+        font-weight: bold;
+        color: #111111;
+        margin: 6px 0 6px 8px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .inv-group-heading {
+        font-size: 8.8pt;
+        font-weight: bold;
+        color: #111111;
+        margin: 8px 0 3px 8px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .inv-table {
+        width: calc(100% - 12px);
+        margin-left: 12px;
+        border-collapse: collapse;
+        font-size: 8.2pt;
+        margin-bottom: 6px;
+        page-break-inside: auto;
+        break-inside: auto;
+    }
+    .inv-table thead {
+        display: table-header-group;
+    }
+    .inv-table tr {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .inv-table th {
+        border-bottom: 1px solid #444444;
+        padding: 2.5px 4px;
+        text-align: left;
+        font-weight: bold;
+        color: #111111;
+    }
+    .inv-table td {
+        padding: 2.5px 4px;
+        vertical-align: top;
+        color: #111111;
+        border-bottom: 1px solid #eeeeee;
+    }
+    .muted-line {
+        margin-left: 14px;
+        font-size: 8.2pt;
+        color: #555555;
+        font-style: italic;
+        margin-bottom: 6px;
+    }
+    .doc-hr {
+        border: 0;
+        border-top: 1px solid #222222;
+        margin: 10px 0 8px 0;
+    }
+
+    /* Special Investigation / Chest X-Ray Box (DocScanner Page 2 style) */
+    .spec-sub {
+        font-size: 8.8pt;
+        font-weight: bold;
+        color: #111111;
+        margin: 4px 0 5px 8px;
+        text-transform: uppercase;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .findings-box {
+        border: 1px solid #222222;
+        padding: 7px 9px;
+        margin: 0 0 5px 8px;
+        font-size: 8.4pt;
+        line-height: 1.4;
+        color: #111111;
+        white-space: pre-wrap;
+        orphans: 3;
+        widows: 3;
+    }
+    .date-line {
+        margin-left: 8px;
+        margin-bottom: 8px;
+        font-size: 8.4pt;
+        color: #111111;
+        page-break-before: avoid;
+        break-before: avoid;
+    }
+
+    /* Echo & Comparative Imaging */
+    .echo-block {
+        margin-left: 12px;
+        margin-bottom: 10px;
+        font-size: 8.5pt;
+        line-height: 1.42;
+    }
+    .echo-title {
+        font-weight: bold;
+        text-transform: uppercase;
+        margin-bottom: 4px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .echo-signoff {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .echo-doctor {
+        margin-top: 10px;
+        font-size: 8.5pt;
+        text-transform: uppercase;
+        line-height: 1.3;
+    }
+    .double-sep {
+        border-top: 1px dashed #222222;
+        border-bottom: 1px dashed #222222;
+        height: 3px;
+        margin: 10px 0 8px 0;
+    }
+
+    /* Prescription Table (DocScanner exact 9-col sheet) */
+    .rx-header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        margin-bottom: 8px;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+    .rx-header-left {
+        font-size: 10pt;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+    .rx-header-right {
+        font-size: 8.5pt;
+        text-align: left;
+        min-width: 220px;
+    }
+    .med-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8pt;
+        margin-bottom: 6px;
+        page-break-inside: auto;
+        break-inside: auto;
+    }
+    .med-table thead {
+        display: table-header-group;
+    }
+    .med-table tr {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .med-table th {
+        border: 1px solid #222222;
+        padding: 4px 4px;
+        font-weight: bold;
+        color: #111111;
+        text-align: left;
+        text-transform: uppercase;
+        font-size: 7.5pt;
+        background: #ffffff;
+    }
+    .med-table td {
+        border: 1px solid #222222;
+        padding: 4.5px 4px;
+        color: #111111;
+        vertical-align: top;
+    }
+    .blank-med-row td {
+        height: 18px;
+    }
+    .rx-guide-row {
+        margin-top: 4px;
+        margin-bottom: 10px;
+        font-size: 7.2pt;
+        color: #333333;
+    }
+
+    /* Final Instructions & Signatures (flowing continuously after Advice/Treatment) */
+    .advice-continuation {
+        margin-top: 10px;
+    }
+    .advice-block {
+        margin-bottom: 9px;
+        font-size: 8.8pt;
+    }
+    .advice-atomic {
+        margin-bottom: 9px;
+        font-size: 8.8pt;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .advice-indent {
+        padding-left: 16px;
+        orphans: 3;
+        widows: 3;
+    }
+    .sig-end-group {
+        margin-top: 18px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .sig-block {
+        margin-top: 0;
+    }
+    .sig-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        margin-bottom: 14px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .sig-item {
+        width: 44%;
+    }
+    .sig-space {
+        height: 24px;
+    }
+    .sig-rule {
+        border-top: 1px solid #222222;
+        margin-bottom: 3px;
+    }
+    .sig-name {
+        font-size: 8.4pt;
+        font-weight: bold;
+        color: #111111;
+    }
+    .sig-label {
+        font-size: 8.2pt;
+        font-weight: bold;
+        color: #111111;
+    }
+    .card-carry-footer {
+        text-align: center;
+        font-size: 9pt;
+        font-weight: bold;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+        margin-top: 16px;
+        color: #111111;
+        page-break-before: avoid;
+        break-before: avoid;
+    }
+
+    .critical-val {
+        font-weight: bold;
+        color: #991b1b;
+    }
+</style>
+</head>
+<body>
+{%- macro _ok(v) -%}{%- if v is not none and (v is boolean or v is number or (v|string|trim|lower not in ('', '-', '--', 'n/a', 'na', 'null', 'none', 'undefined', 'not recorded', 'not applicable', 'unknown', 'no records available', 'no reports recorded'))) -%}1{%- endif -%}{%- endmacro -%}
+
+<!-- ========================================================= -->
+<!-- PAGE 1: PATIENT DETAILS & CLINICAL SUMMARY               -->
+<!-- ========================================================= -->
+<div class="section-page">
+    <!-- A. Top Branding Section: Hospital Logo + Name (Left) & NABH Accreditation Logo (Right) -->
+    <table class="rh-brand-table">
+        <tr>
+            <td class="rh-brand-left">
+                <table class="rh-brand-inner">
+                    <tr>
+                        {% if data.hospital.logo_data_uri %}
+                        <td class="rh-logo-cell">
+                            <img class="hospital-logo" src="{{ data.hospital.logo_data_uri }}" alt="Hospital Logo" />
+                        </td>
+                        {% endif %}
+                        <td class="hospital-info-cell">
+                            {% if _ok(data.hospital.name) %}<h1>{{ data.hospital.name }}</h1>{% endif %}
+                        </td>
+                    </tr>
+                </table>
+            </td>
+            <td class="rh-brand-right">
+                {% if data.hospital.is_nabh_accredited and data.hospital.accreditation_logo_data_uri %}
+                <img class="accreditation-logo" src="{{ data.hospital.accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+                {% endif %}
+            </td>
+        </tr>
+    </table>
+
+    <!-- B. Two-Column Doctor (Left) & Hospital (Right) Information Section -->
+    <table class="rh-doc-hosp-table">
+        <colgroup>
+            <col style="width: 48%;" />
+            <col style="width: 52%;" />
+        </colgroup>
+        <tr>
+            <td class="rh-doc-col">
+                {% if _ok(data.doctor.name) %}
+                <div class="rh-doc-name">{{ data.doctor.name }}</div>
+                {% endif %}
+                {% set doc_role = data.doctor.designation or data.doctor.specialization or data.doctor.department %}
+                {% if _ok(doc_role) %}
+                <div class="rh-doc-role">{{ doc_role }}</div>
+                {% endif %}
+                {% if _ok(data.doctor.qualification) %}
+                <div class="rh-doc-qual">{{ data.doctor.qualification }}</div>
+                {% endif %}
+                {% if _ok(data.doctor.license_number) %}
+                <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ data.doctor.license_number }}</div>
+                {% endif %}
+            </td>
+            <td class="rh-hosp-col">
+                {% if _ok(data.hospital.name) %}
+                <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ data.hospital.name }}</span></div>
+                {% endif %}
+                {% if _ok(data.hospital.address) %}
+                <div><strong>Address :</strong> {{ data.hospital.address }}</div>
+                {% endif %}
+                {% if _ok(data.hospital.phone) %}
+                <div class="rh-hosp-row-gap"><strong>Phone :</strong> {{ data.hospital.phone }}</div>
+                {% endif %}
+                {% if _ok(data.hospital.email) or _ok(data.hospital.website) %}
+                <div class="rh-hosp-row-gap">
+                    {%- if _ok(data.hospital.email) -%}<strong>Email :</strong> {{ data.hospital.email }}{%- endif -%}
+                    {%- if _ok(data.hospital.website) -%}{%- if _ok(data.hospital.email) %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{ data.hospital.website }}{%- endif -%}
+                </div>
+                {% endif %}
+            </td>
+        </tr>
+    </table>
+
+    <div class="doc-main-title">DISCHARGE SUMMARY</div>
+
+    <!-- C. Single Bordered Rectangular Patient Information Block with QR Code -->
+    <div class="rh-patient-box">
+        <table class="rh-patient-grid">
+            <colgroup>
+                <col style="width: 54px;" />
+                <col style="width: 56%;" />
+                <col style="width: auto;" />
+            </colgroup>
+            <tr>
+                <td class="rh-qr-cell">
+                    {% set qr_seed = (data.patient.code or '') ~ (data.discharge.discharge_number or '') ~ (data.appointment.admission_number or '') %}
+                    <svg class="rh-qr-svg" width="46" height="46" viewBox="0 0 21 21" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Patient QR Code">
+                        <rect width="21" height="21" fill="#ffffff"/>
+                        <!-- Top-left finder -->
+                        <rect x="0" y="0" width="7" height="7" fill="#111111"/><rect x="1" y="1" width="5" height="5" fill="#ffffff"/><rect x="2" y="2" width="3" height="3" fill="#111111"/>
+                        <!-- Top-right finder -->
+                        <rect x="14" y="0" width="7" height="7" fill="#111111"/><rect x="15" y="1" width="5" height="5" fill="#ffffff"/><rect x="16" y="2" width="3" height="3" fill="#111111"/>
+                        <!-- Bottom-left finder -->
+                        <rect x="0" y="14" width="7" height="7" fill="#111111"/><rect x="1" y="15" width="5" height="5" fill="#ffffff"/><rect x="2" y="16" width="3" height="3" fill="#111111"/>
+                        <!-- Timing & data modules -->
+                        <rect x="8" y="6" width="1" height="1" fill="#111111"/><rect x="10" y="6" width="1" height="1" fill="#111111"/><rect x="12" y="6" width="1" height="1" fill="#111111"/>
+                        <rect x="6" y="8" width="1" height="1" fill="#111111"/><rect x="6" y="10" width="1" height="1" fill="#111111"/><rect x="6" y="12" width="1" height="1" fill="#111111"/>
+                        <rect x="8" y="1" width="2" height="1" fill="#111111"/><rect x="11" y="2" width="1" height="2" fill="#111111"/><rect x="9" y="4" width="3" height="1" fill="#111111"/>
+                        <rect x="1" y="8" width="2" height="1" fill="#111111"/><rect x="4" y="9" width="1" height="2" fill="#111111"/><rect x="2" y="11" width="3" height="1" fill="#111111"/>
+                        <rect x="8" y="8" width="2" height="2" fill="#111111"/><rect x="11" y="9" width="2" height="1" fill="#111111"/><rect x="15" y="9" width="2" height="1" fill="#111111"/><rect x="18" y="8" width="2" height="2" fill="#111111"/>
+                        <rect x="9" y="11" width="1" height="2" fill="#111111"/><rect x="12" y="11" width="2" height="2" fill="#111111"/><rect x="16" y="11" width="1" height="2" fill="#111111"/><rect x="19" y="11" width="2" height="1" fill="#111111"/>
+                        <rect x="8" y="14" width="2" height="1" fill="#111111"/><rect x="12" y="14" width="1" height="2" fill="#111111"/><rect x="14" y="14" width="3" height="1" fill="#111111"/><rect x="19" y="14" width="1" height="2" fill="#111111"/>
+                        <rect x="9" y="16" width="2" height="2" fill="#111111"/><rect x="14" y="16" width="2" height="1" fill="#111111"/><rect x="17" y="16" width="2" height="2" fill="#111111"/>
+                        <rect x="8" y="19" width="3" height="1" fill="#111111"/><rect x="13" y="18" width="2" height="2" fill="#111111"/><rect x="16" y="19" width="2" height="1" fill="#111111"/><rect x="19" y="19" width="2" height="2" fill="#111111"/>
+                        {% if qr_seed|length % 2 == 0 %}
+                        <rect x="10" y="13" width="2" height="1" fill="#111111"/><rect x="18" y="13" width="1" height="1" fill="#111111"/>
+                        {% else %}
+                        <rect x="11" y="14" width="1" height="2" fill="#111111"/><rect x="16" y="13" width="2" height="1" fill="#111111"/>
+                        {% endif %}
+                    </svg>
+                </td>
+                <td class="rh-pat-main">
+                    <table class="rh-pat-mid-table">
+                        <colgroup>
+                            <col style="width: 50%;" />
+                            <col style="width: 50%;" />
+                        </colgroup>
+                        {% if _ok(data.patient.name) or _ok(data.patient.age_str) or _ok(data.patient.gender) %}
+                        <tr>
+                            <td colspan="2">
+                                {% if _ok(data.patient.name) %}<strong>Patient :</strong> <strong style="text-transform: uppercase;">{{ data.patient.name }}</strong>{% endif %}
+                                {%- if _ok(data.patient.age_str) or _ok(data.patient.gender) %} &nbsp; {{ data.patient.age_str if _ok(data.patient.age_str) else '' }}{% if _ok(data.patient.age_str) and _ok(data.patient.gender) %}, {% endif %}{{ data.patient.gender if _ok(data.patient.gender) else '' }}{% endif -%}
+                            </td>
+                        </tr>
+                        {% endif %}
+                        {% if _ok(data.appointment.admission_number) or _ok(data.patient.code) %}
+                        <tr>
+                            <td>{% if _ok(data.appointment.admission_number) %}<strong>Reg.No. :</strong> {{ data.appointment.admission_number }}{% endif %}</td>
+                            <td>{% if _ok(data.patient.code) %}<strong>UHID :</strong> {{ data.patient.code }}{% endif %}</td>
+                        </tr>
+                        {% endif %}
+                        {% if _ok(data.discharge.admission_date_str) or _ok(data.discharge.discharge_date_str) %}
+                        <tr>
+                            <td>{% if _ok(data.discharge.admission_date_str) %}<strong>Adm. Date :</strong> {{ data.discharge.admission_date_str }}{% endif %}</td>
+                            <td>{% if _ok(data.discharge.discharge_date_str) %}<strong>Dis. Date :</strong> {{ data.discharge.discharge_date_str }}{% endif %}</td>
+                        </tr>
+                        {% endif %}
+                        {% if _ok(data.bed.name) or _ok(data.patient.insurance_provider) %}
+                        <tr>
+                            <td>{% if _ok(data.bed.name) %}<strong>Bed No. :</strong> {{ data.bed.name }}{% if _ok(data.bed.room_name) %} ({{ data.bed.room_name }}){% endif %}{% endif %}</td>
+                            <td>{% if _ok(data.patient.insurance_provider) %}<strong>Category :</strong> {{ data.patient.insurance_provider }}{% endif %}</td>
+                        </tr>
+                        {% endif %}
+                        {% if _ok(data.appointment.consultation_date) or _ok(data.appointment.consultation_time) %}
+                        <tr>
+                            <td colspan="2" class="rh-consult-line">
+                                <strong>Consult Date / Time :</strong>
+                                {%- if _ok(data.appointment.consultation_date) %} {{ data.appointment.consultation_date }}{% endif -%}
+                                {%- if _ok(data.appointment.consultation_time) %}{% if _ok(data.appointment.consultation_date) %} | {% else %} {% endif %}{{ data.appointment.consultation_time }}{% endif -%}
+                            </td>
+                        </tr>
+                        {% endif %}
+                    </table>
+                </td>
+                <td class="rh-pat-right">
+                    {% if _ok(data.patient.address) %}
+                    <div><strong>Address :</strong> {{ data.patient.address }}</div>
+                    {% endif %}
+                    {% if _ok(data.patient.phone) %}
+                    <div><strong>Contact :</strong> {{ data.patient.phone }}</div>
+                    {% endif %}
+                    {% if _ok(data.discharge.discharge_category) %}
+                    <div><strong>Discharge Category :</strong> <span style="text-transform: uppercase;">{{ data.discharge.discharge_category }}</span></div>
+                    {% endif %}
+                    {% if _ok(data.generated_at) or _ok(data.discharge.discharge_number) %}
+                    <div class="rh-consult-line">
+                        {%- if _ok(data.generated_at) -%}<strong>Print Date :</strong> {{ data.generated_at }}{%- endif -%}
+                        {%- if _ok(data.discharge.discharge_number) -%}{%- if _ok(data.generated_at) %} &nbsp;|&nbsp; {% endif -%}<strong>Dis. No. :</strong> {{ data.discharge.discharge_number }}{%- endif -%}
+                    </div>
+                    {% endif %}
+                </td>
+            </tr>
+        </table>
+    </div>
+
+    <!-- Clinical Information (Conditional Hierarchical Visibility) -->
+    {% if _ok(data.discharge.diagnosis_at_discharge) or _ok(data.discharge.diagnosis_at_admission) %}
+    <div class="clin-block">
+        <div class="clin-heading">Final Diagnosis at the time of Discharge</div>
+        {% if _ok(data.discharge.diagnosis_at_discharge) %}
+        <div class="clin-val" style="text-transform: uppercase;">{{ data.discharge.diagnosis_at_discharge }}</div>
+        {% endif %}
+        {% if _ok(data.discharge.diagnosis_at_admission) %}
+        <div class="clin-val" style="margin-top: 2px; font-size: 8.2pt;"><strong>Diagnosis at Admission :</strong> {{ data.discharge.diagnosis_at_admission }}</div>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if _ok(data.discharge.icd_code) %}
+    <div class="clin-block">
+        <div class="clin-heading">ICD-10 code(s) for Final Diagnosis</div>
+        <div class="clin-val">{{ data.discharge.icd_code }}</div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.clinical.admission_reason) %}
+    <div class="clin-block">
+        <div class="clin-heading">Present Complaints with Duration and Reason for Admission</div>
+        <div class="clin-val">{{ data.clinical.admission_reason }}</div>
+    </div>
+    {% endif %}
+
+    {% set _has_allergy = (data.patient.allergies and data.patient.allergies.status == 'actual' and _ok(data.patient.allergies.text)) %}
+    {% set _has_clin_exam = _ok(data.clinical.admission_vital_notes) or _ok(data.vitals.recorded_at) %}
+    {% set _has_consult_meta = _ok(data.appointment.consultation_date) or _ok(data.doctor.qualification) or _ok(data.doctor.license_number) %}
+    {% set _has_bp = _ok(data.vitals.blood_pressure) %}
+    {% set _has_pulse = _ok(data.vitals.pulse_rate) %}
+    {% set _has_temp = _ok(data.vitals.temperature) %}
+    {% set _has_spo2 = _ok(data.vitals.oxygen_saturation) %}
+    {% set _has_weight = _ok(data.vitals.weight) %}
+    {% set _has_vitals = _has_bp or _has_pulse or _has_temp or _has_spo2 or _has_weight %}
+    {% set _valid_sys = [] %}
+    {% if data.clinical.systemic_lines %}
+        {% for sl in data.clinical.systemic_lines %}
+            {% if _ok(sl) %}{% set _ = _valid_sys.append(sl) %}{% endif %}
+        {% endfor %}
+    {% endif %}
+    {% set _has_sys_exam = (_valid_sys | length) > 0 %}
+
+    {% if _has_allergy or _has_clin_exam or _has_vitals or _has_sys_exam %}
+    <div class="clin-block">
+        <div class="clin-heading">Key findings, on physical examination at the time of admission</div>
+
+        {% if _has_allergy %}
+        <div class="clin-sub-atomic">
+            <div class="clin-sub-heading">Drug Allergy :</div>
+            <div class="clin-val-deep{% if data.patient.allergies.is_alert %} critical-val{% endif %}">
+                {{ data.patient.allergies.text }}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if _has_clin_exam %}
+        <div class="clin-sub-atomic">
+            <div class="clin-sub-heading">Clinical Examination at the Time of Admission</div>
+            <div class="clin-val-deep">
+                {%- if _ok(data.clinical.admission_vital_notes) -%}
+                    {{ data.clinical.admission_vital_notes }}
+                {%- elif _ok(data.vitals.recorded_at) -%}
+                    Admission baseline vitals recorded at {{ data.vitals.recorded_at }}
+                {%- endif -%}
+                {%- if _has_consult_meta -%}
+                <div style="margin-top: 2px; font-size: 7.9pt; color: #111111;">
+                    {%- if _ok(data.appointment.consultation_date) -%}
+                        <strong>Consultation Date :</strong> {{ data.appointment.consultation_date }}{% if _ok(data.appointment.consultation_time) %} &nbsp;|&nbsp; <strong>Consultation Time :</strong> {{ data.appointment.consultation_time }}{% endif %}
+                    {%- endif -%}
+                    {%- if _ok(data.doctor.name) and (_ok(data.doctor.qualification) or _ok(data.doctor.license_number)) -%}
+                        {%- if _ok(data.appointment.consultation_date) %} &nbsp;|&nbsp; {% endif -%}
+                        <strong>Attending Consultant :</strong> {{ data.doctor.name }}{% if _ok(data.doctor.qualification) %} ({{ data.doctor.qualification }}){% endif %}{% if _ok(data.doctor.designation) %} - {{ data.doctor.designation }}{% endif %}{% if _ok(data.doctor.license_number) %} &nbsp;|&nbsp; <strong>Medical Reg. No. :</strong> {{ data.doctor.license_number }}{% endif %}
+                    {%- elif _ok(data.doctor.qualification) or _ok(data.doctor.license_number) -%}
+                        {%- if _ok(data.appointment.consultation_date) %} &nbsp;|&nbsp; {% endif -%}
+                        {%- if _ok(data.doctor.qualification) %}{{ data.doctor.qualification }}{% endif -%}
+                        {%- if _ok(data.doctor.license_number) %}{% if _ok(data.doctor.qualification) %} &nbsp;|&nbsp; {% endif %}<strong>Medical Reg. No. :</strong> {{ data.doctor.license_number }}{% endif -%}
+                    {%- endif -%}
+                </div>
+                {%- endif -%}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if _has_vitals %}
+        <div class="clin-sub-atomic">
+            <div class="clin-sub-heading" style="padding-left: 22px;">General Examination :</div>
+            <div class="clin-val-deep" style="padding-left: 38px;">
+                <strong>Vitals :</strong>
+                {% if _has_bp %}BP : {{ data.vitals.blood_pressure }} mmHg &nbsp;&nbsp;{% endif %}
+                {% if _has_pulse %}Pulse : {{ data.vitals.pulse_rate }} /min &nbsp;&nbsp;{% endif %}
+                {% if _has_temp %}Temp : {{ data.vitals.temperature }}{% if _ok(data.vitals.temperature_unit) %} {{ data.vitals.temperature_unit }}{% endif %} &nbsp;&nbsp;{% endif %}
+                {% if _has_spo2 %}SpO2 : {{ data.vitals.oxygen_saturation }} % &nbsp;&nbsp;{% endif %}
+                {% if _has_weight %}Weight : {{ data.vitals.weight }} kg{% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if _has_sys_exam %}
+        <div class="clin-sub-heading" style="padding-left: 22px;">Systemic Examination</div>
+        <div class="clin-val-deep" style="padding-left: 38px;">
+            {%- for sys_line in _valid_sys -%}
+                <div>{{ sys_line }}</div>
+            {%- endfor -%}
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if _ok(data.clinical.personal_history) %}
+    <div class="clin-block">
+        <div class="clin-heading">History of alcoholism, tobacco or substance abuse, if any (Personal History)</div>
+        <div class="clin-val">{{ data.clinical.personal_history }}</div>
+    </div>
+    {% endif %}
+
+    {% set _past_hist = (data.patient.medical_history or '').strip() %}
+    {% set _past_hist_norm = _past_hist.rstrip(' .;,:-').strip().lower() %}
+    {% if _ok(_past_hist) and _past_hist_norm != 'no significant medical history' %}
+    <div class="clin-block">
+        <div class="clin-heading">Significant Past Medical and Surgical History, if any</div>
+        <div class="clin-val">{{ _past_hist }}</div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.clinical.family_history) %}
+    <div class="clin-block">
+        <div class="clin-heading">Family History if significant/ relevant to diagnosis or treatment</div>
+        <div class="clin-val">{{ data.clinical.family_history }}</div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- ========================================================= -->
+<!-- PAGE 2: SUMMARY OF KEY INVESTIGATIONS                     -->
+<!-- ========================================================= -->
+{% set _haem = [] %}
+{% for r in (data.investigations.haemogram or []) %}{% if _ok(r.parameter) and _ok(r.value) %}{% set _ = _haem.append(r) %}{% endif %}{% endfor %}
+{% set _bio = [] %}
+{% for r in (data.investigations.biochemistry or []) %}{% if _ok(r.parameter) and _ok(r.value) %}{% set _ = _bio.append(r) %}{% endif %}{% endfor %}
+{% set _sero = [] %}
+{% for r in (data.investigations.serology or []) %}{% if _ok(r.parameter) and _ok(r.value) %}{% set _ = _sero.append(r) %}{% endif %}{% endfor %}
+{% set _other_lab = [] %}
+{% for r in (data.investigations.other or []) %}{% if _ok(r.parameter) and _ok(r.value) %}{% set _ = _other_lab.append(r) %}{% endif %}{% endfor %}
+{% set _cxr = [] %}
+{% for r in (data.investigations.chest_xray or []) %}{% if _ok(r.findings) %}{% set _ = _cxr.append(r) %}{% endif %}{% endfor %}
+{% set _has_any_lab = (_haem|length > 0) or (_bio|length > 0) or (_sero|length > 0) or (_other_lab|length > 0) %}
+{% if _has_any_lab or (_cxr|length > 0) %}
+<div class="section-page">
+    <div class="page-title-left">Summary of key investigations during Hospitalization</div>
+    {% if _has_any_lab %}
+    <div class="page-subtitle-left">Laboratory</div>
+
+    {% if _haem %}
+    <div class="inv-group-heading">Haemogram :</div>
+    <table class="inv-table">
+        <thead>
+            <tr>
+                <th style="width: 14%;">Date</th>
+                <th style="width: 38%;">Parameter / Test</th>
+                <th style="width: 24%;">Result</th>
+                <th style="width: 24%;">Ref. Range</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in _haem %}
+            <tr>
+                <td>{{ item.date if _ok(item.date) else '' }}</td>
+                <td>{{ item.parameter }}</td>
+                <td class="{% if item.is_critical %}critical-val{% endif %}">{{ item.value }}{% if _ok(item.unit) %} {{ item.unit }}{% endif %}</td>
+                <td>{{ item.range if _ok(item.range) else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if _bio %}
+    <div class="inv-group-heading">Biochemistry :</div>
+    <table class="inv-table">
+        <thead>
+            <tr>
+                <th style="width: 14%;">Date</th>
+                <th style="width: 38%;">Parameter / Test</th>
+                <th style="width: 24%;">Result</th>
+                <th style="width: 24%;">Ref. Range</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in _bio %}
+            <tr>
+                <td>{{ item.date if _ok(item.date) else '' }}</td>
+                <td>{{ item.parameter }}</td>
+                <td class="{% if item.is_critical %}critical-val{% endif %}">{{ item.value }}{% if _ok(item.unit) %} {{ item.unit }}{% endif %}</td>
+                <td>{{ item.range if _ok(item.range) else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if _sero %}
+    <div class="inv-group-heading">Serological :</div>
+    <table class="inv-table">
+        <thead>
+            <tr>
+                <th style="width: 14%;">Date</th>
+                <th style="width: 38%;">Parameter / Test</th>
+                <th style="width: 24%;">Result</th>
+                <th style="width: 24%;">Ref. Range</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in _sero %}
+            <tr>
+                <td>{{ item.date if _ok(item.date) else '' }}</td>
+                <td>{{ item.parameter }}</td>
+                <td class="{% if item.is_critical %}critical-val{% endif %}">{{ item.value }}{% if _ok(item.unit) %} {{ item.unit }}{% endif %}</td>
+                <td>{{ item.range if _ok(item.range) else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if _other_lab %}
+    <div class="inv-group-heading">Other Laboratory Investigations :</div>
+    <table class="inv-table">
+        <thead>
+            <tr>
+                <th style="width: 14%;">Date</th>
+                <th style="width: 38%;">Parameter / Test</th>
+                <th style="width: 24%;">Result</th>
+                <th style="width: 24%;">Ref. Range</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in _other_lab %}
+            <tr>
+                <td>{{ item.date if _ok(item.date) else '' }}</td>
+                <td>{{ item.parameter }} ({{ item.test_name }})</td>
+                <td class="{% if item.is_critical %}critical-val{% endif %}">{{ item.value }}{% if _ok(item.unit) %} {{ item.unit }}{% endif %}</td>
+                <td>{{ item.range if _ok(item.range) else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+    {% endif %}
+
+    {% if _has_any_lab and _cxr %}
+    <hr class="doc-hr" />
+    {% endif %}
+
+    {% if _cxr %}
+    <div class="page-subtitle-left" style="margin-left: 0;">Special Investigation</div>
+        {% for xray in _cxr %}
+        <div class="spec-sub">{{ xray.test_name }}</div>
+        {% if _ok(xray.findings) %}
+        <div class="findings-box">{{ xray.findings }}</div>
+        {% endif %}
+        {% if _ok(xray.date) %}
+        <div class="date-line">Date: {{ xray.date }}</div>
+        {% endif %}
+        {% endfor %}
+    {% endif %}
+</div>
+{% endif %}
+
+<!-- ========================================================= -->
+<!-- PAGE 3: IMAGING & DIAGNOSTIC REPORTS                      -->
+<!-- ========================================================= -->
+{% set _echo = [] %}
+{% for r in (data.investigations.echo or []) %}
+    {% set _ep = [] %}
+    {% for p in (r.parameters or []) %}{% if _ok(p.parameter) and _ok(p.value) %}{% set _ = _ep.append(p) %}{% endif %}{% endfor %}
+    {% if (_ep|length > 0) or _ok(r.findings) or _ok(r.reporting_doctor) %}{% set _ = _echo.append(r) %}{% endif %}
+{% endfor %}
+{% set _fimg = [] %}
+{% for r in (data.investigations.followup_imaging or []) %}{% if _ok(r.findings) %}{% set _ = _fimg.append(r) %}{% endif %}{% endfor %}
+{% if _echo or _fimg %}
+<div class="section-page">
+    <div class="page-subtitle-left" style="margin-left: 0;">Imaging</div>
+
+    {% if _echo %}
+    <div class="spec-sub" style="margin-left: 12px; font-weight: normal;">PORTABLE ECHO</div>
+        {% for echo in _echo %}
+        {% set _valid_ep = [] %}
+        {% for p in (echo.parameters or []) %}{% if _ok(p.parameter) and _ok(p.value) %}{% set _ = _valid_ep.append(p) %}{% endif %}{% endfor %}
+        <div class="echo-block">
+            {% if _ok(echo.test_name) %}
+            <div class="echo-title">{{ echo.test_name }}</div>
+            {% endif %}
+
+            {% if _valid_ep %}
+            <table class="inv-table" style="margin-left: 0; width: 100%; margin-bottom: 6px;">
+                <thead>
+                    <tr>
+                        <th style="width: 45%;">Parameter / Measurement</th>
+                        <th style="width: 25%;">Observed Value</th>
+                        <th style="width: 30%;">Ref. Range / Unit</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in _valid_ep %}
+                    <tr>
+                        <td>{{ p.parameter }}</td>
+                        <td><strong>{{ p.value }}</strong></td>
+                        <td>{{ p.unit if _ok(p.unit) else (p.range if _ok(p.range) else '') }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+
+            {% if _ok(echo.findings) %}
+            <div style="white-space: pre-wrap;">{{ echo.findings }}</div>
+            {% endif %}
+
+            <div class="echo-signoff">
+                {% if _ok(echo.reporting_doctor) %}
+                <div class="echo-doctor">{{ echo.reporting_doctor }}</div>
+                {% endif %}
+
+                {% if _ok(echo.date) %}
+                <div class="date-line" style="margin-left: 0; margin-top: 10px;">Date {{ echo.date }}</div>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    {% endif %}
+
+    {% if _echo and _fimg %}
+    <div class="double-sep"></div>
+    {% endif %}
+
+    {% if _fimg %}
+        {% for img in _fimg %}
+        <div class="spec-sub" style="margin-left: 0; font-weight: normal;">{{ img.test_name }}</div>
+        {% if _ok(img.findings) %}
+        <div class="findings-box" style="margin-left: 0;">{{ img.findings }}</div>
+        {% endif %}
+        {% if _ok(img.date) %}
+        <div class="date-line" style="margin-left: 0;">Date: {{ img.date }}</div>
+        {% endif %}
+        {% endfor %}
+    {% endif %}
+</div>
+{% endif %}
+
+<!-- ========================================================= -->
+<!-- PAGE 4: ADVICE ON DISCHARGE / TREATMENT ON DISCHARGE      -->
+<!-- ========================================================= -->
+{% set _meds = [] %}
+{% for m in (data.medications or []) %}{% if _ok(m.medicine) %}{% set _ = _meds.append(m) %}{% endif %}{% endfor %}
+{% if _meds %}
+<div class="section-page">
+    <div class="rx-header-row">
+        <div class="rx-header-left">
+            <div>ADVICE ON DISCHARGE</div>
+            <div style="margin-top: 8px; font-size: 9.2pt;">TREATMENT ON DISCHARGE</div>
+        </div>
+        <div class="rx-header-right">
+            {% if _ok(data.appointment.admission_number) %}<div><strong>REG.NO.</strong> &nbsp; {{ data.appointment.admission_number }}</div>{% endif %}
+            {% if _ok(data.patient.name) %}<div style="margin-top: 4px; font-weight: bold; text-transform: uppercase;">{{ data.patient.name }}</div>{% endif %}
+        </div>
+    </div>
+
+    <table class="med-table">
+        <thead>
+            <tr>
+                <th style="width: 23%;">NAME OF MEDICINE</th>
+                <th style="width: 9%;">DOSE</th>
+                <th style="width: 7%; text-align: center;">ROUTE</th>
+                <th style="width: 4.5%; text-align: center;">M</th>
+                <th style="width: 4.5%; text-align: center;">A</th>
+                <th style="width: 4.5%; text-align: center;">E</th>
+                <th style="width: 4.5%; text-align: center;">N</th>
+                <th style="width: 11%; text-align: center;">NO. OF DAYS</th>
+                <th style="width: 32%;">INSTRUCTIONS IF ANY</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for med in _meds %}
+            <tr>
+                <td style="text-transform: uppercase;">{{ med.medicine }}</td>
+                <td>{{ med.dose if _ok(med.dose) else '' }}</td>
+                <td style="text-align: center;">{{ med.route if _ok(med.route) else '' }}</td>
+                <td style="text-align: center;">{{ med.m if _ok(med.m) else '' }}</td>
+                <td style="text-align: center;">{{ med.a if _ok(med.a) else '' }}</td>
+                <td style="text-align: center;">{{ med.e if _ok(med.e) else '' }}</td>
+                <td style="text-align: center;">{{ med.n if _ok(med.n) else '' }}</td>
+                <td style="text-align: center;">{{ med.days if _ok(med.days) else '' }}</td>
+                <td>{{ med.instructions if _ok(med.instructions) else '' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <div class="rx-guide-row">
+        <div><strong>Schedule Key:</strong> M = Morning (सकाळी), A = Afternoon (दुपारी), E = Evening (संध्याकाळी), N = Night (रात्री)</div>
+    </div>
+</div>
+{% endif %}
+
+<!-- ========================================================= -->
+<!-- SECTION 5: ADVICE ON DISCHARGE & SIGNATURES               -->
+<!-- ========================================================= -->
+<div class="advice-continuation">
+    {% set _has_fu = _ok(data.discharge.follow_up_date_str) %}
+    {% set _has_hc = _ok(data.discharge.home_care_instructions) %}
+    {% set _has_tx = _ok(data.discharge.treatment_summary) %}
+    {% if _has_fu or _has_hc or _has_tx %}
+    <div class="advice-block">
+        <div class="clin-heading">Special Instruction</div>
+        <div class="advice-indent">
+            {%- if _has_fu -%}
+                <div style="text-transform: uppercase;">
+                    F/U{% if _ok(data.doctor.name) %} WITH {{ data.doctor.name }}{% endif %}{% if _ok(data.doctor.department) %} IN {{ data.doctor.department }} OPD{% endif %} ON {{ data.discharge.follow_up_date_str }}
+                </div>
+            {%- endif -%}
+            {%- if _has_hc -%}
+                <div style="margin-top: 3px; white-space: pre-wrap;">{{ data.discharge.home_care_instructions }}</div>
+            {%- endif -%}
+            {%- if _has_tx -%}
+                <div style="margin-top: 6px; white-space: pre-wrap;"><strong>Hospital Course / Treatment Summary :</strong> {{ data.discharge.treatment_summary }}</div>
+            {%- endif -%}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.discharge.urgent_warning_instructions) %}
+    <div class="advice-block">
+        <div class="clin-heading">Contact Urgently If :</div>
+        <div class="advice-indent" style="white-space: pre-wrap;">{{ data.discharge.urgent_warning_instructions }}</div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.hospital.emergency_contact) %}
+    <div class="advice-atomic">
+        <div><strong>Emergency Contact -</strong> {{ data.hospital.emergency_contact }}</div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.hospital.physiotherapist_contact) %}
+    <div class="advice-atomic">
+        <div><strong>For Home Physiotherapist Contact -</strong> {{ data.hospital.physiotherapist_contact }}</div>
+    </div>
+    {% endif %}
+
+    {% if _ok(data.hospital.phone) or _ok(data.hospital.address) %}
+    <div class="advice-atomic" style="margin-top: 8px;">
+        <div><strong>Hospital Contact :</strong> {{ data.hospital.phone if _ok(data.hospital.phone) else '' }}{% if _ok(data.hospital.phone) and _ok(data.hospital.address) %} &nbsp;|&nbsp; {% endif %}{{ data.hospital.address if _ok(data.hospital.address) else '' }}</div>
+    </div>
+    {% endif %}
+
+    <!-- Signature Section: Single Consultant Doctor + Patient / Attendant -->
+    <div class="sig-end-group">
+        <div class="sig-block">
+            <div class="sig-row" style="margin-bottom: 10px;">
+                <div class="sig-item">
+                    <div class="sig-space"></div>
+                    <div class="sig-rule"></div>
+                    <div class="sig-label">( Patient / Attendant, Name &amp; Signature )</div>
+                </div>
+                <div class="sig-item">
+                    <div class="sig-space"></div>
+                    <div class="sig-rule"></div>
+                    {% if _ok(data.doctor.name) or _ok(data.doctor.qualification) or _ok(data.doctor.designation) or _ok(data.doctor.license_number) %}
+                    <div class="sig-name">
+                        {%- if _ok(data.doctor.name) -%}{{ data.doctor.name }}{%- endif -%}
+                        {%- if _ok(data.doctor.qualification) -%}{%- if _ok(data.doctor.name) %} &nbsp;{% endif -%}({{ data.doctor.qualification }}){%- endif -%}
+                        {%- if _ok(data.doctor.designation) -%}{%- if _ok(data.doctor.name) or _ok(data.doctor.qualification) %} &nbsp;-&nbsp; {% endif -%}{{ data.doctor.designation }}{%- endif -%}
+                        {%- if _ok(data.doctor.license_number) -%}{%- if _ok(data.doctor.name) or _ok(data.doctor.qualification) or _ok(data.doctor.designation) %} &nbsp;|&nbsp; {% endif -%}Reg. No: {{ data.doctor.license_number }}{%- endif -%}
+                    </div>
+                    {% endif %}
+                    <div class="sig-label">( Consultant Doctor, Name &amp; Signature )</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card-carry-footer">PLEASE CARRY THIS CARD FOR EVERY HOSPITAL VISIT</div>
+    </div>
+</div>
+
+</body>
+</html>

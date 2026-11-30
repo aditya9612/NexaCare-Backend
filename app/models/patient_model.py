@@ -33,6 +33,8 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
     allergies: Mapped[str | None] = mapped_column(Text, nullable=True)
     medical_history: Mapped[str | None] = mapped_column(Text, nullable=True)
     chronic_disease: Mapped[str | None] = mapped_column(Text, nullable=True)
+    personal_history: Mapped[str | None] = mapped_column(Text, nullable=True)
+    family_history: Mapped[str | None] = mapped_column(Text, nullable=True)
     diagnosis: Mapped[str] = mapped_column(Text, default="", nullable=False)
     weight: Mapped[float | None] = mapped_column(Float, nullable=True)
     blood_pressure: Mapped[str | None] = mapped_column(String(20), nullable=True)

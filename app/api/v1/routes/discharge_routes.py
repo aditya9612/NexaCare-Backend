@@ -331,3 +331,59 @@ async def download_gate_pass(
             "Content-Disposition": f"attachment; filename=gate_pass_{discharge_id}.pdf"
         },
     )
+
+
+
+@router.get("/{discharge_id}/summary", response_model=APIResponse[dict])
+async def get_discharge_summary(
+    discharge_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("appointments", "read")),
+):
+    """
+    Get 5-section Ruby Hall Clinic-style Complete Discharge Summary JSON data.
+    """
+    tenant_hospital_id = await get_tenant_hospital_id(current_user, x_hospital_id)
+    summary_data = await DischargeService(db).get_ruby_hall_discharge_summary_data(
+        discharge_id, hospital_id=tenant_hospital_id, current_user=current_user
+    )
+    return APIResponse(
+        success=True,
+        message="Discharge summary retrieved successfully",
+        data=summary_data,
+    )
+
+
+@router.get(
+    "/{discharge_id}/summary/download",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
+            "description": "Download 5-section Complete Discharge Summary PDF",
+        }
+    },
+)
+async def download_discharge_summary(
+    discharge_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("appointments", "read")),
+):
+    """
+    Download 5-section Ruby Hall Clinic-style Complete Discharge Summary PDF.
+    """
+    tenant_hospital_id = await get_tenant_hospital_id(current_user, x_hospital_id)
+    pdf_bytes = await DischargeService(db).generate_ruby_hall_discharge_summary_pdf(
+        discharge_id, hospital_id=tenant_hospital_id, current_user=current_user
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename=discharge_summary_{discharge_id}.pdf"
+        },
+    )

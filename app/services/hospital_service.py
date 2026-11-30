@@ -57,9 +57,14 @@ class HospitalService:
             setattr(hospital, key, value)
         hospital = await self.repo.update(hospital)
         await self.audit_repo.create("update", "hospitals", user_id=user_id, resource_id=str(hospital.id))
+        from app.services.branding_resolver_service import clear_branding_cache
+        clear_branding_cache(hospital.id)
         return HospitalResponse.model_validate(hospital)
 
-    async def upload_logo(self, id: int, file, user_id: int) -> HospitalResponse:
+    async def _save_hospital_image_field(
+        self, id: int, file, user_id: int, field_name: str, audit_action: str
+    ) -> HospitalResponse:
+        """Validate, store, and persist an image upload on a Hospital path column."""
         import os
         hospital = await self.repo.get_by_id(id)
         if not hospital:
@@ -72,33 +77,42 @@ class HospitalService:
         from app.utils.file_upload import save_upload_file
         from app.core.config import settings
 
-        old_logo_path = hospital.logo_path
+        old_path = getattr(hospital, field_name, None)
         dest_dir = os.path.join(settings.UPLOAD_DIR, "hospitals")
 
-        logo_file_path = await save_upload_file(file, dest_dir, subfolder="hospitals")
-        hospital.logo_path = logo_file_path
+        file_path = await save_upload_file(file, dest_dir, subfolder="hospitals")
+        setattr(hospital, field_name, file_path)
 
         try:
             hospital = await self.repo.update(hospital)
         except Exception:
-            hospital.logo_path = old_logo_path
-            if logo_file_path and os.path.exists(logo_file_path):
+            setattr(hospital, field_name, old_path)
+            if file_path and os.path.exists(file_path):
                 try:
-                    os.remove(logo_file_path)
+                    os.remove(file_path)
                 except Exception:
                     pass
             raise
 
-        if old_logo_path and old_logo_path != logo_file_path and os.path.exists(old_logo_path):
+        if old_path and old_path != file_path and os.path.exists(old_path):
             try:
-                os.remove(old_logo_path)
+                os.remove(old_path)
             except Exception:
                 pass
 
-        await self.audit_repo.create("upload_logo", "hospitals", user_id=user_id, resource_id=str(hospital.id))
+        await self.audit_repo.create(audit_action, "hospitals", user_id=user_id, resource_id=str(hospital.id))
         from app.services.branding_resolver_service import clear_branding_cache
         clear_branding_cache(hospital.id)
         return HospitalResponse.model_validate(hospital)
+
+    async def upload_logo(self, id: int, file, user_id: int) -> HospitalResponse:
+        return await self._save_hospital_image_field(id, file, user_id, "logo_path", "upload_logo")
+
+    async def upload_accreditation_logo(self, id: int, file, user_id: int) -> HospitalResponse:
+        """Upload NABH/accreditation badge image for a hospital tenant."""
+        return await self._save_hospital_image_field(
+            id, file, user_id, "accreditation_logo_path", "upload_accreditation_logo"
+        )
 
     async def delete_hospital(self, id: int, user_id: int) -> None:
         hospital = await self.repo.get_by_id(id)

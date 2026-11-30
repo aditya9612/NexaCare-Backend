@@ -86,13 +86,8 @@ async def update_hospital(
     hospital = await HospitalService(db).update_hospital(id, data, current_user.id)
     return APIResponse(message="Hospital updated successfully", data=hospital)
 
-@router.post("/hospitals/{id}/logo", response_model=APIResponse[HospitalResponse])
-async def upload_hospital_logo(
-    id: int,
-    db: DbSession,
-    file: UploadFile = File(...),
-    current_user: User = Depends(require_hospital_logo_uploader)
-):
+def _resolve_hospital_logo_target_id(id: int, current_user: User) -> int:
+    """Enforce tenant authorization for hospital logo and accreditation badge uploads."""
     role = getattr(current_user, "role", None)
     role_name = ""
     if hasattr(role, "name"):
@@ -105,19 +100,39 @@ async def upload_hospital_logo(
     role_name_norm = role_name.replace("_", " ").strip()
 
     if role_name_norm in ("super admin", "super_admin"):
-        effective_hospital_id = id
-    elif role_name_norm in ("hospital admin", "hospital_admin"):
+        return id
+    if role_name_norm in ("hospital admin", "hospital_admin"):
         user_hosp_id = getattr(current_user, "hospital_id", None)
         if not user_hosp_id or user_hosp_id <= 0:
             raise ForbiddenException("Access denied: User is not associated with a valid hospital")
         if id != user_hosp_id:
             raise ForbiddenException("Access denied: Cannot upload logo for another hospital")
-        effective_hospital_id = user_hosp_id
-    else:
-        raise ForbiddenException("Requires Super Admin or Hospital Admin role")
+        return user_hosp_id
+    raise ForbiddenException("Requires Super Admin or Hospital Admin role")
 
+
+@router.post("/hospitals/{id}/logo", response_model=APIResponse[HospitalResponse])
+async def upload_hospital_logo(
+    id: int,
+    db: DbSession,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_hospital_logo_uploader)
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
     hospital = await HospitalService(db).upload_logo(effective_hospital_id, file, current_user.id)
     return APIResponse(message="Hospital logo uploaded successfully", data=hospital)
+
+
+@router.post("/hospitals/{id}/accreditation-logo", response_model=APIResponse[HospitalResponse])
+async def upload_hospital_accreditation_logo(
+    id: int,
+    db: DbSession,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_hospital_logo_uploader)
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
+    hospital = await HospitalService(db).upload_accreditation_logo(effective_hospital_id, file, current_user.id)
+    return APIResponse(message="Hospital accreditation logo uploaded successfully", data=hospital)
 
 @router.delete("/hospitals/{id}", response_model=APIResponse[MessageResponse])
 async def deactivate_hospital(

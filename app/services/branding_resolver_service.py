@@ -25,6 +25,10 @@ class HospitalBrandingContext:
     logo_path: Optional[str] = None          # Absolute OS path to image file (verified to exist, for ReportLab)
     logo_base64: Optional[str] = None        # Raw base64 string
     logo_data_uri: Optional[str] = None      # Ready-to-use data:image/...;base64,... URI (for HTML/Playwright)
+    is_nabh_accredited: bool = False         # Only True when explicitly enabled for tenant hospital
+    accreditation_logo_path: Optional[str] = None
+    accreditation_logo_base64: Optional[str] = None
+    accreditation_logo_data_uri: Optional[str] = None
     is_platform_branding: bool = False       # True if consolidated or default NexaCare identity
     report_title_prefix: str = ""            # Contextual title prefix
     contact_line: str = ""                   # Single-line formatted contact info for banners
@@ -314,6 +318,12 @@ class BrandingResolverService:
             # Fall back to default logo
             l_path, l_b64, l_uri = cls._resolve_fallback_logo()
 
+        is_nabh = bool(getattr(hospital, "is_nabh_accredited", False))
+        acc_path, acc_b64, acc_uri = (None, None, None)
+        if is_nabh:
+            raw_acc = getattr(hospital, "accreditation_logo_path", None)
+            acc_path, acc_b64, acc_uri = cls._resolve_image_base64_and_path(raw_acc)
+
         contact_str = cls._build_contact_line(hosp_addr, hosp_phone, hosp_email, hosp_web)
 
         ctx = HospitalBrandingContext(
@@ -326,6 +336,10 @@ class BrandingResolverService:
             logo_path=l_path,
             logo_base64=l_b64,
             logo_data_uri=l_uri,
+            is_nabh_accredited=is_nabh,
+            accreditation_logo_path=acc_path,
+            accreditation_logo_base64=acc_b64,
+            accreditation_logo_data_uri=acc_uri,
             is_platform_branding=False,
             report_title_prefix=hosp_name,
             contact_line=contact_str,

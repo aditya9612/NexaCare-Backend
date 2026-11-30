@@ -155,6 +155,8 @@ class PatientCreate(BaseSchema):
     allergies: str | None = None
     medical_history: str | None = None
     chronic_disease: str | None = None
+    personal_history: str | None = None
+    family_history: str | None = None
     diagnosis: str
     weight: float | None = None
     blood_pressure: str | None = None
@@ -271,6 +273,8 @@ class PatientUpdate(BaseSchema):
     allergies: str | None = None
     medical_history: str | None = None
     chronic_disease: str | None = None
+    personal_history: str | None = None
+    family_history: str | None = None
     diagnosis: str | None = None
     weight: float | None = None
     blood_pressure: str | None = None
@@ -505,6 +509,8 @@ class PatientResponseBase(BaseSchema):
     allergies: str | None
     medical_history: str | None
     chronic_disease: str | None
+    personal_history: str | None = None
+    family_history: str | None = None
     diagnosis: str | None = ""
     weight: float | None = None
     blood_pressure: str | None = None

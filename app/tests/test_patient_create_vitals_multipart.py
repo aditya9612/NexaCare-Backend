@@ -213,3 +213,152 @@ async def test_update_patient_multipart_with_weight_and_blood_pressure():
                 assert patient_id_arg == 201
                 assert patient_update_arg.weight == 75.0
                 assert patient_update_arg.blood_pressure == "130/85"
+
+
+@pytest.mark.asyncio
+async def test_update_patient_swagger_and_history_fields():
+    # 1. Verify OpenAPI/Swagger multipart/form-data schema exposes both fields
+    openapi_schema = app.openapi()
+    put_op = openapi_schema["paths"]["/api/v1/patients/{patient_id}"]["put"]
+    props = put_op["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]
+    assert props["personal_history"] == {"type": "string"}
+    assert props["family_history"] == {"type": "string"}
+
+    fake_user = FakeUser()
+    mock_response = PatientResponse.model_construct(
+        id=201,
+        patient_code="PAT_201",
+        first_name="Rohan",
+        last_name="Sharma",
+        diagnosis="Regular Checkup",
+        personal_history="Non-smoker",
+        family_history="Mother: Hypertension",
+        status="active",
+        medical_history=None,
+        bed_history=[],
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        with patch("app.core.dependencies.require_permission") as mock_perm:
+            mock_perm.return_value = lambda: fake_user
+            with patch("app.api.v1.routes.patient_routes.PatientService") as mock_service_cls:
+                mock_service_inst = mock_service_cls.return_value
+                mock_service_inst.update = AsyncMock(return_value=mock_response)
+
+                # 2. Multipart update saves both fields
+                resp = await ac.put(
+                    "/api/v1/patients/201",
+                    data={"personal_history": "Non-smoker", "family_history": "Mother: Hypertension"},
+                )
+                assert resp.status_code == 200
+                upd_arg = mock_service_inst.update.call_args[0][1]
+                assert upd_arg.model_dump(exclude_unset=True) == {
+                    "personal_history": "Non-smoker",
+                    "family_history": "Mother: Hypertension",
+                }
+
+                # 3. Omitting both fields preserves existing values (not in exclude_unset)
+                resp_omit = await ac.put("/api/v1/patients/201", data={"first_name": "Rohan"})
+                assert resp_omit.status_code == 200
+                upd_omit = mock_service_inst.update.call_args[0][1]
+                assert upd_omit.model_dump(exclude_unset=True) == {"first_name": "Rohan"}
+
+                # 4. Explicit empty string in multipart/form-data is treated as None by Form(None) and filtered out
+                resp_empty = await ac.put("/api/v1/patients/201", data={"personal_history": ""})
+                assert resp_empty.status_code == 200
+                upd_empty = mock_service_inst.update.call_args[0][1]
+                assert upd_empty.model_dump(exclude_unset=True) == {}
+
+                # 5. application/json update behavior remains unchanged
+                resp_json = await ac.put(
+                    "/api/v1/patients/201",
+                    json={"family_history": "Father: Diabetes"},
+                )
+                assert resp_json.status_code == 200
+                upd_json = mock_service_inst.update.call_args[0][1]
+                assert upd_json.model_dump(exclude_unset=True) == {"family_history": "Father: Diabetes"}
+
+
+@pytest.mark.asyncio
+async def test_create_patient_history_fields_multipart_and_json():
+    fake_user = FakeUser()
+    mock_response = PatientCreateResponse.model_construct(
+        id=204,
+        patient_code="PAT_204",
+        first_name="Meera",
+        last_name="Joshi",
+        diagnosis="Fever",
+        personal_history="Non-smoker, occasional alcohol",
+        family_history="Mother: Hypertension",
+        status="active",
+        medical_history=None,
+        bed_history=[],
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        with patch("app.core.dependencies.require_permission") as mock_perm:
+            mock_perm.return_value = lambda: fake_user
+            with patch("app.api.v1.routes.patient_routes.PatientService") as mock_service_cls:
+                mock_service_inst = mock_service_cls.return_value
+                mock_service_inst.create = AsyncMock(return_value=mock_response)
+
+                # 1. POST multipart with both history fields populated
+                resp_mp = await ac.post(
+                    "/api/v1/patients",
+                    data={
+                        "first_name": "Meera",
+                        "last_name": "Joshi",
+                        "diagnosis": "Fever",
+                        "personal_history": "Non-smoker, occasional alcohol",
+                        "family_history": "Mother: Hypertension",
+                    },
+                )
+                assert resp_mp.status_code == 201
+                arg_mp = mock_service_inst.create.call_args[0][0]
+                assert arg_mp.personal_history == "Non-smoker, occasional alcohol"
+                assert arg_mp.family_history == "Mother: Hypertension"
+
+                # 2. POST multipart without either history field
+                resp_omit = await ac.post(
+                    "/api/v1/patients",
+                    data={"first_name": "Meera", "last_name": "Joshi", "diagnosis": "Fever"},
+                )
+                assert resp_omit.status_code == 201
+                arg_omit = mock_service_inst.create.call_args[0][0]
+                assert arg_omit.personal_history is None
+                assert arg_omit.family_history is None
+
+                # 3. POST JSON with both history fields populated
+                resp_json = await ac.post(
+                    "/api/v1/patients",
+                    json={
+                        "first_name": "Meera",
+                        "last_name": "Joshi",
+                        "diagnosis": "Fever",
+                        "personal_history": "Tobacco chewing",
+                        "family_history": "Father: Diabetes",
+                    },
+                )
+                assert resp_json.status_code == 201
+                arg_json = mock_service_inst.create.call_args[0][0]
+                assert arg_json.personal_history == "Tobacco chewing"
+                assert arg_json.family_history == "Father: Diabetes"
+
+
+def test_post_patient_multipart_openapi_schema_exposes_history_and_required_fields():
+    openapi_schema = app.openapi()
+    post_op = openapi_schema["paths"]["/api/v1/patients"]["post"]
+    mp_schema = post_op["requestBody"]["content"]["multipart/form-data"]["schema"]
+    props = mp_schema["properties"]
+    assert mp_schema["required"] == ["first_name", "last_name", "diagnosis"]
+    assert props["personal_history"] == {"type": "string"}
+    assert props["family_history"] == {"type": "string"}
+    assert props["consent_form"] == {"type": "string", "format": "binary"}
+    assert "weight" in props
+    assert "blood_pressure" in props

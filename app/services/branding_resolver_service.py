@@ -1,4 +1,5 @@
 import base64
+import inspect
 import mimetypes
 import os
 import time
@@ -25,6 +26,10 @@ class HospitalBrandingContext:
     logo_path: Optional[str] = None          # Absolute OS path to image file (verified to exist, for ReportLab)
     logo_base64: Optional[str] = None        # Raw base64 string
     logo_data_uri: Optional[str] = None      # Ready-to-use data:image/...;base64,... URI (for HTML/Playwright)
+    is_nabh_accredited: bool = False         # Only True when explicitly enabled for tenant hospital
+    accreditation_logo_path: Optional[str] = None
+    accreditation_logo_base64: Optional[str] = None
+    accreditation_logo_data_uri: Optional[str] = None
     is_platform_branding: bool = False       # True if consolidated or default NexaCare identity
     report_title_prefix: str = ""            # Contextual title prefix
     contact_line: str = ""                   # Single-line formatted contact info for banners
@@ -259,7 +264,17 @@ class BrandingResolverService:
         hospital = None
         if session is not None:
             repo = HospitalRepository(session)
-            hospital = await repo.get_by_id(effective_hosp_id)
+            fetched_hospital = await repo.get_by_id(effective_hosp_id)
+            if inspect.iscoroutine(fetched_hospital):
+                fetched_hospital.close()
+                fetched_hospital = None
+            elif fetched_hospital is not None:
+                hosp_name_attr = getattr(fetched_hospital, "name", None)
+                if not hasattr(fetched_hospital, "is_nabh_accredited") or (
+                    hosp_name_attr is not None and not isinstance(hosp_name_attr, str)
+                ):
+                    fetched_hospital = None
+            hospital = fetched_hospital
 
         if not hospital:
             # If hospital not found in DB, use safe fallback with ID noted
@@ -299,6 +314,12 @@ class BrandingResolverService:
             # Fall back to default logo
             l_path, l_b64, l_uri = cls._resolve_fallback_logo()
 
+        is_nabh = bool(getattr(hospital, "is_nabh_accredited", False))
+        acc_path, acc_b64, acc_uri = (None, None, None)
+        if is_nabh:
+            raw_acc = getattr(hospital, "accreditation_logo_path", None)
+            acc_path, acc_b64, acc_uri = cls._resolve_image_base64_and_path(raw_acc)
+
         contact_str = cls._build_contact_line(hosp_addr, hosp_phone, hosp_email, hosp_web)
 
         ctx = HospitalBrandingContext(
@@ -311,6 +332,10 @@ class BrandingResolverService:
             logo_path=l_path,
             logo_base64=l_b64,
             logo_data_uri=l_uri,
+            is_nabh_accredited=is_nabh,
+            accreditation_logo_path=acc_path,
+            accreditation_logo_base64=acc_b64,
+            accreditation_logo_data_uri=acc_uri,
             is_platform_branding=False,
             report_title_prefix=hosp_name,
             contact_line=contact_str,

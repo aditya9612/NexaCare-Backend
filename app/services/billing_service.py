@@ -36,6 +36,7 @@ from app.utils.helpers import (
     generate_bill_number,
     generate_claim_number,
     utc_now,
+    get_now_ist,
     get_today_ist,
 )
 from app.utils.pagination import build_paginated_result
@@ -1282,6 +1283,405 @@ class BillingService:
 
         return PaymentResponse.model_validate(payment)
 
+    @staticmethod
+    def _extract_hospital_logo_fields(hospital: Any) -> tuple[Any, str | None, str | None]:
+        from app.utils.pdf_generator import resolve_logo_as_data_uri
+
+        raw_logo = (
+            getattr(hospital, "logo_path", None)
+            or getattr(hospital, "logo", None)
+            or getattr(hospital, "logo_url", None)
+        )
+        logo_data_uri = resolve_logo_as_data_uri(raw_logo)
+        logo_base64 = (
+            logo_data_uri.split(",", 1)[1]
+            if (logo_data_uri and "," in logo_data_uri)
+            else None
+        )
+        return raw_logo or logo_data_uri, logo_data_uri, logo_base64
+
+    async def _resolve_invoice_hospital_branding(
+        self, issuing_hospital_id: int | None, current_user: Any = None
+    ) -> dict[str, Any]:
+        """Resolve hospital branding and NABH accreditation metadata for invoice PDFs."""
+        empty_branding: dict[str, Any] = {
+            "hospital_name": "",
+            "hospital_address": "",
+            "hospital_phone": "",
+            "hospital_email": "",
+            "hospital_website": "",
+            "hospital_logo": None,
+            "logo_data_uri": None,
+            "logo_base64": None,
+            "is_nabh_accredited": False,
+            "accreditation_logo_path": None,
+            "accreditation_logo_data_uri": None,
+            "accreditation_logo_base64": None,
+        }
+        if not issuing_hospital_id:
+            return empty_branding
+
+        import inspect
+        from app.services.branding_resolver_service import BrandingResolverService
+
+        raw_hospital = await self.hospital_repo.get_by_id(issuing_hospital_id)
+        if inspect.iscoroutine(raw_hospital):
+            raw_hospital.close()
+            raw_hospital = None
+        hospital = (
+            raw_hospital
+            if raw_hospital is not None and isinstance(getattr(raw_hospital, "name", None), str)
+            else None
+        )
+
+        branding = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=issuing_hospital_id
+        )
+
+        if not getattr(branding, "is_platform_branding", False):
+            hospital_name = (
+                (hospital.name or "").strip()
+                if hospital is not None
+                else (getattr(branding, "hospital_name", None) or "").strip()
+            )
+            if not hospital_name:
+                return empty_branding
+
+            if hospital is not None:
+                hospital_logo, logo_data_uri, logo_base64 = self._extract_hospital_logo_fields(hospital)
+            else:
+                logo_data_uri = getattr(branding, "logo_data_uri", None)
+                logo_base64 = getattr(branding, "logo_base64", None)
+                if logo_data_uri and not logo_base64 and "," in logo_data_uri:
+                    logo_base64 = logo_data_uri.split(",", 1)[1]
+                hospital_logo = logo_data_uri or getattr(branding, "logo_path", None)
+
+            is_nabh = bool(getattr(branding, "is_nabh_accredited", False))
+            if is_nabh:
+                acc_path = getattr(branding, "accreditation_logo_path", None)
+                acc_b64 = getattr(branding, "accreditation_logo_base64", None)
+                acc_uri = getattr(branding, "accreditation_logo_data_uri", None)
+                if not acc_uri and acc_path:
+                    acc_path, acc_b64, acc_uri = (
+                        BrandingResolverService._resolve_image_base64_and_path(acc_path)
+                    )
+                elif acc_uri and not acc_b64 and "," in acc_uri:
+                    acc_b64 = acc_uri.split(",", 1)[1]
+            else:
+                acc_path, acc_b64, acc_uri = None, None, None
+
+            return {
+                "hospital_name": hospital_name,
+                "hospital_address": (getattr(branding, "hospital_address", None) or "").strip(),
+                "hospital_phone": (getattr(branding, "hospital_phone", None) or "").strip(),
+                "hospital_email": (getattr(branding, "hospital_email", None) or "").strip(),
+                "hospital_website": (getattr(branding, "hospital_website", None) or "").strip(),
+                "hospital_logo": hospital_logo,
+                "logo_data_uri": logo_data_uri,
+                "logo_base64": logo_base64,
+                "is_nabh_accredited": is_nabh,
+                "accreditation_logo_path": acc_path,
+                "accreditation_logo_data_uri": acc_uri,
+                "accreditation_logo_base64": acc_b64,
+            }
+
+        if hospital is not None and getattr(hospital, "name", None):
+            hospital_logo, logo_data_uri, logo_base64 = self._extract_hospital_logo_fields(hospital)
+            is_nabh = bool(getattr(hospital, "is_nabh_accredited", False))
+            if is_nabh:
+                raw_acc = getattr(hospital, "accreditation_logo_path", None)
+                acc_path, acc_b64, acc_uri = (
+                    BrandingResolverService._resolve_image_base64_and_path(raw_acc)
+                )
+            else:
+                acc_path, acc_b64, acc_uri = None, None, None
+
+            return {
+                "hospital_name": (hospital.name or "").strip(),
+                "hospital_address": (hospital.address or "").strip() if hospital.address else "",
+                "hospital_phone": (hospital.phone or "").strip() if hospital.phone else "",
+                "hospital_email": (hospital.email or "").strip() if hospital.email else "",
+                "hospital_website": (hospital.website or "").strip() if getattr(hospital, "website", None) else "",
+                "hospital_logo": hospital_logo,
+                "logo_data_uri": logo_data_uri,
+                "logo_base64": logo_base64,
+                "is_nabh_accredited": is_nabh,
+                "accreditation_logo_path": acc_path,
+                "accreditation_logo_data_uri": acc_uri,
+                "accreditation_logo_base64": acc_b64,
+            }
+
+        return empty_branding
+
+    async def _safe_scalar_first(self, stmt: Any, expected_cls: type) -> Any | None:
+        """Execute a header-enrichment query safely under both real AsyncSession and test mocks."""
+        import inspect
+
+        res = await self.db.execute(stmt)
+        if inspect.iscoroutine(res):
+            res.close()
+            return None
+        if res is None:
+            return None
+        scalars_fn = getattr(res, "scalars", None)
+        if not callable(scalars_fn):
+            return None
+        scalars_obj = scalars_fn()
+        first_fn = getattr(scalars_obj, "first", None)
+        if not callable(first_fn):
+            return None
+        obj = first_fn()
+        if inspect.iscoroutine(obj):
+            obj.close()
+            return None
+        return obj if isinstance(obj, expected_cls) else None
+
+    @staticmethod
+    def _clean_header_value(value: Any) -> str:
+        if not value or not isinstance(value, str):
+            return ""
+        text = value.strip()
+        if text.lower() in ("-", "--", "n/a", "na", "none", "null", "not recorded", "undefined"):
+            return ""
+        return text
+
+    @classmethod
+    def _format_patient_header_identity(cls, patient: Any) -> tuple[str | None, str | None, str | None, str | None, str]:
+        """Return (header_display_name, age_str, gender_str, phone_str, full_address)."""
+        if patient is None:
+            return None, None, None, None, ""
+
+        first = cls._clean_header_value(getattr(patient, "first_name", None))
+        last = cls._clean_header_value(getattr(patient, "last_name", None))
+        full_name = f"{first} {last}".strip()
+
+        gender_raw = cls._clean_header_value(getattr(patient, "gender", None))
+        gender_str = gender_raw.capitalize() if gender_raw else None
+
+        header_name: str | None = None
+        if full_name:
+            lowered = full_name.lower()
+            known_titles = ("mr.", "mr ", "mrs.", "mrs ", "ms.", "ms ", "miss ", "dr.", "dr ", "master ", "baby ", "shri ", "smt ")
+            if any(lowered.startswith(t) for t in known_titles):
+                parts = full_name.split(None, 1)
+                header_name = f"{parts[0]} {parts[1].upper()}" if len(parts) > 1 else parts[0].upper()
+            else:
+                g_low = gender_raw.lower()
+                marital = cls._clean_header_value(getattr(patient, "marital_status", None)).lower()
+                if g_low == "male":
+                    header_name = f"Mr. {full_name.upper()}"
+                elif g_low == "female":
+                    title = "Mrs." if marital == "married" else "Ms."
+                    header_name = f"{title} {full_name.upper()}"
+                else:
+                    header_name = full_name.upper()
+
+        age_str: str | None = None
+        dob = getattr(patient, "dob", None)
+        if isinstance(dob, date) and not isinstance(dob, datetime):
+            today = get_now_ist().date()
+            years = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+            age_str = f"{max(years, 0)} Yrs"
+        elif isinstance(dob, datetime):
+            today = get_now_ist().date()
+            years = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+            age_str = f"{max(years, 0)} Yrs"
+
+        phone_val = cls._clean_header_value(getattr(patient, "phone", None))
+        phone_str = phone_val or None
+
+        addr_tokens: list[str] = []
+        for part in (
+            cls._clean_header_value(getattr(patient, "address", None)),
+            cls._clean_header_value(getattr(patient, "city", None)),
+            cls._clean_header_value(getattr(patient, "state", None)),
+        ):
+            if not part:
+                continue
+            if not any(part.lower() == seg.strip().lower() for tok in addr_tokens for seg in tok.split(",")):
+                addr_tokens.append(part)
+        addr_main = ", ".join(addr_tokens)
+        addr_pin = cls._clean_header_value(getattr(patient, "pincode", None))
+        if addr_main and addr_pin:
+            full_address = f"{addr_main} - {addr_pin}"
+        else:
+            full_address = addr_main or addr_pin
+
+        return header_name, age_str, gender_str, phone_str, full_address
+
+    @staticmethod
+    def _format_consultation_datetime_ruby(appointment: Any, tz_name: str | None = None) -> str | None:
+        """Format appointment consultation date/time matching Ruby Hall reference: 'Wed, 17 Dec 2025 | 5:04 PM'."""
+        from datetime import time as dt_time, timezone
+        from zoneinfo import ZoneInfo
+
+        if not appointment:
+            return None
+
+        default_ist = timezone(timedelta(hours=5, minutes=30))
+        target_tz = default_ist
+        if tz_name and str(tz_name).strip().upper() != "UTC":
+            try:
+                target_tz = ZoneInfo(str(tz_name).strip())
+            except Exception:
+                target_tz = default_ist
+
+        appt_date = getattr(appointment, "appointment_date", None)
+        appt_time = getattr(appointment, "appointment_time", None)
+        check_in = getattr(appointment, "check_in_time", None)
+
+        if isinstance(appt_time, timedelta):
+            appt_time = (datetime.min + appt_time).time()
+
+        date_str = ""
+        time_str = ""
+        if appt_date is not None:
+            if isinstance(appt_time, dt_time):
+                if getattr(appt_time, "tzinfo", None) is not None:
+                    local_dt = datetime.combine(appt_date, appt_time).astimezone(target_tz)
+                    date_str = local_dt.strftime("%a, %d %b %Y")
+                    time_str = local_dt.strftime("%I:%M %p").lstrip("0")
+                else:
+                    date_str = appt_date.strftime("%a, %d %b %Y")
+                    time_str = appt_time.strftime("%I:%M %p").lstrip("0")
+            else:
+                date_str = appt_date.strftime("%a, %d %b %Y")
+                if check_in is not None:
+                    local_ci = check_in.astimezone(target_tz) if getattr(check_in, "tzinfo", None) is not None else check_in
+                    time_str = local_ci.strftime("%I:%M %p").lstrip("0")
+        elif check_in is not None:
+            local_ci = check_in.astimezone(target_tz) if getattr(check_in, "tzinfo", None) is not None else check_in
+            date_str = local_ci.strftime("%a, %d %b %Y")
+            time_str = local_ci.strftime("%I:%M %p").lstrip("0")
+
+        if date_str and time_str:
+            return f"{date_str} | {time_str}"
+        return date_str or None
+
+    async def _resolve_invoice_clinical_header(
+        self,
+        patient: Any,
+        issuing_hospital_id: int | None,
+        bill_number: str,
+        appointment_id: int | None = None,
+        doctor_id: int | None = None,
+        prescription_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Resolve Ruby Hall-style Doctor, Appointment Consultation, and Patient header fields."""
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        from app.models.appointment_model import Appointment
+        from app.models.doctor_model import Doctor
+        from app.models.hospital_setting import HospitalSetting
+        from app.models.pharmacy_model import Prescription
+
+        if prescription_id and isinstance(prescription_id, int) and (not appointment_id or not doctor_id):
+            rx = await self._safe_scalar_first(
+                select(Prescription).where(Prescription.id == prescription_id),
+                Prescription,
+            )
+            if rx is not None:
+                if not appointment_id:
+                    appointment_id = getattr(rx, "appointment_id", None)
+                if not doctor_id:
+                    doctor_id = getattr(rx, "doctor_id", None)
+
+        appointment = None
+        if appointment_id and isinstance(appointment_id, int):
+            appointment = await self._safe_scalar_first(
+                select(Appointment)
+                .where(Appointment.id == appointment_id)
+                .options(selectinload(Appointment.doctor).selectinload(Doctor.department)),
+                Appointment,
+            )
+
+        doctor = None
+        if appointment is not None:
+            appt_doc = appointment.__dict__.get("doctor")
+            if isinstance(appt_doc, Doctor):
+                doctor = appt_doc
+            if not doctor_id:
+                doctor_id = getattr(appointment, "doctor_id", None)
+
+        if doctor is None and doctor_id and isinstance(doctor_id, int):
+            doctor = await self._safe_scalar_first(
+                select(Doctor)
+                .where(Doctor.id == doctor_id)
+                .options(selectinload(Doctor.department)),
+                Doctor,
+            )
+
+        hosp_tz = None
+        if appointment is not None and issuing_hospital_id and isinstance(issuing_hospital_id, int):
+            hs = await self._safe_scalar_first(
+                select(HospitalSetting).where(HospitalSetting.hospital_id == issuing_hospital_id),
+                HospitalSetting,
+            )
+            hosp_tz = getattr(hs, "timezone", None) if hs is not None else None
+
+        doctor_name: str | None = None
+        doctor_designation: str | None = None
+        doctor_qualification: str | None = None
+        doctor_license: str | None = None
+        if doctor is not None:
+            fn = self._clean_header_value(getattr(doctor, "first_name", None))
+            ln = self._clean_header_value(getattr(doctor, "last_name", None))
+            raw_doc = f"{fn} {ln}".strip()
+            if raw_doc:
+                if raw_doc.lower().startswith("dr."):
+                    raw_doc = raw_doc[3:].strip()
+                elif raw_doc.lower().startswith("dr "):
+                    raw_doc = raw_doc[3:].strip()
+                if raw_doc:
+                    doctor_name = f"Dr. {raw_doc.upper()}"
+
+            doc_spec = self._clean_header_value(getattr(doctor, "specialization", None))
+            dept_obj = doctor.__dict__.get("department")
+            doc_dept = (
+                self._clean_header_value(getattr(dept_obj, "department_name", None) or getattr(dept_obj, "name", None))
+                if dept_obj is not None
+                else ""
+            )
+            if doc_spec and doc_dept and doc_spec.lower() != doc_dept.lower():
+                doctor_designation = f"{doc_spec} ({doc_dept})"
+            else:
+                doctor_designation = doc_spec or doc_dept or None
+
+            doctor_qualification = self._clean_header_value(getattr(doctor, "qualification", None)) or None
+            doctor_license = self._clean_header_value(getattr(doctor, "license_number", None)) or None
+
+        patient_code = self._clean_header_value(getattr(patient, "patient_code", None)) if patient is not None else ""
+        patient_header_name, patient_age, patient_gender, patient_mobile, patient_full_address = (
+            self._format_patient_header_identity(patient)
+        )
+        consultation_datetime = self._format_consultation_datetime_ruby(appointment, tz_name=hosp_tz)
+
+        qr_parts = [
+            p
+            for p in (
+                f"UHID:{patient_code}" if patient_code else "",
+                f"PAT:{patient_header_name}" if patient_header_name else "",
+                f"INV:{bill_number}" if (bill_number and (patient_code or patient_header_name)) else "",
+            )
+            if p
+        ]
+        qr_payload = "|".join(qr_parts) if qr_parts else None
+
+        return {
+            "doctor_name": doctor_name,
+            "doctor_designation": doctor_designation,
+            "doctor_qualification": doctor_qualification,
+            "doctor_license_number": doctor_license,
+            "patient_code": patient_code or None,
+            "patient_header_name": patient_header_name,
+            "patient_age": patient_age,
+            "patient_gender": patient_gender,
+            "patient_mobile": patient_mobile,
+            "patient_full_address": patient_full_address or None,
+            "consultation_datetime": consultation_datetime,
+            "qr_payload": qr_payload,
+        }
+
     async def generate_invoice(self, billing_id: int, user_id: int, current_user = None, source: str | None = None) -> tuple[str, bytes]:
         hospital_id = resolve_tenant_id(current_user)
 
@@ -1355,32 +1755,21 @@ class BillingService:
 
         if test_order:
             issuing_hospital_id = getattr(test_order, "hospital_id", None) or hospital_id
-            hospital = await self.hospital_repo.get_by_id(issuing_hospital_id) if issuing_hospital_id else None
-
-            if hospital and hasattr(hospital, "name") and hospital.name:
-                hospital_name = (hospital.name or "").strip()
-                hospital_address = (hospital.address or "").strip() if hospital.address else ""
-                hospital_phone = (hospital.phone or "").strip() if hospital.phone else ""
-                hospital_email = (hospital.email or "").strip() if hospital.email else ""
-                hospital_website = (hospital.website or "").strip() if getattr(hospital, "website", None) else ""
-                hospital_logo = getattr(hospital, "logo_path", None)
-                from app.utils.pdf_generator import resolve_logo_as_data_uri
-                logo_data_uri = resolve_logo_as_data_uri(hospital_logo)
-                logo_base64 = logo_data_uri.split(",", 1)[1] if (logo_data_uri and "," in logo_data_uri) else None
-            else:
-                hospital_name = ""
-                hospital_address = ""
-                hospital_phone = ""
-                hospital_email = ""
-                hospital_website = ""
-                hospital_logo = None
-                logo_data_uri = None
-                logo_base64 = None
+            branding_ctx = await self._resolve_invoice_hospital_branding(
+                issuing_hospital_id, current_user=current_user
+            )
 
             patient = await self.patient_repo.get_by_id(test_order.patient_id) if test_order.patient_id else None
             patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() if patient else "Walk-in Patient"
             patient_phone = patient.phone if patient else "-"
             patient_email = patient.email if patient else "-"
+            clinical_header = await self._resolve_invoice_clinical_header(
+                patient=patient,
+                issuing_hospital_id=issuing_hospital_id,
+                bill_number=test_order.order_number,
+                appointment_id=getattr(test_order, "appointment_id", None),
+                doctor_id=getattr(test_order, "doctor_id", None),
+            )
 
             test = test_order.lab_test if hasattr(test_order, "lab_test") and test_order.lab_test else None
             test_name = test.test_name if test else f"Lab Test #{test_order.lab_test_id}"
@@ -1404,14 +1793,9 @@ class BillingService:
             path, pdf_bytes = await generate_invoice_pdf(
                 test_order.order_number,
                 {
-                    "hospital_name": hospital_name,
-                    "hospital_address": hospital_address,
-                    "hospital_phone": hospital_phone,
-                    "hospital_email": hospital_email,
-                    "hospital_website": hospital_website,
-                    "hospital_logo": logo_data_uri or None,
-                    "logo_data_uri": logo_data_uri,
-                    "logo_base64": logo_base64,
+                    **branding_ctx,
+                    **clinical_header,
+                    "hospital_logo": branding_ctx["logo_data_uri"] or None,
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
@@ -1434,34 +1818,21 @@ class BillingService:
             return path, pdf_bytes
 
         if invoice:
-
             issuing_hospital_id = getattr(invoice, "hospital_id", None) or hospital_id
-            hospital = await self.hospital_repo.get_by_id(issuing_hospital_id) if issuing_hospital_id else None
-
-            if hospital and hasattr(hospital, "name") and hospital.name:
-                hospital_name = (hospital.name or "").strip()
-                hospital_address = (hospital.address or "").strip() if hospital.address else ""
-                hospital_phone = (hospital.phone or "").strip() if hospital.phone else ""
-                hospital_email = (hospital.email or "").strip() if hospital.email else ""
-                hospital_website = (hospital.website or "").strip() if getattr(hospital, "website", None) else ""
-                hospital_logo = getattr(hospital, "logo_path", None)
-                from app.utils.pdf_generator import resolve_logo_as_data_uri
-                logo_data_uri = resolve_logo_as_data_uri(hospital_logo)
-                logo_base64 = logo_data_uri.split(",", 1)[1] if (logo_data_uri and "," in logo_data_uri) else None
-            else:
-                hospital_name = ""
-                hospital_address = ""
-                hospital_phone = ""
-                hospital_email = ""
-                hospital_website = ""
-                hospital_logo = None
-                logo_data_uri = None
-                logo_base64 = None
+            branding_ctx = await self._resolve_invoice_hospital_branding(
+                issuing_hospital_id, current_user=current_user
+            )
 
             patient = await self.patient_repo.get_by_id(invoice.patient_id) if invoice.patient_id else None
             patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() if patient else "Walk-in Patient"
             patient_phone = patient.phone if patient else "-"
             patient_email = patient.email if patient else "-"
+            clinical_header = await self._resolve_invoice_clinical_header(
+                patient=patient,
+                issuing_hospital_id=issuing_hospital_id,
+                bill_number=invoice.invoice_number,
+                prescription_id=getattr(invoice, "prescription_id", None),
+            )
 
             items = [
                 {
@@ -1477,14 +1848,8 @@ class BillingService:
             path, pdf_bytes = await generate_invoice_pdf(
                 invoice.invoice_number,
                 {
-                    "hospital_name": hospital_name,
-                    "hospital_address": hospital_address,
-                    "hospital_phone": hospital_phone,
-                    "hospital_email": hospital_email,
-                    "hospital_website": hospital_website,
-                    "hospital_logo": logo_data_uri or None,
-                    "logo_data_uri": logo_data_uri,
-                    "logo_base64": logo_base64,
+                    **branding_ctx,
+                    **clinical_header,
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
@@ -1507,32 +1872,20 @@ class BillingService:
             return path, pdf_bytes
 
         issuing_hospital_id = getattr(billing, "hospital_id", None) or hospital_id
-        hospital = await self.hospital_repo.get_by_id(issuing_hospital_id) if issuing_hospital_id else None
-
-        if hospital and hasattr(hospital, "name") and hospital.name:
-            hospital_name = (hospital.name or "").strip()
-            hospital_address = (hospital.address or "").strip() if hospital.address else ""
-            hospital_phone = (hospital.phone or "").strip() if hospital.phone else ""
-            hospital_email = (hospital.email or "").strip() if hospital.email else ""
-            hospital_website = (hospital.website or "").strip() if getattr(hospital, "website", None) else ""
-            hospital_logo = getattr(hospital, "logo_path", None)
-            from app.utils.pdf_generator import resolve_logo_as_data_uri
-            logo_data_uri = resolve_logo_as_data_uri(hospital_logo)
-            logo_base64 = logo_data_uri.split(",", 1)[1] if (logo_data_uri and "," in logo_data_uri) else None
-        else:
-            hospital_name = ""
-            hospital_address = ""
-            hospital_phone = ""
-            hospital_email = ""
-            hospital_website = ""
-            hospital_logo = None
-            logo_data_uri = None
-            logo_base64 = None
+        branding_ctx = await self._resolve_invoice_hospital_branding(
+            issuing_hospital_id, current_user=current_user
+        )
 
         patient = await self.patient_repo.get_by_id(billing.patient_id)
         patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() if patient else "Walk-in Patient"
         patient_phone = patient.phone if patient else "-"
         patient_email = patient.email if patient else "-"
+        clinical_header = await self._resolve_invoice_clinical_header(
+            patient=patient,
+            issuing_hospital_id=issuing_hospital_id,
+            bill_number=billing.bill_number,
+            appointment_id=getattr(billing, "appointment_id", None),
+        )
 
         items = [
             {
@@ -1548,14 +1901,8 @@ class BillingService:
         path, pdf_bytes = await generate_invoice_pdf(
             billing.bill_number,
             {
-                "hospital_name": hospital_name,
-                "hospital_address": hospital_address,
-                "hospital_phone": hospital_phone,
-                "hospital_email": hospital_email,
-                "hospital_website": hospital_website,
-                "hospital_logo": logo_data_uri or None,
-                "logo_data_uri": logo_data_uri,
-                "logo_base64": logo_base64,
+                **branding_ctx,
+                **clinical_header,
                 "patient_name": patient_name,
                 "patient_phone": patient_phone,
                 "patient_email": patient_email,

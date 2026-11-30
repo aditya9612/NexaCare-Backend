@@ -1175,6 +1175,14 @@ class DischargeService:
         if not discharge.final_bill_id and not discharge.billing_id:
             raise BadRequestException("IPD final bill must be generated before payment settlement.")
 
+        if not discharge.billing_cleared:
+            raise BadRequestException("Billing Clearance must be completed before payment clearance.")
+
+        if discharge.payment_cleared:
+            raise ConflictException(
+                "Payment clearance has already been completed for this discharge."
+            )
+
         from app.services.transaction_history_service import TransactionHistoryService
         tx_service = TransactionHistoryService(self.db)
 
@@ -1964,3 +1972,893 @@ class DischargeService:
             and discharge.discharge_status == "CLEARED"
         ):
             discharge.discharge_status = "PENDING_CLEARANCES"
+
+    @staticmethod
+    def _clean_text(val: object) -> str:
+        """Sanitize string fields so placeholders ('null', 'None', '-', 'Not Recorded', etc.) never render in PDFs."""
+        if val is None:
+            return ""
+        s = str(val).strip()
+        if s.lower() in (
+            "null",
+            "none",
+            "undefined",
+            "n/a",
+            "na",
+            "-",
+            "--",
+            "not recorded",
+            "not applicable",
+            "unknown",
+            "no records available",
+            "no reports recorded",
+        ):
+            return ""
+        return s
+
+    @staticmethod
+    def _clean_medical_history(raw_hist: str | None) -> str:
+        """Strip internal [Bed Admission]: log lines and null-like tokens from patient medical history."""
+        if not raw_hist:
+            return ""
+        cleaned_lines = []
+        for line in str(raw_hist).splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.lower().startswith("[bed admission]:"):
+                continue
+            if stripped.lower() in ("null", "none", "undefined", "n/a", "na"):
+                continue
+            cleaned_lines.append(stripped)
+        return "\n".join(cleaned_lines).strip()
+
+    @staticmethod
+    def _parse_systemic_exam_lines(notes: str | None) -> list[str]:
+        """
+        Split structured systemic examination notes (e.g. 'RS: ... CVS: ... CNS: ... P/A: ...')
+        into clean per-system lines when such markers exist, preserving original wording verbatim.
+        """
+        import re
+        clean = DischargeService._clean_text(notes)
+        if not clean:
+            return []
+        # Remove leading 'Systemic Examination:' prefix if duplicated
+        clean = re.sub(r'^Systemic\s+Examination\s*:\s*', '', clean, flags=re.IGNORECASE).strip()
+        # Split before systemic labels like RS:, CVS:, CNS:, P/A:, PA:, GIT:, Resp:
+        parts = re.split(r'(?=\b(?:RS|CVS|CNS|P/A|PA|ABDOMEN|CHEST|PER\s+ABDOMEN)\s*:)', clean, flags=re.IGNORECASE)
+        lines = [p.strip().rstrip(".") if False else p.strip() for p in parts if p and p.strip()]
+        if len(lines) <= 1:
+            return [ln.strip() for ln in clean.splitlines() if ln.strip()]
+        return lines
+
+    @staticmethod
+    def _parse_maen(schedule_str: str) -> tuple[int, int, int, int]:
+        """
+        Populate M/A/E/N only when actual 4-position administration slots or explicit
+        slot words are present. Positional schedules with 3 parts (such as '1-0-1')
+        are NOT inferred to M/A/E/N column positions because the source convention
+        (afternoon vs evening) is unconfirmed.
+        Does NOT infer morning/afternoon/night from OD/BD/TDS/QID alone.
+        """
+        m = a = e = n = 0
+        s = (schedule_str or "").strip()
+        s_upper = s.upper()
+
+        # 1. 4-position schedule handling (M - A - E - N)
+        if "-" in s_upper:
+            parts = [p.strip() for p in s_upper.split("-") if p.strip().isdigit()]
+            if len(parts) == 4:  # Morning - Afternoon - Evening - Night
+                m = int(parts[0])
+                a = int(parts[1])
+                e = int(parts[2])
+                n = int(parts[3])
+                return m, a, e, n
+            # 3-part schedules (e.g. 1-0-1) are NOT inferred to M/A/E/N positions
+
+        # 2. Explicit administration slot words (English and Marathi)
+        s_lower = s.lower()
+        if "morning" in s_lower or "सकाळी" in s_lower:
+            m = 1
+        if "afternoon" in s_lower or "noon" in s_lower or "दुपारी" in s_lower:
+            a = 1
+        if "evening" in s_lower or "संध्याकाळी" in s_lower:
+            e = 1
+        if "night" in s_lower or "bedtime" in s_lower or "रात्री" in s_lower:
+            n = 1
+
+        # OD, BD, TDS, QID alone do NOT infer M/A/E/N slots and will return 0, 0, 0, 0 ('-')
+        return m, a, e, n
+
+    @staticmethod
+    def _resolve_allergy_display(allergies_text: str | None) -> dict:
+        """
+        Safely categorizes patient allergy status into:
+        1. 'no_known': Explicitly documented absence of allergies ('NKDA', 'No known allergies', etc.).
+        2. 'actual': Actual specific allergy data (e.g. 'Sulfa drugs').
+        3. 'not_recorded': Missing, NULL, empty, or ambiguous values like 'N/A' or 'NA'.
+           Never automatically classified as absence of allergies.
+        """
+        if not allergies_text or not str(allergies_text).strip():
+            return {
+                "text": "ALLERGY INFORMATION NOT RECORDED",
+                "status": "not_recorded",
+                "color": "#64748b",
+                "is_alert": False,
+            }
+
+        clean = str(allergies_text).strip()
+        clean_upper = clean.upper()
+
+        # Ambiguous / non-informative abbreviations must NOT be treated as NKDA
+        ambiguous_keywords = {"N/A", "NA", "NOT APPLICABLE", "NOT RECORDED", "UNKNOWN", "NOTHING", "-", "--", "NULL"}
+        if clean_upper in ambiguous_keywords:
+            return {
+                "text": "ALLERGY INFORMATION NOT RECORDED",
+                "status": "not_recorded",
+                "color": "#64748b",
+                "is_alert": False,
+            }
+
+        # Explicitly documented no-known-allergy values
+        explicit_no_known_keywords = [
+            "NKDA",
+            "NKA",
+            "NO KNOWN DRUG ALLERGIES",
+            "NO KNOWN ALLERGIES",
+            "NO KNOWN ALLERGY",
+            "NO ALLERGIES",
+            "NO DRUG ALLERGIES",
+            "NO PREVIOUS ALLERGIES",
+            "NIL",
+            "NONE",
+        ]
+        if any(clean_upper == kw or clean_upper.startswith(kw) for kw in explicit_no_known_keywords):
+            return {
+                "text": "NO KNOWN DRUG ALLERGIES",
+                "status": "no_known",
+                "color": "#15803d",
+                "is_alert": False,
+            }
+
+        return {
+            "text": clean,
+            "status": "actual",
+            "color": "#b91c1c",
+            "is_alert": True,
+        }
+
+    @staticmethod
+    def _sanitize_medication_instructions(instr: str, med_name: str = "") -> str:
+        """
+        Clean extracted medication instructions so they never duplicate the medicine name
+        or expose internal prescription reference IDs (e.g. 'As per prescription RX-...').
+        """
+        import re
+        cleaned_base = DischargeService._clean_text(instr)
+        if not cleaned_base:
+            return "-"
+
+        cleaned = cleaned_base
+        # Remove internal prescription reference boilerplate and RX-... IDs
+        cleaned = re.sub(
+            r'(?i)(?:[-–—,;:]\s*)?(?:as per|refer(?:ring)? to)\s+prescription\s*(?:#|no\.?\s*)?(?:RX-[A-Z0-9-]+)?\.?',
+            '',
+            cleaned,
+        )
+        cleaned = re.sub(r'(?i)\b(?:synthetic take-home prescription recorded|take-home prescription recorded)\.?', '', cleaned)
+        cleaned = re.sub(r'\bRX-[A-Z0-9-]+\b', '', cleaned, flags=re.IGNORECASE)
+
+        # Strip duplicated leading medicine name if present
+        if med_name and cleaned.lower().startswith(med_name.lower()):
+            cleaned = cleaned[len(med_name):].strip()
+
+        cleaned = cleaned.strip(" ,-–—:;•.")
+        return cleaned if cleaned else "-"
+
+    @classmethod
+    def _parse_discharge_medications(cls, post_medications: str | None) -> list[dict]:
+        text = cls._clean_text(post_medications)
+        if not text:
+            return []
+
+        import json
+        import re
+
+        # 1. JSON Array format support
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                data = json.loads(text)
+                if isinstance(data, list):
+                    meds = []
+                    for item in data:
+                        if not isinstance(item, dict):
+                            continue
+                        med_name = cls._clean_text(item.get("medicine") or item.get("medicine_name"))
+                        if not med_name:
+                            continue
+                        freq_raw = cls._clean_text(item.get("frequency") or item.get("time_of_day"))
+                        m, a, e, n = cls._parse_maen(freq_raw)
+                        instr_raw = cls._clean_text(item.get("instructions") or item.get("meal_timing")) or "-"
+                        if freq_raw and (m == 0 and a == 0 and e == 0 and n == 0):
+                            if instr_raw != "-":
+                                if freq_raw.upper() not in instr_raw.upper():
+                                    instr_raw = f"{freq_raw}, {instr_raw}"
+                            else:
+                                instr_raw = freq_raw
+                        instr_clean = cls._sanitize_medication_instructions(instr_raw, med_name)
+                        meds.append({
+                            "medicine": med_name,
+                            "dose": cls._clean_text(item.get("dose") if item.get("dose") is not None else item.get("dosage")) or "-",
+                            "route": cls._clean_text(item.get("route")) or "-",  # Never inferred
+                            "m": str(m) if m != 0 else "-",
+                            "a": str(a) if a != 0 else "-",
+                            "e": str(e) if e != 0 else "-",
+                            "n": str(n) if n != 0 else "-",
+                            "days": cls._clean_text(
+                                item.get("days")
+                                if item.get("days") is not None
+                                else (item.get("duration") if item.get("duration") is not None else item.get("duration_days"))
+                            ) or "-",
+                            "instructions": instr_clean,
+                        })
+                    return meds
+            except Exception:
+                pass
+
+        # 2. Line-by-line parsing
+        lines = [l.strip() for l in text.splitlines() if cls._clean_text(l)]
+        meds = []
+
+        for line in lines:
+            # Pipe-delimited: Medicine | Dose | Freq | Days | Instructions
+            if "|" in line:
+                parts = [p.strip() for p in line.split("|")]
+                med_name = cls._clean_text(parts[0] if len(parts) > 0 else "")
+                if not med_name:
+                    continue
+                dose = cls._clean_text(parts[1] if len(parts) > 1 else "") or "-"
+                freq = cls._clean_text(parts[2] if len(parts) > 2 else "")
+                days = cls._clean_text(parts[3] if len(parts) > 3 else "") or "-"
+                instr_raw = cls._clean_text(parts[4] if len(parts) > 4 else "") or "-"
+                m, a, e, n = cls._parse_maen(freq)
+                if freq and (m == 0 and a == 0 and e == 0 and n == 0):
+                    if instr_raw != "-":
+                        if freq.upper() not in instr_raw.upper():
+                            instr_raw = f"{freq}, {instr_raw}"
+                    else:
+                        instr_raw = freq
+                instr_clean = cls._sanitize_medication_instructions(instr_raw, med_name)
+                meds.append({
+                    "medicine": med_name,
+                    "dose": dose,
+                    "route": "-",  # Route is '-' if not explicitly provided; NEVER inferred
+                    "m": str(m) if m != 0 else "-",
+                    "a": str(a) if a != 0 else "-",
+                    "e": str(e) if e != 0 else "-",
+                    "n": str(n) if n != 0 else "-",
+                    "days": days,
+                    "instructions": instr_clean,
+                })
+                continue
+
+            # Clinical text parsing
+            freq_match = re.search(r'\b([0-2]-[0-2]-[0-2](?:-[0-2])?)\b', line)
+            if not freq_match:
+                freq_match = re.search(
+                    r'\b(OD|BD|TDS|QID|HS|SOS|STAT|ONCE DAILY|TWICE DAILY|THRICE DAILY)\b',
+                    line,
+                    re.IGNORECASE,
+                )
+
+            days_match = re.search(r'(?:\b(?:x|for)\s*)?\b(\d+\s*(?:days?|weeks?|months?))\b', line, re.IGNORECASE)
+            dose_match = re.search(r'\b(\d+(?:\.\d+)?\s*(?:mg|gm|g|ml|tab|cap|pills?|mcg|iu))\b', line, re.IGNORECASE)
+
+            m = a = e = n = 0
+            if freq_match:
+                m, a, e, n = cls._parse_maen(freq_match.group(0))
+
+            days_str = days_match.group(1) if days_match else "-"
+            dose_str = dose_match.group(0) if dose_match else "-"
+
+            # Separate medicine name cleanly without duplicating dose into medicine column when preceding name exists
+            med_end = len(line)
+            if dose_match and dose_match.start() > 0:
+                med_end = dose_match.start()
+            elif freq_match and freq_match.start() > 0:
+                med_end = freq_match.start()
+            elif days_match and days_match.start() > 0:
+                med_end = days_match.start()
+
+            med_name = line[:med_end].strip(" ,-–—:;")
+            remainder_start = med_end
+            if dose_match and dose_match.start() == med_end:
+                remainder_start = dose_match.end()
+            elif not med_name:
+                med_name = line
+                remainder_start = len(line)
+
+            med_name_clean = cls._clean_text(med_name)
+            if not med_name_clean:
+                continue
+
+            # Extract remaining text after medicine name + dose, preserving middle timing/meal words
+            remainder = line[remainder_start:] if remainder_start < len(line) else ""
+
+            # Remove matched days token (including leading 'x' or 'for') before stripping
+            if days_match and days_match.start() >= remainder_start:
+                rel_start = days_match.start() - remainder_start
+                rel_end = days_match.end() - remainder_start
+                remainder = remainder[:rel_start] + " " + remainder[rel_end:]
+            remainder = remainder.strip()
+
+            # Remove freq_match ONLY when M/A/E/N slots were explicitly mapped (e.g. 4-part 1-0-0-1)
+            if freq_match and (m != 0 or a != 0 or e != 0 or n != 0):
+                remainder = re.sub(re.escape(freq_match.group(0)), "", remainder, count=1).strip()
+
+            remainder = re.sub(r'\s{2,}', ' ', remainder).strip(" ,-–—:;•.")
+
+            # Ensure unmapped frequency (OD/BD/TDS/QID/1-0-1) is preserved in instructions
+            if freq_match and (m == 0 and a == 0 and e == 0 and n == 0):
+                freq_label = freq_match.group(0).strip()
+                if freq_label.upper() not in remainder.upper():
+                    remainder = f"{freq_label}, {remainder}" if remainder else freq_label
+
+            instr_clean = cls._sanitize_medication_instructions(remainder, med_name_clean)
+
+            meds.append({
+                "medicine": med_name_clean,
+                "dose": dose_str,
+                "route": "-",  # Route is '-' if not explicitly provided; NEVER inferred
+                "m": str(m) if m != 0 else "-",
+                "a": str(a) if a != 0 else "-",
+                "e": str(e) if e != 0 else "-",
+                "n": str(n) if n != 0 else "-",
+                "days": days_str,
+                "instructions": instr_clean,
+            })
+
+        return meds
+
+    @staticmethod
+    def _resolve_consultation_datetime(appointment, tz_name: str | None = None) -> tuple[str, str, str]:
+        """
+        Format Appointment consultation date & time in local IST (or configured hospital timezone).
+        AppointmentService stores naive appointment_date/appointment_time in IST; tz-aware values
+        are normalized to target_tz before formatting.
+        """
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
+
+        default_ist = timezone(timedelta(hours=5, minutes=30))
+        target_tz = default_ist
+        if tz_name and str(tz_name).strip().upper() != "UTC":
+            try:
+                target_tz = ZoneInfo(str(tz_name).strip())
+            except Exception:
+                target_tz = default_ist
+
+        if not appointment:
+            return "-", "-", "-"
+
+        appt_date = getattr(appointment, "appointment_date", None)
+        appt_time = getattr(appointment, "appointment_time", None)
+        check_in = getattr(appointment, "check_in_time", None)
+
+        date_str = "-"
+        time_str = "-"
+
+        if appt_date is not None:
+            if appt_time is not None:
+                if getattr(appt_time, "tzinfo", None) is not None:
+                    local_dt = datetime.combine(appt_date, appt_time).astimezone(target_tz)
+                    date_str = local_dt.strftime("%d/%m/%Y")
+                    time_str = local_dt.strftime("%I:%M %p")
+                else:
+                    date_str = appt_date.strftime("%d/%m/%Y")
+                    time_str = appt_time.strftime("%I:%M %p")
+            else:
+                date_str = appt_date.strftime("%d/%m/%Y")
+                if check_in is not None:
+                    local_ci = check_in.astimezone(target_tz) if getattr(check_in, "tzinfo", None) is not None else check_in
+                    time_str = local_ci.strftime("%I:%M %p")
+        elif check_in is not None:
+            local_ci = check_in.astimezone(target_tz) if getattr(check_in, "tzinfo", None) is not None else check_in
+            date_str = local_ci.strftime("%d/%m/%Y")
+            time_str = local_ci.strftime("%I:%M %p")
+
+        if date_str != "-" and time_str != "-":
+            dt_str = f"{date_str} {time_str}"
+        else:
+            dt_str = date_str
+        return date_str, time_str, dt_str
+
+    async def get_ruby_hall_discharge_summary_data(
+        self, discharge_id: int, hospital_id: int | None = None, current_user = None
+    ) -> dict:
+        from datetime import date, timedelta
+        from sqlalchemy import and_, or_
+        from app.models.bed_allocation_model import Bed
+        from app.models.doctor_model import Doctor
+        from app.models.hospital_setting import HospitalSetting
+        from app.utils.helpers import get_now_ist
+
+        query = (
+            select(Discharge)
+            .where(Discharge.id == discharge_id)
+            .options(
+                selectinload(Discharge.appointment),
+                selectinload(Discharge.patient),
+                selectinload(Discharge.doctor).selectinload(Doctor.department),
+                selectinload(Discharge.bed).selectinload(Bed.room),
+            )
+        )
+        if hospital_id is not None:
+            query = query.where(Discharge.hospital_id == hospital_id)
+
+        result = await self.db.execute(query)
+        discharge = result.scalars().first()
+        if not discharge:
+            raise NotFoundException("Discharge record not found")
+
+        from app.services.branding_resolver_service import BrandingResolverService
+        effective_hospital_id = hospital_id or discharge.hospital_id
+        branding = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=effective_hospital_id
+        )
+
+        patient = discharge.patient
+        appointment = discharge.appointment
+        doctor = discharge.doctor
+        bed = discharge.bed
+        room = bed.room if bed else None
+
+        age_str = "-"
+        if patient and patient.dob:
+            today = get_now_ist().date()
+            years = today.year - patient.dob.year
+            months = today.month - patient.dob.month
+            days = today.day - patient.dob.day
+            if days < 0:
+                months -= 1
+                days += 30
+            if months < 0:
+                years -= 1
+                months += 12
+            age_str = f"{max(years, 0)}.{months}.{days}"
+
+        def _to_naive_utc(dt_val):
+            if dt_val is None:
+                return None
+            if getattr(dt_val, "tzinfo", None) is not None:
+                return dt_val.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt_val
+
+        # Determine UTC-aligned admission window for vitals matching
+        # (handles cases where Appointment.check_in_time or PatientVital.recorded_at was entered in local IST while created_at/discharge_date are UTC)
+        adm_utc = discharge.admission_date
+        if adm_utc is None and appointment:
+            adm_utc = getattr(appointment, "check_in_time", None)
+        dis_utc = discharge.discharge_date
+        if adm_utc and dis_utc and _to_naive_utc(adm_utc) > _to_naive_utc(dis_utc):
+            adm_utc = adm_utc - timedelta(hours=5, minutes=30)
+        if appointment and getattr(appointment, "created_at", None) and adm_utc and _to_naive_utc(appointment.created_at) < _to_naive_utc(adm_utc):
+            if (_to_naive_utc(adm_utc) - _to_naive_utc(appointment.created_at)) <= timedelta(hours=6):
+                adm_utc = appointment.created_at
+
+        from app.models.nurse_model import PatientVital
+        admission_vital = None
+        if discharge.patient_id is not None and adm_utc is not None:
+            created_bounds = [
+                PatientVital.created_at.isnot(None),
+                PatientVital.created_at >= adm_utc,
+            ]
+            if dis_utc is not None:
+                created_bounds.append(PatientVital.created_at <= dis_utc)
+
+            recorded_start = discharge.admission_date if discharge.admission_date is not None else adm_utc
+            recorded_bounds = [
+                PatientVital.created_at.is_(None),
+                PatientVital.recorded_at >= recorded_start,
+            ]
+            if discharge.discharge_date is not None:
+                recorded_bounds.append(PatientVital.recorded_at <= discharge.discharge_date)
+
+            vitals_query = (
+                select(PatientVital)
+                .where(
+                    PatientVital.patient_id == discharge.patient_id,
+                    or_(
+                        and_(*created_bounds),
+                        and_(*recorded_bounds),
+                    ),
+                )
+                .order_by(PatientVital.recorded_at.asc(), PatientVital.id.asc())
+            )
+            vitals_res = await self.db.execute(vitals_query)
+            admission_vital = vitals_res.scalars().first()
+
+        from app.models.clinical_record_model import ClinicalRecord
+        clinical_record = None
+        if discharge.appointment_id is not None:
+            clinical_query = select(ClinicalRecord).where(ClinicalRecord.appointment_id == discharge.appointment_id)
+            clinical_res = await self.db.execute(clinical_query)
+            clinical_record = clinical_res.scalars().first()
+
+        from app.models.lab_model import TestOrder
+        test_orders = []
+        if discharge.appointment_id is not None:
+            test_orders_query = (
+                select(TestOrder)
+                .where(
+                    TestOrder.appointment_id == discharge.appointment_id,
+                    TestOrder.is_deleted == False,
+                )
+                .options(
+                    selectinload(TestOrder.lab_test),
+                    selectinload(TestOrder.results),
+                    selectinload(TestOrder.reports),
+                )
+                .order_by(TestOrder.ordered_at.asc(), TestOrder.id.asc())
+            )
+            orders_res = await self.db.execute(test_orders_query)
+            test_orders = orders_res.scalars().all()
+
+        # Resolve reporting user names for verified reports when doctor_verified_by is present
+        verifier_ids = {
+            rep.doctor_verified_by
+            for order in test_orders
+            for rep in (order.reports or [])
+            if getattr(rep, "doctor_verified_by", None)
+        }
+        verifier_map: dict[int, str] = {}
+        if verifier_ids:
+            u_res = await self.db.execute(select(User).where(User.id.in_(verifier_ids)))
+            for u in u_res.scalars().all():
+                if u and getattr(u, "full_name", None):
+                    verifier_map[u.id] = u.full_name
+
+        haemogram_list = []
+        biochem_list = []
+        serology_list = []
+        other_list = []
+        chest_xray_list = []
+        echo_list = []
+        followup_imaging_list = []
+
+        def _extract_imaging_findings(order) -> str:
+            parts: list[str] = []
+            for rep in (order.reports or []):
+                for field_val in (getattr(rep, "summary", None), getattr(rep, "remarks", None)):
+                    txt = self._clean_text(field_val)
+                    if txt and txt not in parts:
+                        parts.append(txt)
+            if not parts and (order.results or []):
+                for res in order.results:
+                    val = self._clean_text(res.result_value)
+                    rng = self._clean_text(res.normal_range)
+                    if rng and rng.lower() == "not applicable":
+                        rng = ""
+                    rem = self._clean_text(res.remark)
+                    for candidate in (rng, val, rem):
+                        if not candidate:
+                            continue
+                        if not any(candidate.lower() in existing.lower() for existing in parts):
+                            parts.append(candidate)
+            return " ".join(parts).strip()
+
+        def _build_lab_result_row(res, date_str: str, tname: str) -> dict | None:
+            param_clean = self._clean_text(getattr(res, "parameter_name", None))
+            val_clean = self._clean_text(getattr(res, "result_value", None))
+            if not param_clean or not val_clean:
+                return None
+            return {
+                "date": date_str,
+                "test_name": tname,
+                "parameter": param_clean,
+                "value": val_clean,
+                "unit": self._clean_text(getattr(res, "unit", None)) or "",
+                "range": self._clean_text(getattr(res, "normal_range", None)) or "",
+                "is_critical": bool(getattr(res, "is_critical", False)),
+            }
+
+        for order in test_orders:
+            test_name = order.lab_test.test_name if order.lab_test else "Investigation"
+            category = (order.lab_test.category or "").lower() if order.lab_test else ""
+            tname_lower = test_name.lower()
+            raw_dt = order.completed_at or order.ordered_at
+            lab_date_str = raw_dt.strftime("%d/%m/%Y") if raw_dt else "-"
+            imaging_date_str = raw_dt.strftime("%d-%b-%Y %H:%M") if raw_dt else "-"
+
+            if "echo" in category or "cardio" in category or "echo" in tname_lower:
+                echo_params = []
+                for res in (order.results or []):
+                    param_clean = self._clean_text(getattr(res, "parameter_name", None))
+                    val_clean = self._clean_text(getattr(res, "result_value", None))
+                    if not param_clean or not val_clean:
+                        continue
+                    echo_params.append({
+                        "parameter": param_clean,
+                        "value": val_clean,
+                        "unit": self._clean_text(getattr(res, "unit", None)) or "",
+                        "range": self._clean_text(getattr(res, "normal_range", None)) or "",
+                    })
+                findings = _extract_imaging_findings(order)
+                reporting_doc = ""
+                if order.reports:
+                    rep0 = order.reports[0]
+                    if getattr(rep0, "doctor_verified_by", None) and rep0.doctor_verified_by in verifier_map:
+                        reporting_doc = self._clean_text(verifier_map[rep0.doctor_verified_by])
+                    elif getattr(rep0, "doctor_remarks", None):
+                        doc_rem = self._clean_text(rep0.doctor_remarks)
+                        if doc_rem and doc_rem.lower() != findings.lower():
+                            reporting_doc = doc_rem
+                        if not findings:
+                            findings = doc_rem
+
+                if echo_params or findings or reporting_doc:
+                    echo_list.append({
+                        "test_name": test_name,
+                        "date": imaging_date_str,
+                        "parameters": echo_params,
+                        "findings": findings,
+                        "reporting_doctor": reporting_doc,
+                    })
+            elif any(k in category for k in ["radio", "x-ray", "xray", "imaging", "ultrasound", "usg", "ct", "mri"]) or any(
+                k in tname_lower for k in ["x-ray", "x ray", "xray", "chest x", "cxr", "usg", "ultrasound", "ct ", "mri"]
+            ):
+                findings = _extract_imaging_findings(order)
+                if not findings:
+                    continue
+                target_imaging = (
+                    chest_xray_list
+                    if ("chest" in tname_lower or "cxr" in tname_lower)
+                    else followup_imaging_list
+                )
+                target_imaging.append({
+                    "test_name": test_name,
+                    "date": imaging_date_str,
+                    "findings": findings,
+                })
+            else:
+                if "biochem" in category or any(
+                    k in tname_lower for k in ["lft", "kft", "rft", "liver", "renal", "kidney", "glucose", "urea", "creatinine", "electrolyte", "sugar", "lipid"]
+                ):
+                    target_list = biochem_list
+                elif any(w in category for w in ["haemat", "hemat", "haemogram", "hemogram", "cbc"]) or any(
+                    w in tname_lower for w in ["haemogram", "hemogram", "cbc", "complete blood", "haemoglobin", "hemoglobin"]
+                ):
+                    target_list = haemogram_list
+                elif "serol" in category or "immun" in category or any(
+                    k in tname_lower for k in ["hiv", "hbsag", "hcv", "vdrl", "widal", "dengue", "crp", "serolog"]
+                ):
+                    target_list = serology_list
+                else:
+                    target_list = other_list
+
+                for res in (order.results or []):
+                    row = _build_lab_result_row(res, lab_date_str, test_name)
+                    if row is not None:
+                        target_list.append(row)
+
+        medications = self._parse_discharge_medications(discharge.post_medications)
+
+        # Clean Patient medical history & chronic diseases (no 'null' or '[Bed Admission]' log lines)
+        clean_med_hist = self._clean_medical_history(patient.medical_history if patient else None)
+        clean_chronic = self._clean_text(patient.chronic_disease if patient else None)
+        med_hist_is_none = clean_med_hist.rstrip(" .;,:-").strip().lower() == "no significant medical history"
+        if clean_chronic and med_hist_is_none:
+            combined_past_history = clean_chronic
+        elif clean_chronic and clean_chronic.lower() not in clean_med_hist.lower():
+            combined_past_history = f"{clean_med_hist}; {clean_chronic}" if clean_med_hist else clean_chronic
+        else:
+            combined_past_history = clean_med_hist
+
+        # Clean complaints & symptoms without losing clinical detail
+        adm_reason = self._clean_text(appointment.admission_reason if appointment else None)
+        appt_symptoms = self._clean_text(appointment.symptoms if appointment else None)
+        cr_symptoms = self._clean_text(clinical_record.symptoms if clinical_record else None)
+        complaint_lines: list[str] = []
+        for comp in (appt_symptoms, cr_symptoms, adm_reason):
+            if comp and not any(comp.lower() in existing.lower() for existing in complaint_lines):
+                complaint_lines.append(comp)
+        present_complaints_text = "\n".join(complaint_lines) if complaint_lines else ""
+
+        exam_notes_raw = self._clean_text(clinical_record.notes if clinical_record else None)
+        systemic_lines = self._parse_systemic_exam_lines(exam_notes_raw)
+        vital_notes_clean = self._clean_text(admission_vital.notes if admission_vital else None)
+
+        # Optional HospitalSetting lookup for timezone & secondary contact fallback
+        hospital_setting = None
+        if effective_hospital_id:
+            hs_res = await self.db.execute(
+                select(HospitalSetting).where(HospitalSetting.hospital_id == effective_hospital_id)
+            )
+            hospital_setting = hs_res.scalars().first()
+
+        hosp_addr = self._clean_text(branding.hospital_address)
+        hosp_phone = self._clean_text(branding.hospital_phone)
+        hosp_email = self._clean_text(branding.hospital_email)
+        hosp_web = self._clean_text(branding.hospital_website)
+        if hospital_setting:
+            if not hosp_phone:
+                hosp_phone = self._clean_text(getattr(hospital_setting, "contact_phone", None))
+            if not hosp_email:
+                hosp_email = self._clean_text(getattr(hospital_setting, "contact_email", None))
+
+        is_nabh = bool(getattr(branding, "is_nabh_accredited", False))
+        acc_logo_uri = getattr(branding, "accreditation_logo_data_uri", None) if is_nabh else None
+
+        # Patient complete address including city, state, and pincode without duplicate trailing city
+        addr_tokens: list[str] = []
+        if patient:
+            for part in (
+                self._clean_text(patient.address),
+                self._clean_text(patient.city),
+                self._clean_text(patient.state),
+            ):
+                if not part:
+                    continue
+                if not any(part.lower() == seg.strip().lower() for tok in addr_tokens for seg in tok.split(",")):
+                    addr_tokens.append(part)
+        addr_main = ", ".join(addr_tokens)
+        addr_pin = self._clean_text(patient.pincode) if patient else ""
+        if addr_main and addr_pin:
+            full_patient_address = f"{addr_main} - {addr_pin}"
+        else:
+            full_patient_address = addr_main or addr_pin
+
+        # Doctor credentials & deduplicated specialization/department designation
+        doc_qual = self._clean_text(doctor.qualification) if doctor else ""
+        doc_spec = self._clean_text(doctor.specialization) if doctor else ""
+        doc_dept = self._clean_text(doctor.department.name) if (doctor and doctor.department) else ""
+        doc_lic = self._clean_text(doctor.license_number) if doctor else ""
+        if doc_spec and doc_dept and doc_spec.lower() != doc_dept.lower():
+            doc_designation = f"{doc_spec} ({doc_dept})"
+        else:
+            doc_designation = doc_spec or doc_dept
+
+        # Consultation date/time from Appointment in local IST (or configured HospitalSetting timezone)
+        hosp_tz = getattr(hospital_setting, "timezone", None) if hospital_setting else None
+        consult_date_str, consult_time_str, consult_dt_str = self._resolve_consultation_datetime(
+            appointment, tz_name=hosp_tz
+        )
+
+        profile_cutoff = _to_naive_utc(
+            getattr(discharge, "doctor_approved_at", None)
+            or getattr(discharge, "discharge_date", None)
+            or getattr(discharge, "created_at", None)
+        )
+        patient_updated_at = _to_naive_utc(getattr(patient, "updated_at", None)) if patient else None
+        is_discharged = str(getattr(discharge, "discharge_status", "") or "").upper() == "DISCHARGED"
+        can_use_profile_vitals = bool(
+            patient
+            and (
+                (profile_cutoff is not None and (patient_updated_at is None or patient_updated_at <= profile_cutoff))
+                or (profile_cutoff is None and not is_discharged and patient_updated_at is None)
+            )
+        )
+        patient_full_name = (
+            f"{self._clean_text(patient.first_name)} {self._clean_text(patient.last_name)}".strip()
+            if patient
+            else ""
+        )
+        doctor_full_name = (
+            f"{self._clean_text(doctor.first_name)} {self._clean_text(doctor.last_name)}".strip()
+            if doctor
+            else ""
+        )
+
+        data = {
+            "hospital": {
+                "name": branding.hospital_name,
+                "address": hosp_addr,
+                "phone": hosp_phone,
+                "email": hosp_email,
+                "website": hosp_web,
+                "logo_data_uri": branding.logo_data_uri,
+                "contact_line": branding.contact_line,
+                "is_nabh_accredited": is_nabh,
+                "accreditation_logo_data_uri": acc_logo_uri,
+                "emergency_contact": None,        # Dedicated emergency contact only if explicitly configured
+                "physiotherapist_contact": None,  # Physiotherapist contact only if explicitly configured
+            },
+            "generated_at": get_now_ist().strftime("%d/%m/%Y"),
+            "discharge": {
+                "id": discharge.id,
+                "discharge_number": discharge.discharge_number,
+                "admission_date_str": discharge.admission_date.strftime("%d/%m/%Y %H:%M") if discharge.admission_date else "-",
+                "discharge_date_str": discharge.discharge_date.strftime("%d/%m/%Y %H:%M") if discharge.discharge_date else "-",
+                "diagnosis_at_admission": self._clean_medical_history(discharge.diagnosis_at_admission),
+                "diagnosis_at_discharge": self._clean_text(discharge.diagnosis_at_discharge) or "-",
+                "icd_code": None,  # Not stored in current schema; never fabricated
+                "condition_on_discharge": self._clean_text(discharge.condition_on_discharge) or None,
+                "discharge_category": self._clean_text(discharge.condition_on_discharge) or self._clean_text(appointment.disposition if appointment else None) or "-",
+                "treatment_summary": self._clean_text(discharge.treatment_summary),
+                "home_care_instructions": self._clean_text(discharge.home_care_instructions),
+                "follow_up_date_str": discharge.follow_up_date.strftime("%d/%m/%Y") if discharge.follow_up_date else None,
+                "urgent_warning_instructions": None,  # Only displayed when explicitly configured/recorded
+            },
+            "patient": {
+                "name": patient_full_name or "-",
+                "code": patient.patient_code if patient else "-",
+                "gender": self._clean_text(patient.gender) or "-",
+                "dob": patient.dob.strftime("%d/%m/%Y") if (patient and patient.dob) else "-",
+                "age_str": age_str,
+                "phone": self._clean_text(patient.phone),
+                "address": full_patient_address,
+                "pincode": addr_pin,
+                "allergies": self._resolve_allergy_display(patient.allergies if patient else None),
+                "medical_history": combined_past_history,
+                "chronic_disease": clean_chronic,
+                "insurance_provider": self._clean_text(patient.insurance_provider),
+            },
+            "doctor": {
+                "name": f"Dr. {doctor_full_name}" if doctor_full_name else "-",
+                "qualification": doc_qual,
+                "specialization": doc_spec,
+                "designation": doc_designation,
+                "license_number": doc_lic,
+                "department": doc_dept,
+            },
+            "appointment": {
+                "admission_number": self._clean_text(appointment.admission_number) or "-" if appointment else "-",
+                "appointment_number": self._clean_text(appointment.appointment_number) or "-" if appointment else "-",
+                "consultation_date": consult_date_str,
+                "consultation_time": consult_time_str,
+                "consultation_datetime": consult_dt_str,
+            },
+            "bed": {
+                "name": self._clean_text(bed.name) or "-" if bed else "-",
+                "room_name": self._clean_text((room.name or f"Room {room.number}") if room else ""),
+            },
+            "clinical": {
+                "admission_reason": present_complaints_text,
+                "symptoms": appt_symptoms or cr_symptoms,
+                "admission_vital_notes": vital_notes_clean,
+                "examination_notes": exam_notes_raw,
+                "systemic_lines": systemic_lines,
+                "personal_history": (self._clean_text(getattr(patient, "personal_history", None)) or None) if patient else None,
+                "family_history": (self._clean_text(getattr(patient, "family_history", None)) or None) if patient else None,
+            },
+            "vitals": {
+                "blood_pressure": (
+                    (self._clean_text(admission_vital.blood_pressure) if admission_vital else "")
+                    or (self._clean_text(patient.blood_pressure) if can_use_profile_vitals else "")
+                    or "-"
+                ),
+                "pulse_rate": str(admission_vital.pulse_rate) if (admission_vital and admission_vital.pulse_rate is not None) else "-",
+                "temperature": str(admission_vital.temperature) if (admission_vital and admission_vital.temperature is not None) else "-",
+                "temperature_unit": "°C",
+                "oxygen_saturation": str(admission_vital.oxygen_saturation) if (admission_vital and admission_vital.oxygen_saturation is not None) else "-",
+                "weight": str(patient.weight) if (can_use_profile_vitals and patient and patient.weight is not None) else "-",
+                "recorded_at": admission_vital.recorded_at.strftime("%d/%m/%Y %H:%M") if (admission_vital and admission_vital.recorded_at) else "-",
+            },
+            "investigations": {
+                "haemogram": haemogram_list,
+                "biochemistry": biochem_list,
+                "serology": serology_list,
+                "other": other_list,
+                "chest_xray": chest_xray_list,
+                "echo": echo_list,
+                "followup_imaging": followup_imaging_list,
+            },
+            "medications": medications,
+        }
+        return data
+
+    async def generate_ruby_hall_discharge_summary_pdf(
+        self, discharge_id: int, hospital_id: int | None = None, current_user = None
+    ) -> bytes:
+        data = await self.get_ruby_hall_discharge_summary_data(
+            discharge_id=discharge_id, hospital_id=hospital_id, current_user=current_user
+        )
+        from jinja2 import Environment, FileSystemLoader
+        from app.utils.pdf_generator import html_to_pdf
+
+        jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = jinja_env.get_template("discharge_summary_template.html")
+        html_content = template.render(data=data)
+
+        pdf_bytes = html_to_pdf(html_content)
+        return pdf_bytes

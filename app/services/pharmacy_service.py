@@ -262,6 +262,22 @@ class PharmacyService:
             await self.db.flush()
 
         await self.audit_repo.create("create", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_pharmacists(
+                hospital_id=hospital_id or getattr(medicine, "hospital_id", None),
+                title="New Inventory Item Added",
+                message=f"New medicine '{medicine.name}' (Batch: {medicine.batch_number or 'N/A'}, Qty: {medicine.stock_quantity or 0}) added to inventory.",
+                notification_type="INVENTORY_ITEM_ADDED",
+                reference_type="MEDICINE",
+                reference_id=medicine.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch new inventory notification to pharmacists: %s", notif_err)
+
         return MedicineResponse.model_validate(medicine)
 
     async def list_medicines(
@@ -492,8 +508,9 @@ class PharmacyService:
         try:
             from app.services.notification_service import NotificationService
             import logging
+            notif_service = NotificationService(self.db)
             if patient_exists and patient_exists.user_id:
-                await NotificationService(self.db).dispatch_notification(
+                await notif_service.dispatch_notification(
                     user_id=patient_exists.user_id,
                     title="Prescription Issued",
                     message=f"Your prescription {prescription.prescription_number} has been issued and is ready for review.",
@@ -504,6 +521,17 @@ class PharmacyService:
                     email=patient_exists.email,
                     phone=patient_exists.phone,
                 )
+
+            patient_name = f"{patient_exists.first_name} {patient_exists.last_name}".strip() if patient_exists else "Patient"
+            await notif_service.notify_pharmacists(
+                hospital_id=hospital_id or getattr(prescription, "hospital_id", None),
+                title="New Prescription Issued",
+                message=f"New prescription #{prescription.prescription_number} issued for patient {patient_name}. Ready for dispensing.",
+                notification_type="PRESCRIPTION_ISSUED",
+                reference_type="PRESCRIPTION",
+                reference_id=prescription.id,
+                priority="NORMAL",
+            )
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch prescription issued notification: %s", exc)
@@ -1110,6 +1138,29 @@ class PharmacyService:
         except Exception as notif_exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch doctor prescription dispensed notification: %s", notif_exc)
+
+        # Check low stock / shortage for dispensed medicines and notify pharmacists
+        try:
+            from app.services.notification_service import NotificationService
+            notif_service = NotificationService(self.db)
+            for ctx in item_contexts:
+                med = ctx.get("medicine")
+                if med:
+                    curr_stock = (med.stock_quantity or 0)
+                    reorder_lvl = (med.reorder_level if med.reorder_level is not None else 10)
+                    if curr_stock <= reorder_lvl:
+                        await notif_service.notify_pharmacists(
+                            hospital_id=hospital_id or getattr(med, "hospital_id", None),
+                            title="Medicine Stock Alert: Low Stock",
+                            message=f"Medicine '{med.name}' is running low on stock. Current stock: {curr_stock} (Reorder level: {reorder_lvl}).",
+                            notification_type="MEDICINE_SHORTAGE",
+                            reference_type="MEDICINE",
+                            reference_id=med.id,
+                            priority="HIGH",
+                        )
+        except Exception as low_stock_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch low stock alert to pharmacists: %s", low_stock_exc)
 
         return {
             "prescription": self._prescription_response(prescription),

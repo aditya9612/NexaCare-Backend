@@ -890,3 +890,59 @@ class NotificationService:
                 notifications.append(notif)
         return notifications
 
+    async def notify_pharmacists(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str = "PHARMACY",
+        reference_type: str = "PHARMACY",
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+    ) -> list[Notification]:
+        """Dispatch a notification to all active Pharmacists in the tenant hospital."""
+        if not self.db:
+            return []
+        from sqlalchemy import or_, func, select
+        from app.models.user_model import User
+        from app.models.role_model import Role
+
+        query = (
+            select(User)
+            .join(User.role)
+            .where(
+                or_(
+                    func.lower(Role.name) == "pharmacist",
+                    User.role_id == 5,
+                ),
+                User.is_active.is_(True),
+            )
+        )
+        if hospital_id is not None:
+            query = query.where(
+                or_(
+                    User.hospital_id == hospital_id,
+                    User.hospital_id.is_(None),
+                )
+            )
+
+        result = await self.db.execute(query)
+        pharmacists = result.scalars().all()
+
+        notifications = []
+        for pharm in pharmacists:
+            notif = await self.dispatch_notification(
+                user_id=pharm.id,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                priority=priority,
+                hospital_id=pharm.hospital_id or hospital_id,
+            )
+            if notif:
+                notifications.append(notif)
+        return notifications
+
+

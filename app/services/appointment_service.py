@@ -1423,6 +1423,27 @@ class AppointmentService:
         except Exception as notif_exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch completion notification: %s", notif_exc)
+
+        try:
+            from app.models.pharmacy_model import Prescription
+            from sqlalchemy import select, func
+            rx_count = await self.db.scalar(
+                select(func.count(Prescription.id)).where(Prescription.appointment_id == appointment.id)
+            ) or 0
+            if rx_count > 0:
+                from app.services.notification_service import NotificationService
+                await NotificationService(self.db).notify_pharmacists(
+                    hospital_id=appointment.hospital_id,
+                    title="Appointment Completed - Prescription Ready",
+                    message=f"Appointment #{appointment.appointment_number} completed. Prescription ready for dispensing.",
+                    notification_type="APPOINTMENT_COMPLETED",
+                    reference_type="APPOINTMENT",
+                    reference_id=appointment.id,
+                    priority="NORMAL",
+                )
+        except Exception as pharm_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch appointment completion alert to pharmacists: %s", pharm_exc)
         return appointment
 
     async def skip_token(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:

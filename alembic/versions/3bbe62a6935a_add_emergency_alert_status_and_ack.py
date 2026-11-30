@@ -1,7 +1,7 @@
 """add_emergency_alert_status_and_ack
 
 Revision ID: 3bbe62a6935a
-Revises: 9f8e7d6c5b4a
+Revises: c7d8e9f0a1b2
 Create Date: 2026-11-26 18:30:00.000000
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 revision: str = "3bbe62a6935a"
-down_revision: Union[str, None] = "9f8e7d6c5b4a"
+down_revision: Union[str, None] = "c7d8e9f0a1b2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

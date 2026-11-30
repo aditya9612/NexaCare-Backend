@@ -459,35 +459,88 @@ class NurseService:
         from app.models.nurse_model import NurseShift, NurseAttendance
         from sqlalchemy import select
 
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
 
         # 1. Use server-side current date and time
         today = date.today()
         current_time = datetime.now().time()
+        day_of_week = today.weekday()
 
-        # 3. Fetch NurseShift for today
-        shift_query = select(NurseShift).where(
-            NurseShift.nurse_id == nurse_id,
-            NurseShift.shift_date == today
-        )
-        res = await self.db.execute(shift_query)
-        shift = res.scalar_one_or_none()
-        if not shift:
-            raise BadRequestException("No shift scheduled for today")
+        # 2. Resolve schedule for today: First check StaffSchedule, fallback to NurseShift
+        shift_start_time = None
+        shift_end_time = None
+
+        from app.models.staff_model import Staff, StaffSchedule
+        from app.models.user_model import User
+
+        # Find linked staff record
+        user = await self.db.get(User, nurse.user_id)
+        staff = None
+        if user and user.email:
+            staff_stmt = select(Staff).where(
+                Staff.email == user.email,
+                Staff.is_deleted.is_(False),
+            )
+            res = await self.db.execute(staff_stmt)
+            staff = res.scalar_one_or_none()
+
+        if not staff and nurse.nurse_code:
+            staff_stmt = select(Staff).where(
+                Staff.staff_code == nurse.nurse_code,
+                Staff.is_deleted.is_(False),
+            )
+            res = await self.db.execute(staff_stmt)
+            staff = res.scalar_one_or_none()
+
+        if staff:
+            sched_stmt = (
+                select(StaffSchedule)
+                .where(
+                    StaffSchedule.staff_id == staff.id,
+                    StaffSchedule.day_of_week == day_of_week,
+                    StaffSchedule.is_active.is_(True),
+                )
+                .order_by(StaffSchedule.start_time)
+            )
+            res = await self.db.execute(sched_stmt)
+            schedules = res.scalars().all()
+            if schedules:
+                best_schedule = schedules[0]
+                for s in schedules:
+                    if s.start_time <= current_time <= s.end_time:
+                        best_schedule = s
+                        break
+                shift_start_time = best_schedule.start_time
+                shift_end_time = best_schedule.end_time
+
+        # Fallback to NurseShift if not found in StaffSchedule
+        if not shift_start_time or not shift_end_time:
+            shift_query = select(NurseShift).where(
+                NurseShift.nurse_id == nurse_id,
+                NurseShift.shift_date == today
+            )
+            res = await self.db.execute(shift_query)
+            shift = res.scalar_one_or_none()
+            if shift:
+                shift_start_time = shift.start_time
+                shift_end_time = shift.end_time
+
+        if not shift_start_time or not shift_end_time:
+            raise BadRequestException("No active schedule found for today")
 
         # Status Helper Logic
         def calculate_status(check_in: time | None, check_out: time | None) -> str:
             if check_out is not None:
-                if check_out < shift.end_time:
+                if check_out < shift_end_time:
                     return "Early Departure"
-                elif check_out > shift.end_time:
+                elif check_out > shift_end_time:
                     return "Late Departure"
                 else:
                     return "On Time"
             if check_in is not None:
-                if check_in < shift.start_time:
+                if check_in < shift_start_time:
                     return "Early Arrival"
-                elif check_in > shift.start_time:
+                elif check_in > shift_start_time:
                     return "Late"
                 else:
                     return "On Time"
@@ -661,40 +714,15 @@ class NurseService:
         if not attendance or attendance.check_out_time is None:
             raise BadRequestException("Handover note can only be created after check-out")
 
-        # Resolve top-level incoming_nurse_id, patient_id, pending_tasks
-        eff_incoming_nurse_id = data.incoming_nurse_id or data.upcoming_nurse_id or data.another_nurse_id
-        eff_patient_id = data.patient_id
-        eff_pending_tasks = data.pending_tasks
-
-        incoming_nurse_obj = None
-        patient_obj = None
-
-        # Validate top-level incoming nurse if provided
-        if eff_incoming_nurse_id:
-            if eff_incoming_nurse_id == nurse_id:
-                raise BadRequestException("Incoming nurse cannot be the same as outgoing nurse")
-            incoming_nurse_obj = await self.repo.get_by_id(eff_incoming_nurse_id)
-            if not incoming_nurse_obj:
-                raise NotFoundException(f"Incoming nurse with ID {eff_incoming_nurse_id} not found")
-            if nurse.hospital_id is not None and incoming_nurse_obj.hospital_id != nurse.hospital_id:
-                raise ForbiddenException("Cross-tenant incoming nurse assignment is prohibited")
-
-        # Validate top-level patient if provided
-        if eff_patient_id:
-            stmt = select(Patient).where(
-                Patient.id == eff_patient_id,
-                Patient.is_deleted.is_(False),
-            )
-            res = await self.db.execute(stmt)
-            patient_obj = res.scalar_one_or_none()
-            if not patient_obj:
-                raise NotFoundException(f"Patient with ID {eff_patient_id} not found")
-            if nurse.hospital_id is not None and patient_obj.hospital_id != nurse.hospital_id:
-                raise ForbiddenException(f"Patient with ID {eff_patient_id} belongs to a different hospital")
+        first_incoming_nurse_id = None
+        first_patient_id = None
+        first_pending_tasks = None
+        first_incoming_nurse_obj = None
+        first_patient_obj = None
 
         # Validate patient handovers if provided
         if data.patient_handovers:
-            for item in data.patient_handovers:
+            for idx, item in enumerate(data.patient_handovers):
                 if item.incoming_nurse_id == nurse_id:
                     raise BadRequestException("Incoming nurse cannot be the same as outgoing nurse")
 
@@ -715,37 +743,24 @@ class NurseService:
                 if nurse.hospital_id is not None and pt.hospital_id != nurse.hospital_id:
                     raise ForbiddenException(f"Patient with ID {item.patient_id} belongs to a different hospital")
 
-        # Format pending tasks string for database column
-        pending_tasks_str = None
-        if isinstance(eff_pending_tasks, list):
-            pending_tasks_str = ", ".join(eff_pending_tasks)
-        elif isinstance(eff_pending_tasks, str):
-            pending_tasks_str = eff_pending_tasks.strip()
+                if idx == 0:
+                    first_incoming_nurse_id = item.incoming_nurse_id
+                    first_incoming_nurse_obj = inc
+                    first_patient_id = item.patient_id
+                    first_patient_obj = pt
+                    if isinstance(item.pending_tasks, list):
+                        first_pending_tasks = ", ".join(item.pending_tasks)
+                    elif isinstance(item.pending_tasks, str):
+                        first_pending_tasks = item.pending_tasks.strip()
 
-        # If patient_handovers is empty but top-level fields were provided, synthesize patient_updates
         patient_updates_json = None
         if data.patient_handovers:
             patient_updates_json = json.dumps([item.model_dump() for item in data.patient_handovers])
-        elif eff_incoming_nurse_id or eff_patient_id:
-            pt_list = eff_pending_tasks if isinstance(eff_pending_tasks, list) else ([eff_pending_tasks] if eff_pending_tasks else [])
-            patient_updates_json = json.dumps([{
-                "patient_id": eff_patient_id or 0,
-                "incoming_nurse_id": eff_incoming_nurse_id or 0,
-                "patient_update": data.notes or data.summary or "Shift handover update",
-                "pending_tasks": pt_list
-            }])
 
-        dump_data = data.model_dump(exclude={
-            "patient_handovers",
-            "incoming_nurse_id",
-            "upcoming_nurse_id",
-            "another_nurse_id",
-            "patient_id",
-            "pending_tasks",
-        })
-        dump_data["incoming_nurse_id"] = eff_incoming_nurse_id
-        dump_data["patient_id"] = eff_patient_id
-        dump_data["pending_tasks"] = pending_tasks_str
+        dump_data = data.model_dump(exclude={"patient_handovers"})
+        dump_data["incoming_nurse_id"] = first_incoming_nurse_id
+        dump_data["patient_id"] = first_patient_id
+        dump_data["pending_tasks"] = first_pending_tasks
         if patient_updates_json:
             dump_data["patient_updates"] = patient_updates_json
 
@@ -768,13 +783,13 @@ class NurseService:
                 "nurse_code": nurse.nurse_code,
                 "status_after": note.status,
                 "summary": note.summary,
-                "incoming_nurse_id": eff_incoming_nurse_id,
-                "patient_id": eff_patient_id,
-                "patient_count": len(data.patient_handovers) if data.patient_handovers else (1 if (eff_incoming_nurse_id or eff_patient_id) else 0),
+                "incoming_nurse_id": first_incoming_nurse_id,
+                "patient_id": first_patient_id,
+                "patient_count": len(data.patient_handovers) if data.patient_handovers else 0,
             }),
         )
         return await self._enrich_handover_note_response(
-            note, incoming_nurse=incoming_nurse_obj, patient=patient_obj, current_nurse=nurse
+            note, incoming_nurse=first_incoming_nurse_obj, patient=first_patient_obj, current_nurse=nurse
         )
 
     async def list_handover_notes(
@@ -857,13 +872,24 @@ class NurseService:
                 update_data["patient_updates"] = json.dumps(
                     [item.model_dump() if hasattr(item, "model_dump") else item for item in handovers]
                 )
+                if len(handovers) > 0:
+                    first_h = handovers[0]
+                    first_inc = getattr(first_h, "incoming_nurse_id", None) or (first_h.get("incoming_nurse_id") if isinstance(first_h, dict) else None)
+                    first_pat = getattr(first_h, "patient_id", None) or (first_h.get("patient_id") if isinstance(first_h, dict) else None)
+                    first_tasks = getattr(first_h, "pending_tasks", None) or (first_h.get("pending_tasks") if isinstance(first_h, dict) else None)
+                    if first_inc:
+                        update_data["incoming_nurse_id"] = first_inc
+                    if first_pat:
+                        update_data["patient_id"] = first_pat
+                    if first_tasks:
+                        update_data["pending_tasks"] = ", ".join(first_tasks) if isinstance(first_tasks, list) else str(first_tasks)
         for key, value in update_data.items():
             setattr(note, key, value)
         note = await self.handover_repo.update(note)
         await self.audit_repo.create(
             "update", "nurses", user_id=user_id, resource_id=str(note.id)
         )
-        return NurseHandoverNoteResponse.model_validate(note)
+        return await self._enrich_handover_note_response(note)
 
     async def action_handover_note(
         self,

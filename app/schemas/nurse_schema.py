@@ -217,26 +217,12 @@ class PatientHandoverItemResponse(BaseSchema):
 
 class NurseHandoverNoteCreate(BaseSchema):
     shift_id: int = Field(..., description="Linked shift ID", gt=0)
-    incoming_nurse_id: int | None = Field(None, description="Incoming/Upcoming nurse ID (another nurse)", gt=0)
-    upcoming_nurse_id: int | None = Field(None, description="Alias for incoming_nurse_id", gt=0)
-    another_nurse_id: int | None = Field(None, description="Alias for incoming_nurse_id", gt=0)
-    patient_id: int | None = Field(None, description="Patient ID", gt=0)
-    pending_tasks: str | list[str] | None = Field(None, description="Pending tasks for incoming nurse/shift")
     handover_date: date = Field(..., description="Date of the handover")
     summary: str = Field(..., description="Summary of the shift handover", min_length=1)
     notes: str | None = Field(None, description="Additional notes")
     patient_handovers: list[PatientHandoverItemCreate] = Field(
         default_factory=list, description="List of patient-specific handovers"
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_aliases(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            incoming = data.get("incoming_nurse_id") or data.get("upcoming_nurse_id") or data.get("another_nurse_id")
-            if incoming:
-                data["incoming_nurse_id"] = incoming
-        return data
 
     @field_validator("summary")
     @classmethod
@@ -256,25 +242,11 @@ class NurseHandoverNoteCreate(BaseSchema):
 
 class NurseHandoverNoteUpdate(BaseSchema):
     shift_id: int | None = Field(None, gt=0)
-    incoming_nurse_id: int | None = Field(None, gt=0)
-    upcoming_nurse_id: int | None = Field(None, gt=0)
-    another_nurse_id: int | None = Field(None, gt=0)
-    patient_id: int | None = Field(None, gt=0)
-    pending_tasks: str | list[str] | None = None
     handover_date: date | None = None
     summary: str | None = Field(None, min_length=1)
     status: str | None = Field(None, min_length=1, max_length=50)
     notes: str | None = None
     patient_handovers: list[PatientHandoverItemCreate] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_aliases(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            incoming = data.get("incoming_nurse_id") or data.get("upcoming_nurse_id") or data.get("another_nurse_id")
-            if incoming:
-                data["incoming_nurse_id"] = incoming
-        return data
 
     @field_validator("summary", "status")
     @classmethod

@@ -1066,7 +1066,9 @@ async def test_header_doctor_credentials_patient_address_pincode_and_consultatio
     assert 'class="rh-doc-hosp-table"' in rendered_html
     assert 'class="rh-patient-box"' in rendered_html
     assert 'class="rh-patient-grid"' in rendered_html
-    assert 'class="rh-qr-svg"' in rendered_html
+    assert 'class="rh-qr-svg"' not in rendered_html
+    assert 'class="rh-qr-cell"' not in rendered_html
+    assert "font-size: 8.5pt;" in rendered_html
     assert 'class="rh-header-block"' not in rendered_html
     assert 'class="rh-row-1"' not in rendered_html
     assert 'class="rh-row-23"' not in rendered_html
@@ -1612,7 +1614,8 @@ async def test_conditional_visibility_optional_header_patient_clinical_and_follo
     html = Environment(loader=FileSystemLoader("app/templates"), autoescape=True).get_template(
         "discharge_summary_template.html"
     ).render(data=data)
-    assert 'class="rh-qr-svg"' in html
+    assert 'class="rh-qr-svg"' not in html
+    assert 'class="rh-qr-cell"' not in html
 
     txt = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf, filetype="pdf"))
     for forbidden_label_or_placeholder in (

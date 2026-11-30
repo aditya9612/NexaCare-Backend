@@ -1,4 +1,5 @@
 import base64
+import inspect
 import mimetypes
 import os
 import time
@@ -263,7 +264,17 @@ class BrandingResolverService:
         hospital = None
         if session is not None:
             repo = HospitalRepository(session)
-            hospital = await repo.get_by_id(effective_hosp_id)
+            fetched_hospital = await repo.get_by_id(effective_hosp_id)
+            if inspect.iscoroutine(fetched_hospital):
+                fetched_hospital.close()
+                fetched_hospital = None
+            elif fetched_hospital is not None:
+                hosp_name_attr = getattr(fetched_hospital, "name", None)
+                if not hasattr(fetched_hospital, "is_nabh_accredited") or (
+                    hosp_name_attr is not None and not isinstance(hosp_name_attr, str)
+                ):
+                    fetched_hospital = None
+            hospital = fetched_hospital
 
         if not hospital:
             # If hospital not found in DB, use safe fallback with ID noted

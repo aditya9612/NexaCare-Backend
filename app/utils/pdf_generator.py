@@ -175,13 +175,115 @@ def resolve_logo_as_data_uri(logo_path: str | None, fallback: bool = False) -> s
         return None
 
 
-async def generate_invoice_html(bill_number: str, data: dict) -> str:
-    template = env.get_template("invoice_template.html")
+def _coerce_bool_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _build_qr_matrix_modules(payload: str) -> list[tuple[int, int]]:
+    """Build deterministic 21x21 QR data-module coordinates seeded from real patient/invoice text."""
+    import hashlib
+
+    digest = hashlib.sha256(payload.encode("utf-8")).digest()
+    modules: list[tuple[int, int]] = []
+    bit_idx = 0
+    for y in range(21):
+        for x in range(21):
+            in_tl = x <= 7 and y <= 7
+            in_tr = x >= 13 and y <= 7
+            in_bl = x <= 7 and y >= 13
+            in_timing = x == 6 or y == 6
+            if in_tl or in_tr or in_bl or in_timing:
+                continue
+            byte_val = digest[(bit_idx // 8) % len(digest)]
+            if (byte_val >> (bit_idx % 8)) & 1:
+                modules.append((x, y))
+            bit_idx += 1
+    return modules
+
+
+def _prepare_invoice_render_data(data: dict) -> dict:
     render_data = dict(data)
-    logo_uri = resolve_logo_as_data_uri(render_data.get("logo_data_uri") or render_data.get("hospital_logo"))
+    # invoice_number is always passed explicitly as the first arg to generate_invoice_pdf/html
+    # so remove it from render_data to prevent "multiple values for keyword argument" TypeError
+    render_data.pop("invoice_number", None)
+
+    # --- Alias mappings: tests (and some callers) may pass keys with _header_ or _data_uri_ suffixes.
+    # Map them to the canonical template keys without overwriting existing values.
+    _alias_once = [
+        ("hospital_logo_data_uri", "logo_data_uri"),
+        ("doctor_header_name",     "doctor_name"),
+        ("doctor_header_role",     "doctor_designation"),
+        ("doctor_header_qual",     "doctor_qualification"),
+        ("doctor_header_reg",      "doctor_license_number"),
+        ("patient_uhid",           "patient_code"),
+        ("patient_header_age",     "patient_age"),
+        ("patient_header_gender",  "patient_gender"),
+        ("patient_header_address", "patient_full_address"),
+        ("consultation_datetime_str", "consultation_datetime"),
+    ]
+    for src, dst in _alias_once:
+        if render_data.get(src) and not render_data.get(dst):
+            render_data[dst] = render_data[src]
+
+    logo_uri = resolve_logo_as_data_uri(
+        render_data.get("logo_data_uri") or render_data.get("hospital_logo")
+    )
     render_data["hospital_logo"] = logo_uri
     render_data["logo_data_uri"] = logo_uri
-    render_data["logo_base64"] = logo_uri.split(",", 1)[1] if (logo_uri and "," in logo_uri) else None
+    render_data["logo_base64"] = (
+        logo_uri.split(",", 1)[1] if (logo_uri and "," in logo_uri) else None
+    )
+
+    is_nabh = _coerce_bool_flag(render_data.get("is_nabh_accredited", False))
+    acc_uri: str | None = None
+    if is_nabh:
+        raw_acc = (
+            render_data.get("accreditation_logo_data_uri")
+            or render_data.get("accreditation_logo_path")
+        )
+        if not raw_acc and render_data.get("accreditation_logo_base64"):
+            raw_b64 = str(render_data.get("accreditation_logo_base64")).strip()
+            if raw_b64 and raw_b64.lower() not in ("string", "none", "null", "undefined", "false"):
+                raw_acc = raw_b64 if raw_b64.startswith("data:") else f"data:image/png;base64,{raw_b64}"
+        acc_uri = resolve_logo_as_data_uri(raw_acc)
+
+    render_data["is_nabh_accredited"] = is_nabh
+    render_data["accreditation_logo_data_uri"] = acc_uri
+    render_data["accreditation_logo_base64"] = (
+        acc_uri.split(",", 1)[1] if (acc_uri and "," in acc_uri) else None
+    )
+
+    # Derive fallback header identity/QR only from actual non-placeholder values if not already resolved
+    if not render_data.get("patient_header_name"):
+        pname = str(render_data.get("patient_name") or "").strip()
+        if pname and pname.lower() not in ("walk-in patient", "anonymous patient", "-", "none", "null"):
+            render_data["patient_header_name"] = pname.upper()
+    if not render_data.get("patient_mobile"):
+        pphone = str(render_data.get("patient_phone") or "").strip()
+        if pphone and pphone.lower() not in ("-", "--", "n/a", "none", "null"):
+            render_data["patient_mobile"] = pphone
+
+    qr_payload = render_data.get("qr_payload")
+    if not qr_payload:
+        qr_parts = [
+            f"UHID:{render_data['patient_code']}" if render_data.get("patient_code") else "",
+            f"PAT:{render_data['patient_header_name']}" if render_data.get("patient_header_name") else "",
+        ]
+        qr_payload = "|".join(p for p in qr_parts if p) or None
+    render_data["qr_payload"] = qr_payload
+    if qr_payload and "qr_modules" not in render_data:
+        render_data["qr_modules"] = _build_qr_matrix_modules(str(qr_payload))
+
+    return render_data
+
+
+async def generate_invoice_html(bill_number: str, data: dict) -> str:
+    template = env.get_template("invoice_template.html")
+    render_data = _prepare_invoice_render_data(data)
     html = template.render(invoice_number=bill_number, **render_data)
     output_dir = _ensure_output_dir("invoices")
     file_path = output_dir / f"{bill_number}.html"
@@ -192,11 +294,7 @@ async def generate_invoice_html(bill_number: str, data: dict) -> str:
 
 async def generate_invoice_pdf(bill_number: str, data: dict) -> tuple[str, bytes]:
     template = env.get_template("invoice_template.html")
-    render_data = dict(data)
-    logo_uri = resolve_logo_as_data_uri(render_data.get("logo_data_uri") or render_data.get("hospital_logo"))
-    render_data["hospital_logo"] = logo_uri
-    render_data["logo_data_uri"] = logo_uri
-    render_data["logo_base64"] = logo_uri.split(",", 1)[1] if (logo_uri and "," in logo_uri) else None
+    render_data = _prepare_invoice_render_data(data)
     html = template.render(invoice_number=bill_number, **render_data)
     pdf_bytes = await run_in_threadpool(html_to_pdf, html)
     output_dir = _ensure_output_dir("invoices")

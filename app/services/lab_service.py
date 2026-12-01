@@ -120,14 +120,17 @@ class LabService:
             select(User).options(joinedload(User.role)).where(User.id == user_id)
         )
         role_name = ""
-        if user and user.role and user.role.name:
-            role_name = user.role.name
+        if current_user and getattr(current_user, "role", None):
+            r = getattr(current_user, "role")
+            role_name = getattr(r, "name", None) or (r if isinstance(r, str) else "")
+        elif user and user.role and getattr(user.role, "name", None):
+            role_name = user.role.name if isinstance(user.role.name, str) else ""
         elif user and user.role_id:
             role = await self.db.get(Role, user.role_id)
-            if role and role.name:
-                role_name = role.name
+            if role and getattr(role, "name", None):
+                role_name = role.name if isinstance(role.name, str) else ""
 
-        clean_role = role_name.strip().lower().replace("_", " ")
+        clean_role = str(role_name).strip().lower().replace("_", " ")
         is_doctor = clean_role in {"doctor"} or role_name == UserRole.DOCTOR
 
         result = await self.db.execute(
@@ -142,9 +145,14 @@ class LabService:
                 raise ForbiddenException("Doctors can only create/update lab tests for their own department")
 
     # --- Lab Test Catalog ---
-    async def create_test(self, data: LabTestCreate, user_id: int, current_user = None) -> LabTestResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+    async def create_test(self, data: LabTestCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> LabTestResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for lab test creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         normalized_name = (data.test_name or "").strip()
         if not normalized_name:
             raise BadRequestException("Test name cannot be blank.")
@@ -154,24 +162,46 @@ class LabService:
             raise BadRequestException("Lab test with this name already exists.")
 
         from app.models.doctor_model import Doctor
-        from sqlalchemy import select
+        from app.models.staff_model import Staff
+        from app.models.department_model import Department
+        from app.models.user_model import User
+        from sqlalchemy import select, or_, func
 
         is_admin = await self._is_admin_user(current_user or user_id)
+
+        # 1. Resolve doctor_id (save explicit ID if provided, otherwise doctor profile if doctor logged in, else None)
         doctor_id = None
-        if not is_admin:
+        if data.doctor_id is not None:
+            doc_stmt = select(Doctor).where(Doctor.id == data.doctor_id, Doctor.is_deleted == False)
+            if hospital_id is not None:
+                doc_stmt = doc_stmt.where(Doctor.hospital_id == hospital_id)
+            matched_doc = (await self.db.execute(doc_stmt)).scalar_one_or_none()
+            if not matched_doc:
+                raise NotFoundException("Doctor not found in this hospital")
+            doctor_id = matched_doc.id
+        elif not is_admin:
             result = await self.db.execute(
                 select(Doctor).where(Doctor.user_id == user_id, Doctor.is_deleted == False)
             )
             doctor = result.scalar_one_or_none()
             if doctor:
                 doctor_id = doctor.id
-        from sqlalchemy.exc import IntegrityError
+
+        # 2. Resolve department_id (Strict: save explicit ID if provided, if null keep null)
+        department_id = data.department_id
+        if department_id is not None:
+            await self._validate_department(department_id)
+            await self._validate_doctor_department(user_id, department_id, current_user=current_user)
 
         dump = data.model_dump()
         dump["test_name"] = normalized_name
-        if dump.get("department_id"):
-            await self._validate_department(dump["department_id"])
-        test = LabTest(test_code=generate_lab_test_code(), doctor_id=doctor_id, hospital_id=hospital_id, **dump)
+        dump["department_id"] = department_id
+        dump["doctor_id"] = doctor_id
+        catalog_status = dump.pop("catalog_status", None)
+        if catalog_status is not None:
+            dump["is_active"] = str(catalog_status).strip().lower() in ("active", "true", "1")
+        from sqlalchemy.exc import IntegrityError
+        test = LabTest(test_code=generate_lab_test_code(), hospital_id=hospital_id, **dump)
         try:
             test = await self.test_repo.create(test)
         except IntegrityError:
@@ -224,12 +254,15 @@ class LabService:
             raise NotFoundException("Lab test not found")
         return LabTestResponse.model_validate(test)
 
-    async def update_test(self, test_id: int, data: LabTestUpdate, user_id: int, current_user = None) -> LabTestResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        test = await self.test_repo.get_by_id(test_id, hospital_id=hospital_id)
+    async def update_test(self, test_id: int, data: LabTestUpdate, user_id: int, current_user = None, hospital_id: int | None = None) -> LabTestResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        test = await self.test_repo.get_by_id(test_id, hospital_id=target_hospital_id)
         if not test:
             raise NotFoundException("Lab test not found")
+
+        if target_hospital_id and getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
 
         from app.models.doctor_model import Doctor
         from sqlalchemy import select
@@ -243,20 +276,35 @@ class LabService:
             if doctor and test.doctor_id and test.doctor_id != doctor.id:
                 raise ForbiddenException("Doctors can only update lab tests generated by themselves")
 
-        if not data.department_id:
+        if data.department_id is not None:
+            await self._validate_department(data.department_id)
+            await self._validate_doctor_department(user_id, data.department_id, current_user=current_user)
+        elif test.department_id is None:
             raise BadRequestException("Department ID is required to update lab test.")
-        await self._validate_department(data.department_id)
-        await self._validate_doctor_department(user_id, data.department_id, current_user=current_user)
-        for key, value in data.model_dump(exclude_unset=True).items():
+
+        if data.doctor_id is not None:
+            doc_stmt = select(Doctor).where(Doctor.id == data.doctor_id, Doctor.is_deleted == False)
+            if hospital_id is not None:
+                doc_stmt = doc_stmt.where(Doctor.hospital_id == hospital_id)
+            matched_doc = (await self.db.execute(doc_stmt)).scalar_one_or_none()
+            if not matched_doc:
+                raise NotFoundException("Doctor not found in this hospital")
+
+        update_dump = data.model_dump(exclude_unset=True)
+        if "catalog_status" in update_dump:
+            c_status = update_dump.pop("catalog_status")
+            if c_status is not None:
+                update_dump["is_active"] = str(c_status).strip().lower() in ("active", "true", "1")
+        for key, value in update_dump.items():
             setattr(test, key, value)
         test = await self.test_repo.update(test)
         await self.audit_repo.create("update", "lab", user_id=user_id, resource_id=str(test.id))
         return LabTestResponse.model_validate(test)
 
-    async def delete_test(self, test_id: int, user_id: int, current_user = None) -> None:
+    async def delete_test(self, test_id: int, user_id: int, current_user = None, hospital_id: int | None = None) -> None:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        test = await self.test_repo.get_by_id(test_id, hospital_id=hospital_id)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        test = await self.test_repo.get_by_id(test_id, hospital_id=target_hospital_id)
         if not test:
             raise NotFoundException("Lab test not found")
 
@@ -276,9 +324,14 @@ class LabService:
         await self.audit_repo.create("delete", "lab", user_id=user_id, resource_id=str(test.id))
 
     # --- Test Orders ---
-    async def create_order(self, data: TestOrderCreate, user_id: int, current_user = None) -> TestOrderResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+    async def create_order(self, data: TestOrderCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> TestOrderResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for lab order creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         from sqlalchemy import select
 
         # Validate patient existence
@@ -371,6 +424,7 @@ class LabService:
 
         # Prepare the TestOrder data dictionary
         order_data = data.model_dump()
+        order_data.pop("hospital_id", None)
         order_data["doctor_id"] = resolved_doctor_id
 
         order = TestOrder(
@@ -403,6 +457,86 @@ class LabService:
         except Exception as notif_exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch patient lab order notification: %s", notif_exc)
+
+        try:
+            is_urgent = str(order.priority or "").strip().lower() in ["urgent", "stat"]
+            if is_urgent and order.hospital_id is not None:
+                from app.models.role_model import Role
+                from app.models.staff_model import Staff
+                from app.models.user_model import User
+                from app.services.notification_service import NotificationService
+                from sqlalchemy import func, select
+
+                test_name = test.test_name if test and test.test_name else "Lab Test"
+                tech_users = []
+
+                if order.department_id is not None:
+                    # Strictly target active technicians belonging to the specified department
+                    tech_dept_stmt = (
+                        select(User)
+                        .join(Role, User.role_id == Role.id)
+                        .join(Staff, func.lower(Staff.email) == func.lower(User.email))
+                        .where(
+                            User.hospital_id == order.hospital_id,
+                            User.is_active.is_(True),
+                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            Staff.department_id == order.department_id,
+                            Staff.hospital_id == order.hospital_id,
+                            Staff.status == 1,
+                            Staff.is_deleted.is_(False),
+                        )
+                    )
+                    dept_res = await self.db.execute(tech_dept_stmt)
+                    tech_users = list(dept_res.scalars().all())
+                else:
+                    # Test order without specific department: notify general hospital lab technicians
+                    tech_stmt = (
+                        select(User)
+                        .join(Role, User.role_id == Role.id)
+                        .join(Staff, func.lower(Staff.email) == func.lower(User.email))
+                        .where(
+                            User.hospital_id == order.hospital_id,
+                            User.is_active.is_(True),
+                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            Staff.hospital_id == order.hospital_id,
+                            Staff.department_id.is_(None),
+                            Staff.status == 1,
+                            Staff.is_deleted.is_(False),
+                        )
+                    )
+                    res = await self.db.execute(tech_stmt)
+                    tech_users = list(res.scalars().all())
+
+                    if not tech_users:
+                        tech_fallback_stmt = (
+                            select(User)
+                            .join(Role, User.role_id == Role.id)
+                            .where(
+                                User.hospital_id == order.hospital_id,
+                                User.is_active.is_(True),
+                                func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            )
+                        )
+                        fallback_res = await self.db.execute(tech_fallback_stmt)
+                        tech_users = list(fallback_res.scalars().all())
+
+                unique_techs = {u.id: u for u in tech_users}.values()
+                priority_label = (order.priority or "URGENT").strip().upper()
+                notif_service = NotificationService(self.db)
+                for tech in unique_techs:
+                    await notif_service.dispatch_notification(
+                        user_id=tech.id,
+                        title=f"{priority_label} Lab Order Created",
+                        message=f"{priority_label}: New lab order #{order.order_number} for {test_name} requires immediate processing.",
+                        notification_type="LAB_ORDER_STAT",
+                        reference_type="TEST_ORDER",
+                        reference_id=order.id,
+                        priority="HIGH",
+                        hospital_id=order.hospital_id,
+                    )
+        except Exception as stat_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch STAT lab order notification: %s", stat_exc)
 
         return await self.get_order(order.id)
 
@@ -512,15 +646,18 @@ class LabService:
             raise NotFoundException("Test order not found")
         return self._order_response(order)
 
-    async def update_order(self, order_id: int, data: TestOrderUpdate, user_id: int, current_user = None) -> TestOrderResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        order = await self.order_repo.get_by_id(order_id, hospital_id=hospital_id)
+    async def update_order(self, order_id: int, data: TestOrderUpdate, user_id: int, current_user = None, hospital_id: int | None = None) -> TestOrderResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        order = await self.order_repo.get_by_id(order_id, hospital_id=target_hospital_id)
         if not order:
             raise NotFoundException("Test order not found")
 
+        if target_hospital_id and getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+
         if data.lab_test_id is not None:
-            test = await self.test_repo.get_by_id(data.lab_test_id, hospital_id=hospital_id)
+            test = await self.test_repo.get_by_id(data.lab_test_id, hospital_id=target_hospital_id)
             if not test or not test.is_active:
                 raise NotFoundException("Lab test not found or inactive")
             order.department_id = test.department_id
@@ -532,10 +669,10 @@ class LabService:
         await self.audit_repo.create("update", "lab_order", user_id=user_id, resource_id=str(order.id))
         return self._order_response(order)
 
-    async def delete_order(self, order_id: int, current_user) -> None:
+    async def delete_order(self, order_id: int, current_user, hospital_id: int | None = None) -> None:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        order = await self.order_repo.get_by_id(order_id, hospital_id=hospital_id)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        order = await self.order_repo.get_by_id(order_id, hospital_id=target_hospital_id)
         if not order:
             raise NotFoundException("Test order not found")
 
@@ -599,21 +736,6 @@ class LabService:
             raise ConflictException("Sample has already been collected for this test order")
 
         user_id = current_user.id
-        role_name = current_user.role.name.lower() if current_user and current_user.role else ""
-
-        if role_name in ["lab technician", "lab_technician"]:
-            result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = result.scalar_one_or_none()
-
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-
-            if order.department_id != staff.department_id:
-                raise BadRequestException(
-                    "You can collect samples only for test orders of your department"
-                )
         sample = Sample(
             test_order_id=data.test_order_id,
             sample_code=generate_sample_code(),
@@ -623,6 +745,7 @@ class LabService:
             collected_by=user_id,
             status=SampleStatus.COLLECTED,
             volume=data.volume,
+            vial_condition=data.vial_condition,
             notes=data.notes,
         )
         sample = await self.sample_repo.create(sample)
@@ -661,11 +784,7 @@ class LabService:
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
 
         if role_name in ["lab technician", "lab_technician"]:
-            result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = result.scalar_one_or_none()
-            department_id = staff.department_id if staff else None
+            pass  # Lab technicians can view all samples in their hospital
 
         from app.core.dependencies import resolve_tenant_id
         hospital_id = resolve_tenant_id(current_user)
@@ -714,6 +833,9 @@ class LabService:
                 "You cannot change the status of an already collected sample back to pending"
             )
 
+        old_status_norm = str(sample.status or "").strip().lower()
+        was_rejected = old_status_norm in ("rejected",)
+
         for key, value in data.model_dump(exclude_unset=True).items():
             setattr(sample, key, value)
 
@@ -729,7 +851,103 @@ class LabService:
             resource_id=str(sample.id),
         )
 
+        new_status_norm = str(sample.status or "").strip().lower()
+        if new_status_norm == "rejected" and not was_rejected:
+            await self._notify_sample_rejected_safely(sample)
+
         return SampleResponse.model_validate(sample)
+
+    async def _notify_sample_rejected_safely(self, sample: Sample):
+        try:
+            order = getattr(sample, "test_order", None)
+            if not order:
+                order = await self.order_repo.get_by_id(sample.test_order_id)
+            if not order:
+                order = await self.db.get(TestOrder, sample.test_order_id)
+            if not order or order.hospital_id is None:
+                return
+
+            from app.models.doctor_model import Doctor
+            from app.models.patient_model import Patient
+            from app.models.user_model import User
+            from app.models.lab_model import LabTest
+            from app.services.notification_service import NotificationService
+
+            notif_service = NotificationService(self.db)
+
+            # Resolve lab test name
+            lab_test = getattr(order, "lab_test", None)
+            if not lab_test and order.lab_test_id:
+                lab_test = await self.db.get(LabTest, order.lab_test_id)
+            test_name = lab_test.test_name if lab_test else "Laboratory Test"
+
+            # Resolve patient
+            patient = getattr(order, "patient", None)
+            if not patient and order.patient_id:
+                patient = await self.db.get(Patient, order.patient_id)
+            patient_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "Patient"
+
+            # 1. Independent Recipient: Attending Doctor
+            try:
+                if order.doctor_id:
+                    doctor = getattr(order, "doctor", None)
+                    if not doctor:
+                        doctor = await self.db.get(Doctor, order.doctor_id)
+                    if doctor and doctor.user_id and doctor.hospital_id == order.hospital_id:
+                        doc_user_active = await self.db.scalar(
+                            select(User.is_active).where(
+                                User.id == doctor.user_id,
+                                User.hospital_id == order.hospital_id,
+                            )
+                        )
+                        if doc_user_active:
+                            await notif_service.notify_lab_sample_rejected(
+                                user_id=doctor.user_id,
+                                sample_code=sample.sample_code,
+                                order_number=order.order_number,
+                                test_name=test_name,
+                                recipient_role="DOCTOR",
+                                patient_name=patient_name,
+                                notes=sample.notes,
+                                hospital_id=order.hospital_id,
+                                sample_id=sample.id,
+                                email=doctor.email,
+                                phone=doctor.phone,
+                            )
+            except Exception as doc_exc:
+                import logging
+                logging.getLogger(__name__).warning("Failed to notify doctor of sample rejection: %s", doc_exc)
+
+            # 2. Independent Recipient: Patient
+            try:
+                if patient and patient.user_id and patient.hospital_id == order.hospital_id:
+                    pat_user_active = await self.db.scalar(
+                        select(User.is_active).where(
+                            User.id == patient.user_id,
+                            User.hospital_id == order.hospital_id,
+                        )
+                    )
+                    if pat_user_active:
+                        await notif_service.notify_lab_sample_rejected(
+                            user_id=patient.user_id,
+                            sample_code=sample.sample_code,
+                            order_number=order.order_number,
+                            test_name=test_name,
+                            recipient_role="PATIENT",
+                            patient_name=patient_name,
+                            notes=sample.notes,
+                            hospital_id=order.hospital_id,
+                            sample_id=sample.id,
+                            email=patient.email,
+                            phone=patient.phone,
+                        )
+            except Exception as pat_exc:
+                import logging
+                logging.getLogger(__name__).warning("Failed to notify patient of sample rejection: %s", pat_exc)
+
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch lab sample rejection notification: %s", exc)
 
     async def delete_sample(
         self,
@@ -825,22 +1043,6 @@ class LabService:
         if order.status in [LabOrderStatus.COMPLETED, LabOrderStatus.CANCELLED]:
             raise BadRequestException("Cannot enter result for a completed or cancelled test order")
 
-        role_name = current_user.role.name.lower() if current_user and current_user.role else ""
-
-        if role_name in ["lab technician", "lab_technician"]:
-            result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = result.scalar_one_or_none()
-
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-
-            if order.department_id != staff.department_id:
-                raise BadRequestException(
-                    "You can enter test results only for test orders of your department"
-                )
-
         existing_result = await self.result_repo.get_by_test_order(sample.test_order_id, hospital_id=hospital_id)
         if existing_result:
             raise BadRequestException("Test result already exists for this test order.")
@@ -890,13 +1092,7 @@ class LabService:
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
 
         if role_name in ["lab technician", "lab_technician"]:
-            result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = result.scalar_one_or_none()
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-            department_id = staff.department_id
+            pass  # Lab technicians can view all results in their hospital
 
         from app.core.dependencies import resolve_tenant_id
         hospital_id = resolve_tenant_id(current_user)
@@ -974,15 +1170,7 @@ class LabService:
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
 
         if role_name in ["lab technician", "lab_technician"]:
-            result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = result.scalar_one_or_none()
-
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-
-            department_id = staff.department_id
+            pass  # Lab technicians can view all critical alerts in their hospital
 
         from app.core.dependencies import resolve_tenant_id
         hospital_id = resolve_tenant_id(current_user)
@@ -1166,22 +1354,6 @@ class LabService:
                 f"Lab report already exists for this test order (Report #{existing_report.report_number})"
             )
 
-        role_name = current_user.role.name.lower() if current_user and current_user.role else ""
-
-        if role_name in ["lab technician", "lab_technician"]:
-            staff_result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = staff_result.scalar_one_or_none()
-
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-
-            if order.department_id != staff.department_id:
-                raise BadRequestException(
-                    "You can create lab reports only for test orders of your department"
-                )
-
         remarks = getattr(data, "remarks", None) or data.summary or (result.remark if result else None)
         summary = data.summary or (result.remark if result else None)
 
@@ -1222,16 +1394,7 @@ class LabService:
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
 
         if role_name in ["lab technician", "lab_technician"]:
-            staff_result = await self.db.execute(
-                select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-            )
-            staff = staff_result.scalar_one_or_none()
-
-            if not staff or not staff.department_id:
-                raise BadRequestException("Lab technician department is not assigned")
-
-            department_id = staff.department_id
-            generated_by = current_user.id
+            pass  # Lab technicians can view all lab reports in the hospital
         elif role_name == "doctor":
             pass
         elif role_name == "pharmacist" or role_name in [r.lower() for r in UserRole.ADMIN_ROLES]:
@@ -1354,33 +1517,10 @@ class LabService:
         if role_name not in ["lab technician", "lab_technician"]:
             return
 
-        staff_result = await self.db.execute(
-            select(Staff).where(func.lower(Staff.email) == func.lower(current_user.email))
-        )
-        staff = staff_result.scalar_one_or_none()
-
-        if not staff or not staff.department_id:
-            raise BadRequestException(
-                "Lab technician department is not assigned"
-            )
-
         order = await self.order_repo.get_by_id(report.test_order_id, hospital_id=hospital_id)
 
         if not order:
             raise NotFoundException("Test order not found")
-
-        generated_by_him = (
-            getattr(report, "generated_by", None) == current_user.id
-        )
-
-        same_department = (
-            order.department_id == staff.department_id
-        )
-
-        if not generated_by_him and not same_department:
-            raise BadRequestException(
-                f"You can {action} only reports generated by you or reports of your department"
-            )
 
     async def verify_by_technician(
         self,
@@ -1472,14 +1612,15 @@ class LabService:
     ) -> LabReportResponse:
         from app.core.dependencies import resolve_tenant_id
         hospital_id = resolve_tenant_id(current_user)
-        report = await self.report_repo.get_by_id(report_id, hospital_id=hospital_id)
-        if not report:
-            raise NotFoundException("Lab report not found")
 
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
         is_admin = role_name in [r.lower() for r in UserRole.ADMIN_ROLES]
         if not is_admin and role_name != "doctor":
             raise ForbiddenException("Only doctors or pathologists can perform doctor verification.")
+
+        report = await self.report_repo.get_by_id(report_id, hospital_id=hospital_id)
+        if not report:
+            raise NotFoundException("Lab report not found")
 
         if report.status == LabReportStatus.APPROVED:
             raise BadRequestException("Report already approved")
@@ -1986,11 +2127,19 @@ class LabService:
             ]
         }
 
-    async def get_ocr_extraction(self, extraction_id: int) -> dict:
+    async def get_ocr_extraction(
+        self,
+        extraction_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> dict:
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.lab_model import LabOcrExtraction
         from app.core.exceptions import NotFoundException
+        from app.core.dependencies import resolve_tenant_id
+
+        target_hospital_id = hospital_id if hospital_id is not None else (resolve_tenant_id(current_user) if current_user else None)
 
         query = (
             select(LabOcrExtraction)
@@ -2001,6 +2150,11 @@ class LabService:
         extraction = res.scalar_one_or_none()
         if not extraction:
             raise NotFoundException("OCR Extraction record not found")
+
+        if target_hospital_id is not None:
+            order = await self.order_repo.get_by_id(extraction.test_order_id, hospital_id=target_hospital_id)
+            if not order:
+                raise NotFoundException("OCR Extraction record not found in this hospital context.")
 
         return {
             "id": extraction.id,
@@ -2036,13 +2190,19 @@ class LabService:
         self,
         extraction_id: int,
         data,
-        current_user
+        current_user,
+        hospital_id: int | None = None,
     ) -> dict:
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.lab_model import LabOcrExtraction, LabReport, TestResult
         from app.core.constants import LabReportStatus, LabOrderStatus
         from app.core.exceptions import BadRequestException, NotFoundException
+        from app.core.dependencies import resolve_tenant_id
+
+        target_hospital_id = hospital_id if hospital_id is not None else (resolve_tenant_id(current_user) if current_user else None)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant context is required.")
 
         query = (
             select(LabOcrExtraction)
@@ -2057,9 +2217,9 @@ class LabService:
         if extraction.status == "approved":
             raise BadRequestException("This OCR extraction has already been approved.")
 
-        order = await self.order_repo.get_by_id(extraction.test_order_id)
+        order = await self.order_repo.get_by_id(extraction.test_order_id, hospital_id=target_hospital_id)
         if not order:
-            raise NotFoundException("Test order not found")
+            raise NotFoundException("Test order not found in this hospital context.")
 
         # 1. Insert approved items into test_results table
         created_results = []

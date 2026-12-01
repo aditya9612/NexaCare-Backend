@@ -16,7 +16,21 @@ class LabTestCreate(BaseSchema):
     sample_type: str = "blood"
     turnaround_hours: int = Field(24, ge=1)
     normal_range: str | None = None
+    catalog_status: Optional[str] = Field("Active", description="Catalog status of the lab test ('Active' or 'Inactive')")
     department_id: int | None = None
+    doctor_id: int | None = None
+
+    @field_validator("catalog_status", mode="before")
+    @classmethod
+    def validate_catalog_status(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return "Active"
+        s = str(v).strip().lower()
+        if s in ("active", "true", "1"):
+            return "Active"
+        elif s in ("inactive", "false", "0"):
+            return "Inactive"
+        return str(v).strip().capitalize()
 
 
 class LabTestUpdate(BaseSchema):
@@ -28,7 +42,21 @@ class LabTestUpdate(BaseSchema):
     turnaround_hours: int | None = Field(None, ge=1)
     normal_range: str | None = None
     is_active: bool | None = None
+    catalog_status: Optional[str] = Field(None, description="Catalog status of the lab test ('Active' or 'Inactive')")
     department_id: int | None = None
+    doctor_id: int | None = None
+
+    @field_validator("catalog_status", mode="before")
+    @classmethod
+    def validate_catalog_status(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        s = str(v).strip().lower()
+        if s in ("active", "true", "1"):
+            return "Active"
+        elif s in ("inactive", "false", "0"):
+            return "Inactive"
+        return str(v).strip().capitalize()
 
 
 class LabTestResponse(BaseSchema):
@@ -42,6 +70,7 @@ class LabTestResponse(BaseSchema):
     turnaround_hours: int
     normal_range: str | None
     is_active: bool
+    catalog_status: str = "Active"
     department_id: int | None
     doctor_id: int | None = None
     created_at: datetime
@@ -55,6 +84,7 @@ class TestOrderCreate(BaseSchema):
     appointment_id: int | None = None
     priority: str = "normal"
     notes: str | None = None
+    hospital_id: int | None = None
 
 class TestOrderUpdate(BaseSchema):
     lab_test_id: int | None = None
@@ -107,6 +137,7 @@ class SampleCreate(BaseSchema):
     collection_date: datetime | None = None
     status: str = "collected"
     volume: str | None = None
+    vial_condition: str | None = None
     notes: str | None = None
 
     @field_validator("status")
@@ -132,6 +163,7 @@ class SampleUpdate(BaseSchema):
     collection_date: datetime | None = None
     status: str | None = None
     volume: str | None = None
+    vial_condition: str | None = None
     notes: str | None = None
 
     @field_validator("status")
@@ -161,6 +193,7 @@ class SampleResponse(BaseSchema):
     collected_by: int | None
     status: str
     volume: str | None
+    vial_condition: str | None = None
     notes: str | None
     created_at: datetime
 

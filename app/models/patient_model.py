@@ -55,6 +55,16 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
     documents = relationship("PatientDocument", back_populates="patient", cascade="all, delete-orphan")
     family_members = relationship("FamilyMember", back_populates="patient", cascade="all, delete-orphan")
     clinical_records = relationship("ClinicalRecord", back_populates="patient")
+    hospital = relationship("Hospital", foreign_keys=[hospital_id], lazy="selectin")
+
+    @property
+    def hospital_name(self) -> str | None:
+        try:
+            if "hospital" in self.__dict__ and self.hospital:
+                return self.hospital.name
+            return None
+        except Exception:
+            return None
     guardian = relationship(
         "Patient",
         remote_side="Patient.id",
@@ -72,6 +82,9 @@ class PatientDocument(Base, TimestampMixin):
     __tablename__ = "patient_documents"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospitals.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     document_name: Mapped[str] = mapped_column(String(255))
     document_type: Mapped[str] = mapped_column(String(50))
@@ -79,6 +92,7 @@ class PatientDocument(Base, TimestampMixin):
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
 
     patient = relationship("Patient", back_populates="documents")
+    hospital = relationship("Hospital")
 
 
 class FamilyMember(Base, TimestampMixin):

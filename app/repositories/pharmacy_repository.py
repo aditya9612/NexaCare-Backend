@@ -1,7 +1,7 @@
 from datetime import date, datetime, time, timedelta
 from typing import Optional
 
-from sqlalchemy import func, or_, select, case, delete, cast, Date
+from sqlalchemy import func, or_, select, case, delete, cast, Date, distinct
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -316,6 +316,8 @@ class PrescriptionRepository:
         assigned_patient_ids: Optional[list[int]] = None,
         start_date: date | None = None,
         end_date: date | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
     ):
         if status:
             query = query.where(Prescription.status == status)
@@ -325,9 +327,13 @@ class PrescriptionRepository:
             query = query.where(Prescription.patient_id == patient_id)
         if appointment_id is not None:
             query = query.where(Prescription.appointment_id == appointment_id)
+
+        doctor_joined = False
         if department_id is not None:
             from app.models.doctor_model import Doctor
             query = query.join(Doctor, Doctor.id == Prescription.doctor_id).where(Doctor.department_id == department_id)
+            doctor_joined = True
+
         if assigned_patient_ids is not None:
             query = query.where(Prescription.patient_id.in_(assigned_patient_ids))
         if start_date is not None:
@@ -336,6 +342,45 @@ class PrescriptionRepository:
         if end_date is not None:
             end_dt = datetime.combine(end_date, time.max)
             query = query.where(Prescription.created_at <= end_dt)
+
+        if search and search.strip():
+            from app.models.patient_model import Patient
+            from app.models.doctor_model import Doctor
+            query = query.outerjoin(Patient, Patient.id == Prescription.patient_id)
+            if not doctor_joined:
+                query = query.outerjoin(Doctor, Doctor.id == Prescription.doctor_id)
+                doctor_joined = True
+
+            pattern = f"%{search.strip().lower()}%"
+            query = query.where(
+                or_(
+                    func.lower(Prescription.prescription_number).like(pattern),
+                    func.lower(Patient.first_name).like(pattern),
+                    func.lower(Patient.last_name).like(pattern),
+                    func.lower(func.concat(func.coalesce(Patient.first_name, ''), ' ', func.coalesce(Patient.last_name, ''))).like(pattern),
+                    func.lower(Patient.patient_code).like(pattern),
+                    func.lower(Doctor.first_name).like(pattern),
+                    func.lower(Doctor.last_name).like(pattern),
+                    func.lower(func.concat(func.coalesce(Doctor.first_name, ''), ' ', func.coalesce(Doctor.last_name, ''))).like(pattern),
+                    func.lower(Doctor.doctor_code).like(pattern),
+                )
+            )
+
+        if prescription_status and prescription_status.strip():
+            clean_status = prescription_status.strip().lower()
+            from app.utils.helpers import get_today_ist
+            today = get_today_ist()
+            start_expr = func.coalesce(Prescription.start_date, func.date(Prescription.created_at), today)
+            max_dur_subq = (
+                select(func.coalesce(func.max(PrescriptionItem.duration_days), 1))
+                .where(PrescriptionItem.prescription_id == Prescription.id)
+                .scalar_subquery()
+            )
+            if clean_status == "active":
+                query = query.where(func.datediff(today, start_expr) <= max_dur_subq)
+            elif clean_status == "completed":
+                query = query.where(func.datediff(today, start_expr) > max_dur_subq)
+
         return query
 
     async def list_all(
@@ -351,6 +396,8 @@ class PrescriptionRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         hospital_id: int | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
     ) -> list[Prescription]:
         query = self._apply_filters(
             self._base_query(hospital_id=hospital_id),
@@ -362,6 +409,8 @@ class PrescriptionRepository:
             assigned_patient_ids=assigned_patient_ids,
             start_date=start_date,
             end_date=end_date,
+            prescription_status=prescription_status,
+            search=search,
         )
         result = await self.db.execute(query.order_by(Prescription.created_at.desc()).offset(skip).limit(limit))
         return list(result.scalars().unique().all())
@@ -377,8 +426,10 @@ class PrescriptionRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         hospital_id: int | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
     ) -> int:
-        query = select(func.count()).select_from(Prescription).where(Prescription.is_deleted.is_(False))
+        query = select(func.count(distinct(Prescription.id))).select_from(Prescription).where(Prescription.is_deleted.is_(False))
         if hospital_id is not None:
             query = query.where(Prescription.hospital_id == hospital_id)
         query = self._apply_filters(
@@ -391,6 +442,8 @@ class PrescriptionRepository:
             assigned_patient_ids=assigned_patient_ids,
             start_date=start_date,
             end_date=end_date,
+            prescription_status=prescription_status,
+            search=search,
         )
         return (await self.db.scalar(query)) or 0
 
@@ -404,13 +457,15 @@ class PrescriptionRepository:
         start_date: date | None = None,
         end_date: date | None = None,
         hospital_id: int | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
     ) -> dict:
         base_query = (
             select(
-                func.count(Prescription.id).label("total_prescriptions"),
-                func.count(case((func.lower(Prescription.status) == "pending", 1))).label("pending"),
-                func.count(case((func.lower(Prescription.status).in_(["approved", "sent_to_pharmacy"]), 1))).label("approved"),
-                func.count(case((func.lower(Prescription.status).in_(["completed", "dispensed"]), 1))).label("completed"),
+                func.count(distinct(Prescription.id)).label("total_prescriptions"),
+                func.count(distinct(case((func.lower(Prescription.status) == "pending", Prescription.id)))).label("pending"),
+                func.count(distinct(case((func.lower(Prescription.status).in_(["approved", "sent_to_pharmacy"]), Prescription.id)))).label("approved"),
+                func.count(distinct(case((func.lower(Prescription.status).in_(["completed", "dispensed"]), Prescription.id)))).label("completed"),
             )
             .select_from(Prescription)
             .where(Prescription.is_deleted.is_(False))
@@ -428,6 +483,8 @@ class PrescriptionRepository:
             assigned_patient_ids=assigned_patient_ids,
             start_date=start_date,
             end_date=end_date,
+            prescription_status=prescription_status,
+            search=search,
         )
         res = (await self.db.execute(query)).one()
         if hasattr(res, "_mapping"):

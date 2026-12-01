@@ -55,6 +55,16 @@ class Appointment(Base, TimestampMixin):
     doctor = relationship("Doctor", back_populates="appointments")
     department = relationship("Department", back_populates="appointments")
     clinical_record = relationship("ClinicalRecord", back_populates="appointment", uselist=False)
+    hospital = relationship("Hospital", foreign_keys=[hospital_id], lazy="selectin")
+
+    @property
+    def hospital_name(self) -> str | None:
+        try:
+            if "hospital" in self.__dict__ and self.hospital:
+                return self.hospital.name
+            return None
+        except Exception:
+            return None
 
     @property
     def patient_name(self) -> str | None:

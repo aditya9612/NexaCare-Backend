@@ -641,6 +641,54 @@ class NursePatientAssignmentRepository:
         )
         return result.scalar_one_or_none()
 
+    async def deactivate_assignments_for_patient(self, patient_id: int) -> None:
+        from sqlalchemy import update
+        await self.db.execute(
+            update(NursePatientAssignment)
+            .where(
+                NursePatientAssignment.patient_id == patient_id,
+                NursePatientAssignment.status == "Active",
+            )
+            .values(status="Inactive")
+        )
+        await self.db.flush()
+
+    async def is_patient_discharged(self, patient_id: int) -> bool:
+        from app.models.appointment_model import Appointment
+        from app.models.discharge_model import Discharge
+
+        # 1. If patient has an active appointment with admission_status "Admitted", they are actively admitted
+        has_active_adm = await self.db.scalar(
+            select(Appointment.id).where(
+                Appointment.patient_id == patient_id,
+                func.lower(Appointment.admission_status) == "admitted",
+            ).limit(1)
+        )
+        if has_active_adm:
+            return False
+
+        # 2. Check if patient has any appointment with admission_status == "Discharged"
+        has_discharged_appt = await self.db.scalar(
+            select(Appointment.id).where(
+                Appointment.patient_id == patient_id,
+                func.lower(Appointment.admission_status) == "discharged",
+            ).limit(1)
+        )
+        if has_discharged_appt:
+            return True
+
+        # 3. Check if patient has a completed discharge record
+        has_discharge_record = await self.db.scalar(
+            select(Discharge.id).where(
+                Discharge.patient_id == patient_id,
+                func.upper(Discharge.discharge_status) == "DISCHARGED",
+            ).limit(1)
+        )
+        if has_discharge_record:
+            return True
+
+        return False
+
 
 class NurseNotificationRepository:
     def __init__(self, db: AsyncSession):
@@ -738,11 +786,67 @@ class NursePatientVitalRepository:
         search: str | None = None,
         status: str | None = None,
     ):
-        from sqlalchemy import and_, cast, func, or_, String
+        from sqlalchemy import and_, cast, func, or_, not_, Float, Integer, String
         from app.models.nurse_model import Nurse
         from app.models.user_model import User
 
         query = query.where(PatientVital.patient_id == patient_id)
+
+        # Portable Blood Pressure expressions matching Python float() validation (supports SQLite and MySQL)
+        clean_bp = func.trim(func.coalesce(PatientVital.blood_pressure, ""))
+        slash_count = func.length(clean_bp) - func.length(func.replace(clean_bp, "/", ""))
+        slash_pos = func.instr(clean_bp, "/")
+        has_exact_one_slash = slash_count == 1
+        has_sys_and_dia = and_(slash_pos > 1, slash_pos < func.length(clean_bp))
+
+        # POSIX-compatible regex matching Python float() format with optional whitespace
+        bp_pattern = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\s*/\s*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$"
+        bp_valid_format = and_(has_exact_one_slash, has_sys_and_dia, clean_bp.regexp_match(bp_pattern))
+
+        sys_raw = func.trim(func.substr(clean_bp, 1, slash_pos - 1))
+        dia_raw = func.trim(func.substr(clean_bp, slash_pos + 1))
+
+        sys_val = cast(sys_raw, Float)
+        dia_val = cast(dia_raw, Float)
+
+        bp_normal = and_(
+            bp_valid_format,
+            sys_val >= 90.0,
+            sys_val <= 120.0,
+            dia_val >= 60.0,
+            dia_val <= 80.0,
+        )
+
+        bp_abnormal = or_(
+            not_(bp_valid_format),
+            sys_val < 90.0,
+            sys_val > 120.0,
+            dia_val < 60.0,
+            dia_val > 80.0,
+        )
+
+        numeric_normal = and_(
+            PatientVital.temperature >= 36.5,
+            PatientVital.temperature <= 37.5,
+            PatientVital.pulse_rate >= 60,
+            PatientVital.pulse_rate <= 100,
+            PatientVital.oxygen_saturation >= 95.0,
+            PatientVital.oxygen_saturation <= 100.0,
+        )
+
+        numeric_abnormal = or_(
+            PatientVital.temperature < 36.5,
+            PatientVital.temperature > 37.5,
+            PatientVital.pulse_rate < 60,
+            PatientVital.pulse_rate > 100,
+            PatientVital.oxygen_saturation < 95.0,
+            PatientVital.oxygen_saturation > 100.0,
+        )
+
+        # Full vital classification matching calculate_vital_status() NULL semantics:
+        # In Python, if blood_pressure is None, the BP check is skipped (evaluated as normal if numeric vitals are normal).
+        vital_normal = and_(numeric_normal, or_(PatientVital.blood_pressure.is_(None), bp_normal))
+        vital_abnormal = or_(numeric_abnormal, and_(PatientVital.blood_pressure.is_not(None), bp_abnormal))
 
         if search and str(search).strip():
             term = f"%{str(search).strip().lower()}%"
@@ -758,56 +862,22 @@ class NursePatientVitalRepository:
             ]
 
             if "abnormal" in raw_s:
-                conditions.append(
-                    or_(
-                        PatientVital.temperature < 36.5,
-                        PatientVital.temperature > 37.5,
-                        PatientVital.pulse_rate < 60,
-                        PatientVital.pulse_rate > 100,
-                        PatientVital.oxygen_saturation < 95.0,
-                        PatientVital.oxygen_saturation > 100.0,
-                    )
-                )
+                conditions.append(vital_abnormal)
             elif "normal" in raw_s:
-                conditions.append(
-                    and_(
-                        PatientVital.temperature >= 36.5,
-                        PatientVital.temperature <= 37.5,
-                        PatientVital.pulse_rate >= 60,
-                        PatientVital.pulse_rate <= 100,
-                        PatientVital.oxygen_saturation >= 95.0,
-                        PatientVital.oxygen_saturation <= 100.0,
-                    )
-                )
+                conditions.append(vital_normal)
 
-            query = query.outerjoin(Nurse, PatientVital.nurse_id == Nurse.id).outerjoin(
-                User, Nurse.user_id == User.id
-            ).where(or_(*conditions))
+            query = (
+                query.outerjoin(Nurse, PatientVital.nurse_id == Nurse.id)
+                .outerjoin(User, Nurse.user_id == User.id)
+                .where(or_(*conditions))
+            )
 
         if status and str(status).strip():
             raw_st = str(status).strip().lower()
             if raw_st == "abnormal":
-                query = query.where(
-                    or_(
-                        PatientVital.temperature < 36.5,
-                        PatientVital.temperature > 37.5,
-                        PatientVital.pulse_rate < 60,
-                        PatientVital.pulse_rate > 100,
-                        PatientVital.oxygen_saturation < 95.0,
-                        PatientVital.oxygen_saturation > 100.0,
-                    )
-                )
+                query = query.where(vital_abnormal)
             elif raw_st == "normal":
-                query = query.where(
-                    and_(
-                        PatientVital.temperature >= 36.5,
-                        PatientVital.temperature <= 37.5,
-                        PatientVital.pulse_rate >= 60,
-                        PatientVital.pulse_rate <= 100,
-                        PatientVital.oxygen_saturation >= 95.0,
-                        PatientVital.oxygen_saturation <= 100.0,
-                    )
-                )
+                query = query.where(vital_normal)
 
         return query
 
@@ -852,6 +922,8 @@ class NurseTaskRepository:
         priority: str | None = None,
         search: str | None = None,
     ):
+        from sqlalchemy import func, or_
+        from app.models.patient_model import Patient
         query = query.where(NurseTask.nurse_id == nurse_id)
         if due_date is not None:
             query = query.where(NurseTask.due_date == due_date)

@@ -33,6 +33,16 @@ class Doctor(Base, TimestampMixin):
     appointments = relationship("Appointment", back_populates="doctor")
     schedules = relationship("DoctorSchedule", back_populates="doctor", cascade="all, delete-orphan")
     clinical_records = relationship("ClinicalRecord", back_populates="doctor")
+    hospital = relationship("Hospital", foreign_keys=[hospital_id], lazy="selectin")
+
+    @property
+    def hospital_name(self) -> str | None:
+        try:
+            if "hospital" in self.__dict__ and self.hospital:
+                return self.hospital.name
+            return None
+        except Exception:
+            return None
 
 
 class DoctorSchedule(Base, TimestampMixin):
@@ -47,3 +57,7 @@ class DoctorSchedule(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     doctor = relationship("Doctor", back_populates="schedules")
+
+
+# Re-export for compatibility
+from app.models.doctor_medical_record_model import DoctorMedicalRecord  # noqa: F401

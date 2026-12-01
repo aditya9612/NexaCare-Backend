@@ -20,6 +20,8 @@ class PublicDoctorWorkingDay(BaseSchema):
 
 class PublicDoctorResponse(BaseSchema):
     id: int
+    hospital_id: Optional[int] = None
+    hospital_name: Optional[str] = None
     name: str
     specialty: str
     department: Optional[str] = None

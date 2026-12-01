@@ -53,6 +53,7 @@ class AppointmentCreate(BaseSchema):
     admission_reason: str | None = None
     expected_los: int | None = None
     recommended_ward: str | None = None
+    hospital_id: int | None = None
     bed_id: int | None = Field(None, gt=0, description="Optional Bed ID for immediate bed allocation upon IPD booking")
 
     # Emergency Triage (ESI 1-5) & Disposition
@@ -111,6 +112,7 @@ class AppointmentUpdate(BaseSchema):
     admission_reason: str | None = None
     expected_los: int | None = None
     recommended_ward: str | None = None
+    hospital_id: int | None = None
     bed_id: int | None = Field(None, gt=0, description="Optional Bed ID for immediate bed allocation upon IPD booking")
 
     # Emergency Triage (ESI 1-5) & Disposition
@@ -160,6 +162,8 @@ class AppointmentUpdate(BaseSchema):
 
 class AppointmentResponse(BaseSchema):
     id: int
+    hospital_id: int | None = None
+    hospital_name: str | None = None
     appointment_number: str
     patient_id: int
     doctor_id: int
@@ -193,6 +197,7 @@ class AppointmentResponse(BaseSchema):
     admission_reason: str | None = None
     expected_los: int | None = None
     recommended_ward: str | None = None
+    hospital_id: int | None = None
     allocated_bed_id: int | None = None
     allocated_bed_name: str | None = None
 
@@ -250,6 +255,7 @@ class AdmitRecommendationResponse(BaseSchema):
     admission_reason: str | None = None
     expected_los: int | None = None
     recommended_ward: str | None = None
+    hospital_id: int | None = None
     diagnosis: str | None = None
     notes: str | None = None
     disposition: str | None = None
@@ -287,6 +293,7 @@ class PendingAdmissionItem(BaseSchema):
     admission_reason: str | None = None
     expected_los: int | None = None
     recommended_ward: str | None = None
+    hospital_id: int | None = None
     diagnosis: str | None = None
     patient: PendingAdmissionPatientInfo
     doctor: PendingAdmissionDoctorInfo
@@ -406,6 +413,8 @@ class AppointmentListWithCountsResponse(PaginatedResponse[AppointmentResponse]):
     waiting: int = 0
     total_today_tokens: int = 0
     total_today_discharged: int = 0
+    ipd: int = 0
+    opd: int = 0
 
 
 class TodayAppointmentsResponse(BaseSchema):
@@ -423,6 +432,8 @@ class TodayAppointmentsResponse(BaseSchema):
     confirmed: int = 0
     in_progress: int = 0
     admitted: int = 0
+    ipd: int = 0
+    opd: int = 0
 
 class ConfirmedVisitResponse(BaseSchema):
     appointment_id: int

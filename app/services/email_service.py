@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import os
 import re
 import tempfile
@@ -261,7 +261,21 @@ class EmailService:
                         hospital_name = hosp.name
 
                 # 7. Render Template
-                subject = f"Appointment Follow-up Reminder - {hospital_name}"
+                is_follow_up = False
+                if source_type == EmailSourceType.DISCHARGE:
+                    is_follow_up = True
+                elif status_code == "ELIGIBLE_APPOINTMENT" and appointment:
+                    apt_type = str(getattr(appointment, "appointment_type", "") or "").lower()
+                    if apt_type in ("follow_up", "follow-up", "followup"):
+                        is_follow_up = True
+
+                if is_follow_up:
+                    subject = f"Appointment Follow-up Reminder - {hospital_name}"
+                    purpose_text = "upcoming medical follow-up consultation"
+                else:
+                    subject = f"Appointment Reminder - {hospital_name}"
+                    purpose_text = "upcoming medical appointment"
+
                 formatted_date = target_date.strftime("%A, %B %d, %Y")
 
                 time_html = f"<p><strong>Time:</strong> {appointment_time_str}</p>" if appointment_time_str else ""
@@ -273,7 +287,7 @@ class EmailService:
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
                     <h2 style="color: #0b6bcb; margin-top: 0;">{hospital_name}</h2>
                     <p>Dear <strong>{patient_name}</strong>,</p>
-                    <p>This is a gentle reminder regarding your upcoming medical follow-up consultation.</p>
+                    <p>This is a gentle reminder regarding your {purpose_text}.</p>
                     <div style="background-color: #f7f9fc; padding: 15px; border-radius: 6px; margin: 20px 0;">
                         <p style="margin: 0 0 8px 0;"><strong>Doctor:</strong> {doctor_name}</p>
                         <p style="margin: 0 0 8px 0;"><strong>Date:</strong> {formatted_date}</p>
@@ -288,7 +302,7 @@ class EmailService:
 
                 plain_body = (
                     f"Dear {patient_name},\n\n"
-                    f"This is a reminder regarding your upcoming follow-up consultation at {hospital_name}.\n\n"
+                    f"This is a reminder regarding your {purpose_text} at {hospital_name}.\n\n"
                     f"Doctor: {doctor_name}\n"
                     f"Date: {formatted_date}\n"
                     f"{time_plain}"
@@ -859,8 +873,13 @@ class EmailService:
         request: BroadcastEmailRequest,
         created_by: int | None = None,
     ) -> BroadcastResponse:
+        scheduled_at = request.scheduled_at
+        if scheduled_at is not None:
+            if scheduled_at.tzinfo is not None:
+                scheduled_at = scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+
         now_utc = utc_now()
-        is_scheduled = request.scheduled_at is not None and request.scheduled_at > now_utc
+        is_scheduled = scheduled_at is not None and scheduled_at > now_utc
 
         template_id: int | None = None
         if request.template_name:
@@ -876,7 +895,7 @@ class EmailService:
             template_id=template_id,
             message_content=request.message_content,
             status=status,
-            scheduled_at=request.scheduled_at if is_scheduled else None,
+            scheduled_at=scheduled_at if is_scheduled else None,
             total_recipients=len(request.emails),
             created_by=created_by,
         )
@@ -892,7 +911,20 @@ class EmailService:
                     hospital_id=hospital_id,
                 )
             except Exception as exc:
-                logger.warning("Celery broker unavailable (%s); broadcast campaign %s queued in DB for Celery Beat sweeper", exc, campaign.id)
+                logger.warning(
+                    "Celery broker unavailable (%s); executing broadcast campaign %s directly in background task",
+                    exc,
+                    campaign.id,
+                )
+                import asyncio
+                from app.core.database import AsyncSessionLocal
+
+                async def _run_direct_broadcast(cid: int, ems: list[str], hid: int | None):
+                    async with AsyncSessionLocal() as bg_db:
+                        bg_service = EmailService(bg_db)
+                        await bg_service.execute_broadcast_campaign(cid, ems, hid)
+
+                asyncio.create_task(_run_direct_broadcast(campaign.id, [str(e) for e in request.emails], hospital_id))
 
         return BroadcastResponse(
             campaign_id=campaign.id,

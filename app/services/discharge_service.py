@@ -81,6 +81,7 @@ class DischargeService:
             raise BadRequestException("Cannot initiate discharge for a cancelled appointment.")
 
         # 3. Verify doctor
+        target_hospital_id = hospital_id or appointment.hospital_id
         doctor = await self.db.scalar(
             select(Doctor).where(Doctor.user_id == doctor_user_id)
         )
@@ -88,9 +89,11 @@ class DischargeService:
             doctor = await self.db.get(Doctor, appointment.doctor_id)
         if not doctor:
             raise NotFoundException("Doctor record not found")
+        if target_hospital_id and isinstance(getattr(doctor, 'hospital_id', None), int) and doctor.hospital_id != target_hospital_id:
+            raise BadRequestException("Doctor does not belong to the authorized hospital context.")
 
         # 4. Check if already initiated
-        existing = await self.repo.get_by_appointment_id(data.appointment_id)
+        existing = await self.repo.get_by_appointment_id(data.appointment_id, hospital_id=target_hospital_id)
         if existing and existing.discharge_status in ("PENDING_CLEARANCES", "CLEARED"):
             raise ConflictException(f"Discharge already initiated for appointment {data.appointment_id}")
 
@@ -100,12 +103,13 @@ class DischargeService:
             bed = await self.db.get(Bed, data.bed_id)
             if not bed:
                 raise NotFoundException(f"Bed with id {data.bed_id} not found. Please provide a valid bed ID.")
+            if target_hospital_id and getattr(bed, "hospital_id", None) and bed.hospital_id != target_hospital_id:
+                raise BadRequestException("Bed does not belong to the authorized hospital context.")
         if not bed:
-            bed = await self.db.scalar(
-                select(Bed).where(
-                    Bed.patient_id == appointment.patient_id,
-                ).order_by(Bed.updated_at.desc(), Bed.id.desc()).limit(1)
-            )
+            bed_query = select(Bed).where(Bed.patient_id == appointment.patient_id)
+            if target_hospital_id:
+                bed_query = bed_query.where(Bed.hospital_id == target_hospital_id)
+            bed = await self.db.scalar(bed_query.order_by(Bed.updated_at.desc(), Bed.id.desc()).limit(1))
         if not bed:
             recent_bed_id = await self.db.scalar(
                 select(BedActivityLog.bed_id)
@@ -117,18 +121,21 @@ class DischargeService:
                 .limit(1)
             )
             if recent_bed_id:
-                bed = await self.db.get(Bed, recent_bed_id)
+                cand_bed = await self.db.get(Bed, recent_bed_id)
+                if cand_bed and (not target_hospital_id or cand_bed.hospital_id == target_hospital_id):
+                    bed = cand_bed
         if not bed and getattr(appointment, "recommended_ward", None):
             from app.models.bed_allocation_model import Room
-            bed = await self.db.scalar(
+            ward_query = (
                 select(Bed)
                 .join(Bed.room)
                 .where(Room.type.ilike(f"%{appointment.recommended_ward}%") | Bed.type.ilike(f"%{appointment.recommended_ward}%"))
-                .order_by(Bed.id.asc())
-                .limit(1)
             )
-        if not bed:
-            bed = await self.db.scalar(select(Bed).order_by(Bed.id.asc()).limit(1))
+            if target_hospital_id:
+                ward_query = ward_query.where(Bed.hospital_id == target_hospital_id)
+            bed = await self.db.scalar(ward_query.order_by(Bed.id.asc()).limit(1))
+        if not bed and target_hospital_id:
+            bed = await self.db.scalar(select(Bed).where(Bed.hospital_id == target_hospital_id).order_by(Bed.id.asc()).limit(1))
 
         admission_time = appointment.check_in_time or (
             datetime.combine(appointment.appointment_date, appointment.appointment_time)
@@ -1151,6 +1158,7 @@ class DischargeService:
         if not discharge.final_bill_id and not discharge.billing_id:
             raise BadRequestException("IPD final bill must be generated before billing clearance.")
 
+        was_billing_cleared = bool(discharge.billing_cleared)
         discharge.billing_cleared = True
         discharge.billing_cleared_by = user_id
         discharge.billing_cleared_at = utc_now()
@@ -1159,7 +1167,56 @@ class DischargeService:
 
         self._check_and_update_cleared_status(discharge)
         discharge = await self.repo.update(discharge)
+
+        if not was_billing_cleared and discharge.billing_cleared:
+            await self._notify_discharge_billing_cleared_safely(discharge)
+
         return DischargeResponse.model_validate(discharge)
+
+    async def _notify_discharge_billing_cleared_safely(self, discharge: Discharge):
+        try:
+            if discharge.hospital_id is None:
+                return
+
+            if not discharge.doctor_id:
+                return
+
+            doctor = await self.db.get(Doctor, discharge.doctor_id)
+            if not doctor or not doctor.user_id:
+                return
+
+            if doctor.hospital_id != discharge.hospital_id:
+                return
+
+            doc_user_active = await self.db.scalar(
+                select(User.is_active).where(
+                    User.id == doctor.user_id,
+                    User.hospital_id == discharge.hospital_id,
+                )
+            )
+            if not doc_user_active:
+                return
+
+            patient = await self.db.get(Patient, discharge.patient_id) if discharge.patient_id else None
+            patient_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "Patient"
+            doctor_name = f"{doctor.first_name} {doctor.last_name}".strip() if doctor else "Doctor"
+
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_discharge_billing_cleared(
+                user_id=doctor.user_id,
+                discharge_number=discharge.discharge_number,
+                patient_name=patient_name,
+                doctor_name=doctor_name,
+                hospital_id=discharge.hospital_id,
+                discharge_id=discharge.id,
+                email=doctor.email,
+                phone=doctor.phone,
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch discharge billing cleared notification: %s", exc
+            )
 
     # --- STEP 6: PAYMENT ALLOCATION & STRICT OUTSTANDING CHECK ---
     async def clear_payment(
@@ -1455,6 +1512,19 @@ class DischargeService:
             discharge.appointment.admission_status = "Discharged"
             discharge.appointment.appointment_status = AppointmentStatus.COMPLETED
             discharge.appointment.check_out_time = utc_now()
+
+        # Deactivate nurse patient assignments for discharged patient
+        if discharge.patient_id:
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == discharge.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
 
         # Bed Status: Transition from OCCUPIED to CLEANING
         if discharge.bed_id:

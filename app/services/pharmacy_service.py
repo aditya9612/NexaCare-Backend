@@ -108,7 +108,9 @@ class PharmacyService:
         self.audit_repo = AuditRepository(db)
         self.patient_repo = PatientRepository(db)
 
-    async def _resolve_hospital_id(self, current_user: Any | None = None, user_id: int | None = None) -> int | None:
+    async def _resolve_hospital_id(self, current_user: Any | None = None, user_id: int | None = None, hospital_id: int | None = None) -> int | None:
+        if hospital_id is not None:
+            return hospital_id
         if current_user:
             hid = resolve_tenant_id(current_user)
             if hid is not None:
@@ -180,9 +182,15 @@ class PharmacyService:
 
 
     # --- Medicines ---
-    async def create_medicine(self, data: MedicineCreate, user_id: int, current_user: Any | None = None) -> MedicineResponse:
+    async def create_medicine(self, data: MedicineCreate, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> MedicineResponse:
         from app.models.inventory_model import InventoryItem
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+        from app.core.dependencies import validate_tenant_body_match
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for medicine creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
 
         if data.barcode:
             existing = await self.medicine_repo.get_by_barcode(data.barcode, hospital_id=hospital_id)
@@ -209,6 +217,7 @@ class PharmacyService:
 
         sku = generate_medicine_sku()
         med_dict = data.model_dump()
+        med_dict.pop("hospital_id", None)
         purchase_cost = med_dict.pop("purchase_cost", None)
         avg_cost = None
         if purchase_cost is not None and (data.stock_quantity or 0) > 0:
@@ -262,6 +271,22 @@ class PharmacyService:
             await self.db.flush()
 
         await self.audit_repo.create("create", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_pharmacists(
+                hospital_id=hospital_id or getattr(medicine, "hospital_id", None),
+                title="New Inventory Item Added",
+                message=f"New medicine '{medicine.name}' (Batch: {medicine.batch_number or 'N/A'}, Qty: {medicine.stock_quantity or 0}) added to inventory.",
+                notification_type="INVENTORY_ITEM_ADDED",
+                reference_type="MEDICINE",
+                reference_id=medicine.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch new inventory notification to pharmacists: %s", notif_err)
+
         return MedicineResponse.model_validate(medicine)
 
     async def list_medicines(
@@ -292,9 +317,14 @@ class PharmacyService:
             raise NotFoundException("Medicine not found")
         return MedicineResponse.model_validate(medicine)
 
-    async def update_medicine(self, medicine_id: int, data: MedicineUpdate, user_id: int, current_user: Any | None = None) -> MedicineResponse:
-        hospital_id = resolve_tenant_id(current_user)
-        medicine = await self.medicine_repo.get_by_id(medicine_id, hospital_id=hospital_id)
+    async def update_medicine(self, medicine_id: int, data: MedicineUpdate, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> MedicineResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for medicine update.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        medicine = await self.medicine_repo.get_by_id(medicine_id, hospital_id=target_hospital_id)
         if not medicine:
             raise NotFoundException("Medicine not found")
 
@@ -322,9 +352,12 @@ class PharmacyService:
         await self.audit_repo.create("update", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
         return MedicineResponse.model_validate(medicine)
 
-    async def delete_medicine(self, medicine_id: int, user_id: int, current_user: Any | None = None) -> None:
-        hospital_id = resolve_tenant_id(current_user)
-        medicine = await self.medicine_repo.get_by_id(medicine_id, hospital_id=hospital_id)
+    async def delete_medicine(self, medicine_id: int, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> None:
+        from app.core.dependencies import resolve_tenant_id
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for medicine deletion.")
+        medicine = await self.medicine_repo.get_by_id(medicine_id, hospital_id=target_hospital_id)
         if not medicine:
             raise NotFoundException("Medicine not found")
         await self.medicine_repo.soft_delete(medicine)
@@ -366,11 +399,19 @@ class PharmacyService:
 
     # --- Prescriptions ---
 
-    async def create_prescription(self, data: PrescriptionCreate, user_id: int, current_user: Any | None = None) -> PrescriptionResponse:
+    async def create_prescription(self, data: PrescriptionCreate, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> PrescriptionResponse:
         if not data.appointment_id:
             raise BadRequestException("Appointment ID is required to create prescription")
         if not data.items:
             raise BadRequestException("Prescription must contain at least one medicine item")
+
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for prescription creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
 
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
@@ -378,29 +419,27 @@ class PharmacyService:
         from app.models.patient_model import Patient
         from app.models.appointment_model import Appointment
 
-        hospital_id = resolve_tenant_id(current_user)
-        if hospital_id is None:
-            user = await self.db.scalar(select(User).where(User.id == user_id))
-            hospital_id = user.hospital_id if user else None
-
-        # 1. Verify Doctor exists
-        doctor_exists = await self.db.scalar(
-            select(Doctor).where(Doctor.id == data.doctor_id)
-        )
+        # 1. Verify Doctor exists and belongs to active tenant
+        doctor_stmt = select(Doctor).where(Doctor.id == data.doctor_id, Doctor.is_deleted.is_(False))
+        if hospital_id is not None:
+            doctor_stmt = doctor_stmt.where(Doctor.hospital_id == hospital_id)
+        doctor_exists = await self.db.scalar(doctor_stmt)
         if not doctor_exists:
             raise NotFoundException("Doctor not found")
 
-        # 2. Verify Patient exists
-        patient_exists = await self.db.scalar(
-            select(Patient).where(Patient.id == data.patient_id)
-        )
+        # 2. Verify Patient exists and belongs to active tenant
+        patient_stmt = select(Patient).where(Patient.id == data.patient_id, Patient.is_deleted.is_(False))
+        if hospital_id is not None:
+            patient_stmt = patient_stmt.where(Patient.hospital_id == hospital_id)
+        patient_exists = await self.db.scalar(patient_stmt)
         if not patient_exists:
             raise NotFoundException("Patient not found")
 
-        # 3. Verify Appointment exists and matches
-        appointment_result = await self.db.execute(
-            select(Appointment).where(Appointment.id == data.appointment_id)
-        )
+        # 3. Verify Appointment exists and belongs to active tenant
+        appointment_stmt = select(Appointment).where(Appointment.id == data.appointment_id)
+        if hospital_id is not None:
+            appointment_stmt = appointment_stmt.where(Appointment.hospital_id == hospital_id)
+        appointment_result = await self.db.execute(appointment_stmt)
         appointment = appointment_result.scalar_one_or_none()
         if not appointment:
             raise NotFoundException("Appointment not found")
@@ -409,6 +448,8 @@ class PharmacyService:
             raise BadRequestException("Patient ID does not match the appointment")
         if appointment.doctor_id != data.doctor_id:
             raise BadRequestException("Doctor ID does not match the appointment")
+        if doctor_exists.hospital_id and patient_exists.hospital_id and doctor_exists.hospital_id != patient_exists.hospital_id:
+            raise BadRequestException("Doctor and Patient belong to different hospitals")
 
         # 3b. Verify appointment date is not in the future
         from datetime import date
@@ -492,8 +533,9 @@ class PharmacyService:
         try:
             from app.services.notification_service import NotificationService
             import logging
+            notif_service = NotificationService(self.db)
             if patient_exists and patient_exists.user_id:
-                await NotificationService(self.db).dispatch_notification(
+                await notif_service.dispatch_notification(
                     user_id=patient_exists.user_id,
                     title="Prescription Issued",
                     message=f"Your prescription {prescription.prescription_number} has been issued and is ready for review.",
@@ -504,6 +546,17 @@ class PharmacyService:
                     email=patient_exists.email,
                     phone=patient_exists.phone,
                 )
+
+            patient_name = f"{patient_exists.first_name} {patient_exists.last_name}".strip() if patient_exists else "Patient"
+            await notif_service.notify_pharmacists(
+                hospital_id=hospital_id or getattr(prescription, "hospital_id", None),
+                title="New Prescription Issued",
+                message=f"New prescription #{prescription.prescription_number} issued for patient {patient_name}. Ready for dispensing.",
+                notification_type="PRESCRIPTION_ISSUED",
+                reference_type="PRESCRIPTION",
+                reference_id=prescription.id,
+                priority="NORMAL",
+            )
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch prescription issued notification: %s", exc)
@@ -515,6 +568,8 @@ class PharmacyService:
         page: int = 1,
         size: int = 20,
         status: str | None = None,
+        prescription_status: str | None = None,
+        search: str | None = None,
         doctor_id: int | None = None,
         patient_id: int | None = None,
         appointment_id: int | None = None,
@@ -525,6 +580,16 @@ class PharmacyService:
         current_user: Any | None = None,
     ):
         hospital_id = resolve_tenant_id(current_user)
+
+        if prescription_status is not None and prescription_status.strip():
+            clean_status = prescription_status.strip().lower()
+            if clean_status not in ("active", "completed"):
+                raise BadRequestException("Invalid prescription_status. Must be 'active' or 'completed'")
+            prescription_status = clean_status
+        else:
+            prescription_status = None
+
+        search = search.strip() if search and search.strip() else None
 
         # Validate doctor_id against tenant hospital
         if doctor_id is not None:
@@ -551,6 +616,8 @@ class PharmacyService:
             skip=skip,
             limit=size,
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -562,6 +629,8 @@ class PharmacyService:
         )
         total = await self.prescription_repo.count_all(
             status=status,
+            prescription_status=prescription_status,
+            search=search,
             doctor_id=doctor_id,
             patient_id=patient_id,
             appointment_id=appointment_id,
@@ -580,6 +649,8 @@ class PharmacyService:
             start_date=start_date,
             end_date=end_date,
             hospital_id=hospital_id,
+            prescription_status=prescription_status,
+            search=search,
         )
         pages = math.ceil(total / size) if size else 0
 
@@ -610,9 +681,14 @@ class PharmacyService:
         data: PrescriptionUpdate,
         doctor_id: int,
         user_id: int,
-        current_user: User
+        current_user: User,
+        hospital_id: int | None = None,
     ) -> PrescriptionResponse:
-        hospital_id = resolve_tenant_id(current_user)
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         prescription = await self.prescription_repo.get_by_id(prescription_id, hospital_id=hospital_id)
         if not prescription:
             raise NotFoundException("Prescription not found")
@@ -710,7 +786,8 @@ class PharmacyService:
         prescription_id: int,
         data: PrescriptionStatusUpdate,
         user_id: int,
-        current_user: Any | None = None
+        current_user: Any | None = None,
+        hospital_id: int | None = None,
     ) -> PrescriptionResponse:
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
@@ -719,11 +796,13 @@ class PharmacyService:
         from app.services.stock_movement_service import StockMovementService
         from app.utils.helpers import utc_now
         from app.models.user_model import User
+        from app.core.dependencies import resolve_tenant_id
 
-        hospital_id = resolve_tenant_id(current_user)
-        if hospital_id is None:
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
             user_record = await self.db.scalar(select(User).where(User.id == user_id))
-            hospital_id = user_record.hospital_id if user_record and user_record.hospital_id else None
+            target_hospital_id = user_record.hospital_id if user_record and user_record.hospital_id else None
+        hospital_id = target_hospital_id
 
         # 1. Lock the prescription row
         prescription = None
@@ -928,8 +1007,10 @@ class PharmacyService:
         return self._prescription_response(prescription)
 
 
-    async def delete_prescription(self, prescription_id: int, doctor_id: int, user_id: int, current_user: Any | None = None) -> None:
-        hospital_id = resolve_tenant_id(current_user)
+    async def delete_prescription(self, prescription_id: int, doctor_id: int, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> None:
+        from app.core.dependencies import resolve_tenant_id
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        hospital_id = target_hospital_id
         prescription = await self.prescription_repo.get_by_id(prescription_id, hospital_id=hospital_id)
         if not prescription:
             raise NotFoundException("Prescription not found")
@@ -960,15 +1041,18 @@ class PharmacyService:
         user_id: int,
         data: PrescriptionDispenseRequest | None = None,
         current_user: Any | None = None,
+        hospital_id: int | None = None,
     ) -> dict:
         if data and getattr(data, "generate_invoice", False):
             if not data.payment_mode or not data.payment_mode.strip():
                 raise BadRequestException("Payment mode is required when generating an invoice")
 
-        hospital_id = resolve_tenant_id(current_user)
-        prescription = await self.prescription_repo.get_by_id(prescription_id, hospital_id=hospital_id)
+        from app.core.dependencies import resolve_tenant_id
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        prescription = await self.prescription_repo.get_by_id(prescription_id, hospital_id=target_hospital_id)
         if not prescription:
             raise NotFoundException("Prescription not found")
+        hospital_id = target_hospital_id or prescription.hospital_id
         if (prescription.status or "").lower() in ["completed", "dispensed"]:
             raise BadRequestException("Prescription has already been dispensed")
         if (prescription.status or "").lower() == "cancelled":
@@ -1093,6 +1177,29 @@ class PharmacyService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch doctor prescription dispensed notification: %s", notif_exc)
 
+        # Check low stock / shortage for dispensed medicines and notify pharmacists
+        try:
+            from app.services.notification_service import NotificationService
+            notif_service = NotificationService(self.db)
+            for ctx in item_contexts:
+                med = ctx.get("medicine")
+                if med:
+                    curr_stock = (med.stock_quantity or 0)
+                    reorder_lvl = (med.reorder_level if med.reorder_level is not None else 10)
+                    if curr_stock <= reorder_lvl:
+                        await notif_service.notify_pharmacists(
+                            hospital_id=hospital_id or getattr(med, "hospital_id", None),
+                            title="Medicine Stock Alert: Low Stock",
+                            message=f"Medicine '{med.name}' is running low on stock. Current stock: {curr_stock} (Reorder level: {reorder_lvl}).",
+                            notification_type="MEDICINE_SHORTAGE",
+                            reference_type="MEDICINE",
+                            reference_id=med.id,
+                            priority="HIGH",
+                        )
+        except Exception as low_stock_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch low stock alert to pharmacists: %s", low_stock_exc)
+
         return {
             "prescription": self._prescription_response(prescription),
             "invoice": invoice_res,
@@ -1118,25 +1225,29 @@ class PharmacyService:
         return resp
 
     # --- Invoices ---
-    async def create_invoice(self, data: PharmacyInvoiceCreate, user_id: int, current_user: Any | None = None) -> PharmacyInvoiceResponse:
-        return await self._create_invoice_internal(data, user_id, deduct_stock=True, current_user=current_user)
+    async def create_invoice(self, data: PharmacyInvoiceCreate, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> PharmacyInvoiceResponse:
+        return await self._create_invoice_internal(data, user_id, deduct_stock=True, current_user=current_user, hospital_id=hospital_id)
 
     async def _create_invoice_internal(
         self,
         data: PharmacyInvoiceCreate,
         user_id: int,
         deduct_stock: bool = True,
-        current_user: Any | None = None
+        current_user: Any | None = None,
+        hospital_id: int | None = None,
     ) -> PharmacyInvoiceResponse:
         from app.models.inventory_model import Warehouse
         from app.models.user_model import User
         from app.services.stock_movement_service import StockMovementService
         from app.services.settings_service import SettingsService
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
 
-        hospital_id = resolve_tenant_id(current_user)
-        if hospital_id is None:
-            user_record = await self.db.scalar(select(User).where(User.id == user_id))
-            hospital_id = user_record.hospital_id if user_record and user_record.hospital_id else 1
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for invoice creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
 
         if data.patient_id is not None:
             patient = await self.patient_repo.get_by_id(data.patient_id)
@@ -1394,8 +1505,11 @@ class PharmacyService:
         data: PharmacyReturnCreate,
         user_id: int,
         current_user: Any | None = None,
+        hospital_id: int | None = None,
     ) -> PharmacyReturnResponse:
-        hospital_id = resolve_tenant_id(current_user)
+        from app.core.dependencies import resolve_tenant_id
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        hospital_id = target_hospital_id
         invoice = await self.invoice_repo.get_by_id(invoice_id, hospital_id=hospital_id)
         if not invoice:
             raise NotFoundException("Pharmacy invoice not found")
@@ -1529,8 +1643,12 @@ class PharmacyService:
             raise NotFoundException("Pharmacy invoice not found")
         return self._invoice_response(invoice)
 
-    async def update_invoice(self, invoice_id: int, data: PharmacyInvoiceUpdate, current_user: Any | None = None) -> PharmacyInvoiceResponse:
-        hospital_id = resolve_tenant_id(current_user)
+    async def update_invoice(self, invoice_id: int, data: PharmacyInvoiceUpdate, current_user: Any | None = None, hospital_id: int | None = None) -> PharmacyInvoiceResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         invoice = await self.invoice_repo.get_by_id(invoice_id, hospital_id=hospital_id)
         if not invoice:
             raise NotFoundException("Pharmacy invoice not found")
@@ -1575,8 +1693,10 @@ class PharmacyService:
 
         return self._invoice_response(invoice)
 
-    async def delete_invoice(self, invoice_id: int, current_user: Any | None = None) -> None:
-        hospital_id = resolve_tenant_id(current_user)
+    async def delete_invoice(self, invoice_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> None:
+        from app.core.dependencies import resolve_tenant_id
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        hospital_id = target_hospital_id
         invoice = await self.invoice_repo.get_by_id(invoice_id, hospital_id=hospital_id)
         if not invoice:
             raise NotFoundException("Pharmacy invoice not found")
@@ -2041,8 +2161,12 @@ class PharmacyService:
         )
 
     # --- Suppliers ---
-    async def create_supplier(self, data: SupplierCreate, user_id: int, current_user=None) -> SupplierResponse:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+    async def create_supplier(self, data: SupplierCreate, user_id: int, current_user=None, hospital_id: int | None = None) -> SupplierResponse:
+        from app.core.dependencies import validate_tenant_body_match
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         if data.phone:
             existing_phone = await self.supplier_repo.get_by_phone(data.phone, hospital_id=hospital_id)
             if existing_phone:
@@ -2080,8 +2204,12 @@ class PharmacyService:
 
         return SupplierResponse.model_validate(supplier)
 
-    async def update_supplier(self, supplier_id: int, data: SupplierUpdate, user_id: int, current_user=None) -> SupplierResponse:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+    async def update_supplier(self, supplier_id: int, data: SupplierUpdate, user_id: int, current_user=None, hospital_id: int | None = None) -> SupplierResponse:
+        from app.core.dependencies import validate_tenant_body_match
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         supplier = await self.supplier_repo.get_by_id(supplier_id, hospital_id=hospital_id)
 
         if not supplier:
@@ -2100,8 +2228,8 @@ class PharmacyService:
 
         return SupplierResponse.model_validate(supplier)
 
-    async def delete_supplier(self, supplier_id: int, user_id: int, current_user=None) -> None:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+    async def delete_supplier(self, supplier_id: int, user_id: int, current_user=None, hospital_id: int | None = None) -> None:
+        hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
         supplier = await self.supplier_repo.get_by_id(supplier_id, hospital_id=hospital_id)
 
         if not supplier:
@@ -2115,8 +2243,12 @@ class PharmacyService:
             resource_id=str(supplier.id),
         )
     # --- Purchases ---
-    async def create_purchase(self, data: PurchaseCreate, user_id: int, current_user=None) -> PurchaseResponse:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+    async def create_purchase(self, data: PurchaseCreate, user_id: int, current_user=None, hospital_id: int | None = None) -> PurchaseResponse:
+        from app.core.dependencies import validate_tenant_body_match
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         # Validate Supplier
         supplier = await self.supplier_repo.get_by_id(data.supplier_id, hospital_id=hospital_id)
         if not supplier:
@@ -2248,8 +2380,13 @@ class PharmacyService:
         data: PurchaseCreate,
         user_id: int,
         current_user=None,
+        hospital_id: int | None = None,
     ) -> PurchaseResponse:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+        from app.core.dependencies import validate_tenant_body_match
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if getattr(data, "hospital_id", None) is not None and target_hospital_id is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
         purchase = await self.purchase_repo.get_by_id(purchase_id, hospital_id=hospital_id)
 
         if not purchase:
@@ -2295,8 +2432,8 @@ class PharmacyService:
         return self._purchase_response(purchase)
 
 
-    async def delete_purchase(self, purchase_id: int, user_id: int, current_user=None) -> None:
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+    async def delete_purchase(self, purchase_id: int, user_id: int, current_user=None, hospital_id: int | None = None) -> None:
+        hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
         purchase = await self.purchase_repo.get_by_id(purchase_id, hospital_id=hospital_id)
 
         if not purchase:
@@ -2445,12 +2582,15 @@ class PharmacyService:
         self,
         purchase_order_id: int,
         current_user,
+        hospital_id: int | None = None,
     ) -> PurchaseResponse:
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.pharmacy_model import Purchase
+        from app.core.dependencies import resolve_tenant_id
 
-        hospital_id = resolve_tenant_id(current_user)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        hospital_id = target_hospital_id
 
         # 1. Lock the purchase for concurrency safety
         purchase = None
@@ -2963,7 +3103,13 @@ class PharmacyService:
         stream.seek(0)
         return stream
 
-    async def import_medicines_from_excel(self, file, user_id: int, current_user=None) -> dict:
+    async def import_medicines_from_excel(
+        self,
+        file,
+        user_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> dict:
         from io import BytesIO
         import openpyxl
         from datetime import date, datetime
@@ -2972,7 +3118,10 @@ class PharmacyService:
         from app.models.pharmacy_model import Medicine
         from app.core.exceptions import ConflictException
 
-        hospital_id = await self._resolve_hospital_id(current_user, user_id)
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant context is required for bulk medicine upload.")
+        hospital_id = target_hospital_id
 
         content = await file.read()
         try:
@@ -3090,7 +3239,9 @@ class PharmacyService:
                     await self.db.flush()
 
                     # Create the medicine
-                    medicine = Medicine(hospital_id=hospital_id, sku=sku, inventory_item_id=inv_item.id, **validated_data.model_dump())
+                    val_dict = validated_data.model_dump()
+                    val_dict.pop("hospital_id", None)
+                    medicine = Medicine(hospital_id=hospital_id, sku=sku, inventory_item_id=inv_item.id, **val_dict)
                     medicine = await self.medicine_repo.create(medicine)
 
                     if hospital_id is not None and (medicine.stock_quantity or 0) > 0:
@@ -3354,10 +3505,20 @@ class PharmacyService:
         stream.seek(0)
         return stream
 
-    async def import_suppliers_from_excel(self, file, user_id: int, current_user=None) -> dict:
+    async def import_suppliers_from_excel(
+        self,
+        file,
+        user_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> dict:
         from io import BytesIO
         from pydantic import ValidationError
         import openpyxl
+
+        target_hospital_id = await self._resolve_hospital_id(current_user, user_id, hospital_id=hospital_id)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant context is required for bulk supplier upload.")
 
         contents = await file.read()
         wb = openpyxl.load_workbook(BytesIO(contents))
@@ -3438,7 +3599,7 @@ class PharmacyService:
                     gst_number=gst_raw
                 )
 
-                await self.create_supplier(supplier_create, user_id, current_user=current_user)
+                await self.create_supplier(supplier_create, user_id, current_user=current_user, hospital_id=target_hospital_id)
                 created += 1
 
             except ValidationError as e:

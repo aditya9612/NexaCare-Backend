@@ -1,6 +1,6 @@
 """create_email_module_tables
 
-Revision ID: 9f8e7d6c5b4a
+Revision ID: e1a2b3c4d5e6
 Revises: 0c0455c0724a
 Create Date: 2026-11-19 15:30:00.000000
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine.reflection import Inspector
 
 
-revision: str = '9f8e7d6c5b4a'
+revision: str = 'e1a2b3c4d5e6'
 down_revision: Union[str, None] = '0c0455c0724a'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

@@ -5,6 +5,7 @@ from app.models.billing_model import Bill, Billing, BillItem, Insurance, Insuran
 from app.models.chat_model import AIResponse, ChatIntent, ChatMessage, ChatSession, ConversationMemory
 from app.models.department_model import Department
 from app.models.doctor_model import Doctor, DoctorSchedule
+from app.models.doctor_medical_record_model import DoctorMedicalRecord, PatientDiagnosis, TreatmentNote
 from app.models.inventory_model import InventoryItem, ReorderAlert, StockTransaction, Warehouse
 from app.models.vendor_model import Vendor
 from app.models.lab_model import LabReport, LabTest, Sample, TestOrder, TestResult
@@ -37,8 +38,9 @@ from app.models.pharmacy_model import (
     PurchaseItem,
     Supplier,
 )
+from app.models.module_model import HospitalModule, Module
 from app.models.refresh_token_model import RefreshToken
-from app.models.role_model import Role, RolePermission
+from app.models.role_model import Role, RolePermission, RolePermissionOverride
 from app.models.user_model import User
 from app.models.staff_model import Staff, StaffSchedule
 from app.models.voice_model import CallAnalytics, CallSchedule, VoiceCall, VoiceCallLog, VoiceResponse
@@ -74,6 +76,7 @@ from app.models.billing_setting import BillingSetting
 from app.models.knowledge_embedding_model import KnowledgeEmbedding
 from app.models.discharge_model import Discharge
 from app.models.room_tariff_model import RoomTariff
+from app.models.transaction_history_model import TransactionHistory
 from app.models.final_bill_model import IPDFinalBill, IPDFinalBillItem
 from app.models.email_model import (
     EmailBatch,
@@ -91,6 +94,7 @@ __all__ = [
     "EmailTemplate",
     "Discharge",
     "RoomTariff",
+    "TransactionHistory",
     "IPDFinalBill",
     "IPDFinalBillItem",
     "Notification",
@@ -115,6 +119,9 @@ __all__ = [
     "FamilyMember",
     "Doctor",
     "DoctorSchedule",
+    "DoctorMedicalRecord",
+    "PatientDiagnosis",
+    "TreatmentNote",
     "Department",
     "Appointment",
     "Billing",
@@ -187,6 +194,9 @@ __all__ = [
     "Expense",
     "VendorPayment",
     "ClinicalRecord",
+    "Module",
+    "HospitalModule",
+    "RolePermissionOverride",
     "HospitalSetting",
     "AppointmentSetting",
     "UserPreference",

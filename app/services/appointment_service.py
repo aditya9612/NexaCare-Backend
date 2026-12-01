@@ -368,6 +368,16 @@ class AppointmentService:
             appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
             hospital_id=hospital_id,
         )
+        ipd = await self.repo.count_ipd(
+            patient_id=effective_patient_id, doctor_id=doctor_id, department_id=department_id,
+            appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
+            hospital_id=hospital_id,
+        )
+        opd = await self.repo.count_opd(
+            patient_id=effective_patient_id, doctor_id=doctor_id, department_id=department_id,
+            appointment_date=status_appt_date, start_date=status_start, end_date=status_end,
+            hospital_id=hospital_id,
+        )
 
         paginated = build_paginated_result(
             [AppointmentResponse.model_validate(a) for a in items], total, page, size
@@ -393,6 +403,8 @@ class AppointmentService:
             "waiting": waiting,
             "admit_recommended": admit_recommended,
             "admitted": admitted,
+            "ipd": ipd,
+            "opd": opd,
         }
 
     async def get_by_id(self, appointment_id: int, current_user = None) -> AppointmentResponse:
@@ -467,14 +479,87 @@ class AppointmentService:
                 phone=phone,
                 patient_code=patient_code,
                 hospital_id=appointment.hospital_id,
+                appointment_id=appointment.id,
             )
+
+            try:
+                await NotificationService(self.db).notify_receptionists(
+                    hospital_id=appointment.hospital_id,
+                    title="Appointment Confirmed",
+                    message=f"Appointment #{appointment.appointment_number} for {patient_name} on {appointment.appointment_date} at {appointment.appointment_time} has been confirmed.",
+                    notification_type="APPOINTMENT_CONFIRMED",
+                    reference_type="APPOINTMENT",
+                    reference_id=appointment.id,
+                    priority="NORMAL",
+                )
+            except Exception as recp_exc:
+                import logging
+                logging.getLogger(__name__).warning("Failed to dispatch receptionist confirmation notification: %s", recp_exc)
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch appointment notification: %s", exc)
 
-    async def create(self, data: AppointmentCreate, user_id: int, current_user = None) -> AppointmentResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+    async def _notify_no_show_safely(self, appointment: Appointment):
+        try:
+            # Strict fail-closed tenant validation
+            if appointment.hospital_id is None:
+                return
+
+            patient = await self.patient_repo.get_by_id(appointment.patient_id)
+            if not patient or not patient.user_id:
+                # Walk-in patient without user portal account -> skip safely
+                return
+
+            if patient.hospital_id != appointment.hospital_id:
+                # Cross-tenant mismatch -> fail closed
+                return
+
+            from app.models.user_model import User
+            from sqlalchemy import select
+
+            pat_user_active = await self.db.scalar(
+                select(User.is_active).where(
+                    User.id == patient.user_id,
+                    User.hospital_id == appointment.hospital_id,
+                )
+            )
+            if not pat_user_active:
+                return
+
+            doctor = await self.doctor_repo.get_by_id(appointment.doctor_id) if appointment.doctor_id else None
+            patient_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "Patient"
+            doctor_name = f"{doctor.first_name} {doctor.last_name}".strip() if doctor else "Doctor"
+            email = patient.email if patient else None
+            phone = patient.phone if patient else None
+            patient_code = patient.patient_code if patient else None
+
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_appointment_no_show(
+                user_id=patient.user_id,
+                appointment_number=appointment.appointment_number,
+                patient_name=patient_name,
+                doctor_name=doctor_name,
+                appointment_date=str(appointment.appointment_date),
+                appointment_time=str(appointment.appointment_time),
+                email=email,
+                phone=phone,
+                patient_code=patient_code,
+                hospital_id=appointment.hospital_id,
+                appointment_id=appointment.id,
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch appointment no-show notification: %s", exc)
+
+    async def create(self, data: AppointmentCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for appointment creation.")
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id)
+        hospital_id = target_hospital_id
+
         data.appointment_date, data.appointment_time = self._validate_future_datetime(data.appointment_date, data.appointment_time)
         await self._validate_entities(data.patient_id, data.doctor_id, hospital_id=hospital_id)
         rules = await self.validation_service.validate(data.doctor_id, data.appointment_date, data.appointment_time)
@@ -485,9 +570,7 @@ class AppointmentService:
         appointment_data = data.model_dump(exclude={"patient_name", "age", "patient_mobile_number", "bed_id"})
         if not appointment_data.get("booking_source"):
             appointment_data["booking_source"] = BookingSource.STAFF
-        if not appointment_data.get("hospital_id"):
-            patient = await self.patient_repo.get_by_id(data.patient_id)
-            appointment_data["hospital_id"] = hospital_id or (patient.hospital_id if patient else None)
+        appointment_data["hospital_id"] = hospital_id
 
         appt_type_str = (appointment_data.get("appointment_type") or "").strip().upper()
         if requested_bed_id and appt_type_str not in ("IPD", "EMERGENCY"):
@@ -568,14 +651,17 @@ class AppointmentService:
         return resp
 
 
-    async def update(self, appointment_id: int, data: AppointmentUpdate, user_id: int, current_user = None) -> AppointmentResponse:
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+    async def update(self, appointment_id: int, data: AppointmentUpdate, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
+        from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
-            hospital_id = None
-        appointment = await self.repo.get_by_id(appointment_id, hospital_id=hospital_id)
+            target_hospital_id = None
+        appointment = await self.repo.get_by_id(appointment_id, hospital_id=target_hospital_id)
         if not appointment:
             raise NotFoundException("Appointment not found")
+
+        if getattr(data, "hospital_id", None) is not None:
+            validate_tenant_body_match(data.hospital_id, target_hospital_id or appointment.hospital_id)
 
         # Patient access check
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
@@ -585,6 +671,9 @@ class AppointmentService:
                 raise ForbiddenException("You do not have permission to access or update this appointment")
 
         update_data = data.model_dump(exclude_unset=True)
+
+        old_status_norm = str(appointment.appointment_status or "").strip().lower()
+        was_no_show = old_status_norm in ("no show", "no-show", "no_show")
 
         status_str = str(appointment.appointment_status).strip() if appointment.appointment_status else ""
         is_completed = (
@@ -697,25 +786,41 @@ class AppointmentService:
                 appointment.queue_status = "COMPLETED"
         elif appointment.appointment_status in (AppointmentStatus.NO_SHOW, "No Show", "no-show", "no_show"):
             appointment.queue_status = "SKIPPED"
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+
+        new_status_norm = str(appointment.appointment_status or "").strip().lower()
+        if new_status_norm in ("no show", "no-show", "no_show") and not was_no_show:
+            await self._notify_no_show_safely(appointment)
+
         return AppointmentResponse.model_validate(appointment)
 
-    async def delete(self, appointment_id: int, user_id: int, current_user = None) -> None:
+    async def delete(self, appointment_id: int, user_id: int, current_user = None, hospital_id: int | None = None) -> None:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        appointment = await self.repo.get_by_id(appointment_id, hospital_id=hospital_id)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        appointment = await self.repo.get_by_id(appointment_id, hospital_id=target_hospital_id)
         if not appointment:
             raise NotFoundException("Appointment not found")
         await self.repo.delete(appointment)
         await self.audit_repo.create("delete", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
-    async def reschedule(self, data: RescheduleRequest, user_id: int, current_user = None) -> AppointmentResponse:
+    async def reschedule(self, data: RescheduleRequest, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
-            hospital_id = None
-        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=hospital_id)
+            target_hospital_id = None
+        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=target_hospital_id)
         if not appointment:
             raise NotFoundException("Appointment not found")
 
@@ -744,6 +849,17 @@ class AppointmentService:
         appointment.appointment_status = AppointmentStatus.PENDING
         if data.notes:
             appointment.notes = data.notes
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("reschedule", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -772,12 +888,12 @@ class AppointmentService:
 
         return AppointmentResponse.model_validate(appointment)
 
-    async def cancel(self, data: CancelRequest, user_id: int, current_user = None) -> AppointmentResponse:
+    async def cancel(self, data: CancelRequest, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
-            hospital_id = None
-        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=hospital_id)
+            target_hospital_id = None
+        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=target_hospital_id)
         if not appointment:
             raise NotFoundException("Appointment not found")
 
@@ -801,6 +917,17 @@ class AppointmentService:
         appointment.queue_status = "CANCELLED"
         if data.reason:
             appointment.notes = data.reason
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("cancel", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -842,10 +969,10 @@ class AppointmentService:
 
         return AppointmentResponse.model_validate(appointment)
 
-    async def confirm(self, data: ConfirmRequest, user_id: int, current_user = None) -> AppointmentResponse:
+    async def confirm(self, data: ConfirmRequest, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
-        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=hospital_id)
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        appointment = await self.repo.get_by_id(data.appointment_id, hospital_id=target_hospital_id)
         if not appointment:
             raise NotFoundException("Appointment not found")
             
@@ -859,6 +986,17 @@ class AppointmentService:
             raise BadRequestException("Cannot confirm a no-show appointment")
             
         appointment.appointment_status = AppointmentStatus.CONFIRMED
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("confirm", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         await self._notify_confirmation_safely(appointment, user_id)
@@ -1025,7 +1163,14 @@ class AppointmentService:
         pending_count = sum(1 for a in items if (a.appointment_status or "").lower() == "pending")
         confirmed_count = sum(1 for a in items if (a.appointment_status or "").lower() == "confirmed")
         in_progress_count = sum(1 for a in items if (a.appointment_status or "").lower() in ("in-progress", "in_progress") or (a.queue_status or "").upper() in ("CALLED", "IN_PROGRESS", "IN_CONSULTATION"))
-        admitted_count = sum(1 for a in items if (a.admission_status or "").lower() in ("admitted", "admit recommended", "admit-recommended"))
+        admitted_count = sum(1 for a in items if (a.admission_status or "").strip().lower() in ("admitted", "admit recommended", "admit-recommended", "admit_recommended") or getattr(a, "admission_recommended", False) is True)
+        is_ipd_item = lambda a: (
+            (a.admission_status or "").strip().lower() in ("admitted", "admit recommended", "admit-recommended", "admit_recommended")
+            or (a.appointment_type or "").strip().upper() in ("IPD", "EMERGENCY")
+            or getattr(a, "admission_recommended", False) is True
+        )
+        ipd_count = sum(1 for a in items if is_ipd_item(a))
+        opd_count = sum(1 for a in items if not is_ipd_item(a))
 
         return {
             "items": items,
@@ -1042,6 +1187,8 @@ class AppointmentService:
             "confirmed": confirmed_count,
             "in_progress": in_progress_count,
             "admitted": admitted_count,
+            "ipd": ipd_count,
+            "opd": opd_count,
         }
 
     async def get_upcoming(self, limit: int = 20, current_user = None):
@@ -1155,20 +1302,29 @@ class AppointmentService:
         if not is_consultation_completed:
             from sqlalchemy import select, func
             from app.models.clinical_record_model import ClinicalRecord
-            from app.models.doctor_model import DoctorMedicalRecord
             from app.models.pharmacy_model import Prescription
+            from app.models.lab_model import TestOrder
 
             has_clinical = await self.db.scalar(
-                select(func.count(ClinicalRecord.id)).where(ClinicalRecord.appointment_id == appointment.id)
-            ) or 0
-            has_medical = await self.db.scalar(
-                select(func.count(DoctorMedicalRecord.id)).where(DoctorMedicalRecord.appointment_id == appointment.id)
+                select(func.count(ClinicalRecord.id)).where(
+                    ClinicalRecord.appointment_id == appointment.id,
+                    ClinicalRecord.is_deleted == False
+                )
             ) or 0
             has_rx = await self.db.scalar(
-                select(func.count(Prescription.id)).where(Prescription.appointment_id == appointment.id)
+                select(func.count(Prescription.id)).where(
+                    Prescription.appointment_id == appointment.id,
+                    Prescription.is_deleted == False
+                )
+            ) or 0
+            has_lab = await self.db.scalar(
+                select(func.count(TestOrder.id)).where(
+                    TestOrder.appointment_id == appointment.id,
+                    TestOrder.is_deleted == False
+                )
             ) or 0
 
-            if has_clinical > 0 or has_medical > 0 or has_rx > 0:
+            if has_clinical > 0 or has_rx > 0 or has_lab > 0:
                 is_consultation_completed = True
 
         # Enforce that patient cannot check out before the appointment start time without completed consultation
@@ -1339,6 +1495,35 @@ class AppointmentService:
             appointment.appointment_status = AppointmentStatus.COMPLETED
             
         await self.db.flush()
+        try:
+            await self._create_queue_notification(
+                appointment,
+                f"Appointment #{appointment.appointment_number} completed (Token {appointment.queue_token or 'N/A'})",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch completion notification: %s", notif_exc)
+
+        try:
+            from app.models.pharmacy_model import Prescription
+            from sqlalchemy import select, func
+            rx_count = await self.db.scalar(
+                select(func.count(Prescription.id)).where(Prescription.appointment_id == appointment.id)
+            ) or 0
+            if rx_count > 0:
+                from app.services.notification_service import NotificationService
+                await NotificationService(self.db).notify_pharmacists(
+                    hospital_id=appointment.hospital_id,
+                    title="Appointment Completed - Prescription Ready",
+                    message=f"Appointment #{appointment.appointment_number} completed. Prescription ready for dispensing.",
+                    notification_type="APPOINTMENT_COMPLETED",
+                    reference_type="APPOINTMENT",
+                    reference_id=appointment.id,
+                    priority="NORMAL",
+                )
+        except Exception as pharm_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch appointment completion alert to pharmacists: %s", pharm_exc)
         return appointment
 
     async def skip_token(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1394,6 +1579,20 @@ class AppointmentService:
                 reference_id=appointment.id,
                 priority="NORMAL"
             )
+
+        try:
+            await notif_service.notify_receptionists(
+                hospital_id=appointment.hospital_id,
+                title="Appointment Queue Alert",
+                message=message,
+                notification_type="QUEUE_ALERT",
+                reference_type="APPOINTMENT",
+                reference_id=appointment.id,
+                priority="NORMAL",
+            )
+        except Exception as recp_notif_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
 
     async def get_confirmed_visit_list(
         self,
@@ -1892,6 +2091,42 @@ class AppointmentService:
             f"Admission recommended for {patient_name} (Admission No: {appointment.admission_number}). Please allocate a bed."
         )
 
+        try:
+            if appointment.hospital_id is not None:
+                from sqlalchemy import select, func
+                from app.models.user_model import User
+                from app.models.role_model import Role
+                from app.services.notification_service import NotificationService
+
+                recp_stmt = (
+                    select(User)
+                    .join(Role, User.role_id == Role.id)
+                    .where(
+                        User.hospital_id == appointment.hospital_id,
+                        User.is_active.is_(True),
+                        func.lower(Role.name).in_(["receptionist", "reception"]),
+                    )
+                )
+                recp_res = await self.db.execute(recp_stmt)
+                receptionists = recp_res.scalars().all()
+                unique_receptionists = {u.id: u for u in receptionists}.values()
+
+                notif_service = NotificationService(self.db)
+                for recp in unique_receptionists:
+                    await notif_service.dispatch_notification(
+                        user_id=recp.id,
+                        title="Admission Recommended",
+                        message=f"Admission recommended for {patient_name} (Admission No: {appointment.admission_number}). Please allocate a bed.",
+                        notification_type="ADMISSION_RECOMMENDED",
+                        reference_type="APPOINTMENT",
+                        reference_id=appointment.id,
+                        priority="HIGH",
+                        hospital_id=appointment.hospital_id,
+                    )
+        except Exception as recp_err:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch admission recommendation notification to receptionists: %s", recp_err)
+
         return AdmitRecommendationResponse(
             appointment_id=appointment.id,
             admission_number=appointment.admission_number,
@@ -1925,6 +2160,17 @@ class AppointmentService:
         appointment.triage_level = data.triage_level
         if data.triage_notes is not None:
             appointment.triage_notes = data.triage_notes
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_triage", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)
@@ -1949,6 +2195,17 @@ class AppointmentService:
             appointment.referral_reason = data.referral_reason
         if data.notes:
             appointment.notes = f"{appointment.notes or ''}\n[Disposition Notes]: {data.notes}".strip()
+        if (appointment.admission_status or "").strip().lower() == "discharged":
+            from app.models.nurse_model import NursePatientAssignment
+            from sqlalchemy import update
+            await self.db.execute(
+                update(NursePatientAssignment)
+                .where(
+                    NursePatientAssignment.patient_id == appointment.patient_id,
+                    NursePatientAssignment.status == "Active",
+                )
+                .values(status="Inactive")
+            )
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_disposition", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)

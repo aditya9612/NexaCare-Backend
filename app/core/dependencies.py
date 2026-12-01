@@ -356,6 +356,9 @@ def resolve_tenant_id(user: User | None, x_hospital_id: int | None = None) -> in
 
     # For non-super-admin users:
     user_hospital_id = _extract_user_attr(user, "hospital_id")
+    if role_name == "patient" and user_hospital_id is None:
+        # Unassigned patient accounts are scoped by patient identity in service layer.
+        return None
     if x_hospital_id is not None and (user_hospital_id is None or x_hospital_id != user_hospital_id):
         raise ForbiddenException("Access denied: Cannot access or specify another hospital's tenant context")
 
@@ -390,6 +393,8 @@ def resolve_tenant_write_id(user: User | None, x_hospital_id: int | None = None)
 
     # For non-super-admin users:
     user_hospital_id = _extract_user_attr(user, "hospital_id")
+    if role_name == "patient" and not user_hospital_id and x_hospital_id is not None:
+        return x_hospital_id
     if not user_hospital_id:
         raise ForbiddenException("User is not assigned to any hospital tenant")
 

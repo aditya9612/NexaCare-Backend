@@ -359,6 +359,12 @@ async def _seed_roles_and_permissions(session: AsyncSession) -> None:
         _grant(pat_role, "doctors", [PermissionAction.READ])
         _grant(pat_role, "departments", [PermissionAction.READ])
         _grant(pat_role, "dashboard", [PermissionAction.READ])
+        _grant(pat_role, "nurses", [PermissionAction.READ])
+        _grant(pat_role, "pharmacy", [PermissionAction.READ])
+        _grant(pat_role, "lab", [PermissionAction.READ])
+        _grant(pat_role, "billing", [PermissionAction.READ])
+        _grant(pat_role, "discharges", [PermissionAction.READ])
+        _grant(pat_role, "icu_telemetry", [PermissionAction.READ])
         _grant(pat_role, "ai_chat", [PermissionAction.CREATE, PermissionAction.READ, PermissionAction.UPDATE])
         _grant(pat_role, "voice_reminder", [PermissionAction.READ])
 
@@ -418,14 +424,14 @@ async def _seed_phase3_permissions(session: AsyncSession) -> None:
 
 
 async def _seed_patient_permissions(session: AsyncSession) -> None:
-    """Grant Patient role permissions for chat, appointments, and voice read."""
+    """Grant Patient role permissions for portal dashboard, clinical records, appointments, billing, and AI chat."""
     from app.core.constants import PermissionAction, UserRole
     from app.models.permission_model import Permission
     from app.models.role_model import Role, RolePermission
 
     result = await session.execute(select(Role).where(Role.name == UserRole.PATIENT))
-    patient_role = result.scalar_one_or_none()
-    if not patient_role:
+    patient_roles = list(result.scalars().all())
+    if not patient_roles:
         return
 
     patient_grants = [
@@ -435,9 +441,17 @@ async def _seed_patient_permissions(session: AsyncSession) -> None:
         ("appointments", PermissionAction.CREATE),
         ("appointments", PermissionAction.READ),
         ("appointments", PermissionAction.UPDATE),
+        ("billing", PermissionAction.READ),
         ("dashboard", PermissionAction.READ),
-        ("patients", PermissionAction.READ),
+        ("departments", PermissionAction.READ),
+        ("discharges", PermissionAction.READ),
         ("doctors", PermissionAction.READ),
+        ("icu_telemetry", PermissionAction.READ),
+        ("lab", PermissionAction.READ),
+        ("nurses", PermissionAction.READ),
+        ("patients", PermissionAction.READ),
+        ("patients", PermissionAction.UPDATE),
+        ("pharmacy", PermissionAction.READ),
         ("voice_reminder", PermissionAction.READ),
     ]
 
@@ -446,15 +460,23 @@ async def _seed_patient_permissions(session: AsyncSession) -> None:
         result = await session.execute(select(Permission).where(Permission.name == perm_name))
         perm = result.scalar_one_or_none()
         if not perm:
-            continue
-        rp = await session.execute(
-            select(RolePermission).where(
-                RolePermission.role_id == patient_role.id,
-                RolePermission.permission_id == perm.id,
+            perm = Permission(
+                name=perm_name,
+                resource=resource,
+                action=action,
+                description=f"{action} {resource}",
             )
-        )
-        if not rp.scalar_one_or_none():
-            session.add(RolePermission(role_id=patient_role.id, permission_id=perm.id))
+            session.add(perm)
+            await session.flush()
+        for patient_role in patient_roles:
+            rp = await session.execute(
+                select(RolePermission).where(
+                    RolePermission.role_id == patient_role.id,
+                    RolePermission.permission_id == perm.id,
+                )
+            )
+            if not rp.scalar_one_or_none():
+                session.add(RolePermission(role_id=patient_role.id, permission_id=perm.id))
 
 async def _seed_bed_allocation_permissions(session: AsyncSession) -> None:
     """Seed permissions for the Bed Allocation & Hospital Infrastructure module."""

@@ -1,7 +1,7 @@
 """sync_missing_tables_and_columns
 
 Revision ID: 25894688f8a2
-Revises: c7d8e9f0a1b2
+Revises: 60cb5bb34ef1
 Create Date: 2026-11-30 12:17:28.745608
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 revision: str = '25894688f8a2'
-down_revision: Union[str, None] = 'c7d8e9f0a1b2'
+down_revision: Union[str, None] = '60cb5bb34ef1'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

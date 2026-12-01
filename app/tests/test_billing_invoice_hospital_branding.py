@@ -869,6 +869,17 @@ async def test_ruby_hall_header_text_extraction_in_pdf():
     # --- Invoice banner ---
     assert "TAX INVOICE" in text, f"Invoice banner missing from PDF text"
 
+    # --- 3-column Billed Items table (no Qty or Unit Price headers) ---
+    flat_text = " ".join(text.split())
+    assert "Sr. No." in flat_text
+    assert "Description" in flat_text
+    assert "Total (Rs.)" in flat_text
+    assert "Qty" not in flat_text
+    assert "Unit Price" not in flat_text
+    assert "General Stay Charges" in flat_text
+    assert "1000.00" in flat_text
+    assert "2577.00" in flat_text
+
     clear_branding_cache()
 
 

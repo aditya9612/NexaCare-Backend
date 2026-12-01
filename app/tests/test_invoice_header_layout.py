@@ -128,3 +128,12 @@ def test_invoice_template_monochrome_table_and_totals():
     assert "color: #dc2626;" not in html.split("<!-- Summary Section -->")[1]
     assert "<strong>Grand Total:</strong>" in html
     assert "<strong>Rs. 500.00</strong>" in html
+    # 3-column Billed Items table: Qty and Unit Price removed
+    thead_html = html.split("<thead>")[1].split("</thead>")[0]
+    assert "<strong>Sr. No.</strong>" in thead_html
+    assert "<strong>Description</strong>" in thead_html
+    assert "<strong>Total (Rs.)</strong>" in thead_html
+    assert "Qty" not in thead_html
+    assert "Unit Price" not in thead_html
+    assert "Consultation" in html
+    assert "500.00" in html

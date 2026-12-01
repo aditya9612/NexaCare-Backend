@@ -1616,24 +1616,10 @@ class DischargeService:
         )
 
     async def download_gate_pass_pdf(self, discharge_id: int, hospital_id: int | None = None, current_user = None) -> bytes:
-        import io
-        import os
-        from reportlab.lib.pagesizes import letter
-        from reportlab.lib import colors
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, Image as RLImage
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.ttfonts import TTFont
-
-        font_path = "app/static/fonts/DejaVuSans.ttf"
-        if os.path.exists(font_path):
-            try:
-                pdfmetrics.registerFont(TTFont("DejaVuSans", font_path))
-                body_font = "DejaVuSans"
-            except Exception:
-                body_font = "Helvetica"
-        else:
-            body_font = "Helvetica"
+        from fastapi.concurrency import run_in_threadpool
+        from jinja2 import Environment, FileSystemLoader
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.pdf_generator import html_to_pdf
 
         discharge = await self.repo.get_by_id(discharge_id, hospital_id=hospital_id)
         if not discharge:
@@ -1648,373 +1634,176 @@ class DischargeService:
         if discharge.discharge_status != "DISCHARGED":
             raise BadRequestException("Gate pass is only available after final doctor approval and discharge completion.")
 
-        # Fetch dynamic Hospital details via BrandingResolverService
-        from app.services.branding_resolver_service import BrandingResolverService
         resolved_hospital_id = hospital_id or discharge.hospital_id
         branding = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=resolved_hospital_id)
 
-        hospital_name = branding.hospital_name
-        sub_parts = []
-        if branding.hospital_address:
-            sub_parts.append(branding.hospital_address)
-        if branding.hospital_phone:
-            sub_parts.append(f"Ph: {branding.hospital_phone}")
-        if branding.hospital_email:
-            sub_parts.append(f"Email: {branding.hospital_email}")
-        if branding.hospital_website:
-            sub_parts.append(f"Web: {branding.hospital_website}")
-        hospital_sub = " • ".join(sub_parts) if sub_parts else "NexaCare Healthcare System"
-
-        # Resolve Hospital Logo
-        logo_img_flowable = None
-        logo_path = branding.logo_file_path
-        if logo_path and os.path.exists(logo_path):
-            try:
-                from PIL import Image as PILImage
-                pil_img = PILImage.open(logo_path)
-                w, h = pil_img.size
-                if w > 0 and h > 0:
-                    max_w, max_h = 100, 42
-                    scale = min(max_w / w, max_h / h)
-                    logo_w = int(w * scale)
-                    logo_h = int(h * scale)
-                    logo_img_flowable = RLImage(logo_path, width=logo_w, height=logo_h)
-            except Exception:
-                logo_img_flowable = None
-
         gate_pass_no = discharge.gate_pass_number or generate_gate_pass_number()
-        discharge_no = discharge.discharge_number
-        patient_name = f"{discharge.patient.first_name} {discharge.patient.last_name}" if discharge.patient else "Patient"
-        patient_code = discharge.patient.patient_code if discharge.patient else "N/A"
-        gender_age = f"{discharge.patient.gender or 'N/A'}"
+        discharge_no = discharge.discharge_number or "N/A"
+        patient_name = (
+            f"{discharge.patient.first_name or ''} {discharge.patient.last_name or ''}".strip()
+            if discharge.patient else ""
+        ) or "Patient"
+        patient_code = (discharge.patient.patient_code if discharge.patient and discharge.patient.patient_code else None) or "N/A"
+        patient_phone = (discharge.patient.phone if discharge.patient and discharge.patient.phone else None) or "N/A"
+
+        gender_val = (discharge.patient.gender if discharge.patient and discharge.patient.gender else None) or "N/A"
+        gender_age = gender_val
         if discharge.patient and discharge.patient.dob:
-            age = (datetime.utcnow().date() - discharge.patient.dob).days // 365
-            gender_age += f" / {age} yrs"
-        
-        doctor_name = f"Dr. {discharge.doctor.first_name} {discharge.doctor.last_name}" if discharge.doctor else "Doctor"
-        doctor_dept = "General Medicine"
-        if discharge.doctor:
-            if getattr(discharge.doctor, "department", None) and hasattr(discharge.doctor.department, "department_name"):
-                doctor_dept = discharge.doctor.department.department_name
-            elif discharge.doctor.specialization:
-                doctor_dept = discharge.doctor.specialization
-        ward_name = discharge.bed.room.name if (discharge.bed and discharge.bed.room) else "IPD Ward"
-        bed_num = discharge.bed.name if discharge.bed else "N/A"
-        
-        # Resolve Approving Doctor Name
+            age = max(0, (utc_now().date() - discharge.patient.dob).days // 365)
+            gender_age = f"{gender_val} / {age} yrs"
+
+        doctor = discharge.doctor
+        doctor_name = (
+            f"Dr. {doctor.first_name or ''} {doctor.last_name or ''}".strip()
+            if doctor else ""
+        ) or "Doctor"
+        doctor_dept = "N/A"
+        doctor_spec = None
+        doctor_qual = None
+        doctor_license = None
+        if doctor:
+            if getattr(doctor, "department", None) and getattr(doctor.department, "department_name", None):
+                doctor_dept = doctor.department.department_name
+            elif getattr(doctor, "specialization", None):
+                doctor_dept = doctor.specialization
+            doctor_spec = getattr(doctor, "specialization", None)
+            doctor_qual = getattr(doctor, "qualification", None)
+            doctor_license = getattr(doctor, "license_number", None)
+
+        ward_name = discharge.bed.room.name if (discharge.bed and getattr(discharge.bed, "room", None) and discharge.bed.room.name) else "N/A"
+        bed_num = (discharge.bed.name if discharge.bed and discharge.bed.name else None) or "N/A"
+
         approving_doctor_name = doctor_name
         if discharge.doctor_approved_by:
             approver_user = await self.db.get(User, discharge.doctor_approved_by)
-            if approver_user and approver_user.full_name:
+            if approver_user and getattr(approver_user, "full_name", None):
                 u_name = approver_user.full_name.strip()
                 approving_doctor_name = u_name if u_name.lower().startswith("dr") else f"Dr. {u_name}"
-        
-        adm_date_str = discharge.admission_date.strftime("%d-%b-%Y %I:%M %p") if discharge.admission_date else "N/A"
-        dis_date_str = discharge.discharge_date.strftime("%d-%b-%Y %I:%M %p") if discharge.discharge_date else "N/A"
+
+        def _fmt_dt(dt_val) -> str:
+            return dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else "N/A"
+
+        adm_date_str = _fmt_dt(discharge.admission_date)
+        dis_date_str = _fmt_dt(discharge.discharge_date)
         issued_date_str = (discharge.doctor_approved_at or utc_now()).strftime("%d-%b-%Y %I:%M %p")
 
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(
-            buffer,
-            pagesize=letter,
-            rightMargin=36,
-            leftMargin=36,
-            topMargin=32,
-            bottomMargin=52
-        )
-        elements = []
-        styles = getSampleStyleSheet()
+        def _clearance_row(stage: str, cleared_flag: bool, ok_label: str, dt_val, notes_val: str | None, fallback_ok_dt: str, fallback_ok_notes: str) -> dict:
+            if cleared_flag:
+                status_text = ok_label
+                status_class = "status-cleared"
+                dt_text = dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else fallback_ok_dt
+                remarks_text = (notes_val or "").strip() or fallback_ok_notes
+            else:
+                status_text = "PENDING"
+                status_class = "status-pending"
+                dt_text = dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else "Pending"
+                remarks_text = (notes_val or "").strip() or "-"
+            return {
+                "stage": stage,
+                "status": status_text,
+                "status_class": status_class,
+                "cleared_at_str": dt_text,
+                "remarks": remarks_text,
+            }
 
-        h_hospital_style = ParagraphStyle(
-            'HPHospital',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=11.5,
-            leading=14,
-            textColor=colors.HexColor('#0F3A66')
-        )
-        h_badge_style = ParagraphStyle(
-            'HPBadge',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=7,
-            leading=9.5,
-            alignment=2,
-            textColor=colors.HexColor('#0D9488')
-        )
-        subtitle_style = ParagraphStyle(
-            'GPSubTitle',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=9.5,
-            leading=12,
-            textColor=colors.HexColor('#0F766E'),
-            alignment=1,
-            spaceBefore=2,
-            spaceAfter=4
-        )
-        sec_header = ParagraphStyle(
-            'GPSecHeader',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=9.5,
-            leading=12,
-            textColor=colors.HexColor('#1E293B'),
-            spaceBefore=5,
-            spaceAfter=3
-        )
-        lbl_style = ParagraphStyle(
-            'GPLbl',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=8.5,
-            leading=11,
-            textColor=colors.HexColor('#475569')
-        )
-        val_style = ParagraphStyle(
-            'GPVal',
-            parent=styles['Normal'],
-            fontName=body_font,
-            fontSize=8.5,
-            leading=11,
-            textColor=colors.HexColor('#0F172A')
-        )
-        val_bold = ParagraphStyle(
-            'GPValBold',
-            parent=styles['Normal'],
-            fontName=body_font if body_font != 'Helvetica' else 'Helvetica-Bold',
-            fontSize=8.5,
-            leading=11,
-            textColor=colors.HexColor('#0F172A')
-        )
-        th_style = ParagraphStyle(
-            'GPTh',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=8.5,
-            leading=11,
-            textColor=colors.white
-        )
-        notice_style = ParagraphStyle(
-            'GPNotice',
-            parent=styles['Normal'],
-            fontName=body_font,
-            fontSize=8,
-            leading=11,
-            textColor=colors.HexColor('#334155')
-        )
-
-        # 1. Hospital Header Section
-        if logo_img_flowable:
-            header_table_data = [
-                [
-                    logo_img_flowable,
-                    Paragraph(f"<b>{hospital_name.upper()}</b><br/>"
-                              f"<font color='#64748B' size='6.8'>{hospital_sub}</font>", h_hospital_style),
-                    Paragraph("<b>24x7 EMERGENCY & IPD</b><br/>"
-                              "<font color='#059669'><b>NABH ACCREDITED</b></font><br/>"
-                              "<font color='#64748B'>ISO 9001:2015</font>", h_badge_style),
-                ]
-            ]
-            header_table = Table(header_table_data, colWidths=[105, 305, 130])
+        doc_remarks_note = (discharge.discharge_notes or "").strip()
+        if discharge.doctor_approved:
+            doc_remarks = f"Approved by: {approving_doctor_name}" + (f" — {doc_remarks_note}" if doc_remarks_note else "")
         else:
-            header_table_data = [
-                [
-                    Paragraph(f"<b>{hospital_name.upper()}</b><br/>"
-                              f"<font color='#64748B' size='6.8'>{hospital_sub}</font>", h_hospital_style),
-                    Paragraph("<b>24x7 EMERGENCY & IPD</b><br/>"
-                              "<font color='#059669'><b>NABH ACCREDITED</b></font><br/>"
-                              "<font color='#64748B'>ISO 9001:2015</font>", h_badge_style),
-                ]
-            ]
-            header_table = Table(header_table_data, colWidths=[410, 130])
+            doc_remarks = doc_remarks_note or "-"
 
-        header_table.setStyle(TableStyle([
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('TOPPADDING', (0,0), (-1,-1), 0),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 2),
-            ('LEFTPADDING', (0,0), (-1,-1), 0),
-            ('RIGHTPADDING', (0,0), (-1,-1), 0),
-        ]))
-        elements.append(header_table)
-        elements.append(HRFlowable(width="100%", thickness=1.2, color=colors.HexColor('#0F3A66'), spaceAfter=2, spaceBefore=2))
-        elements.append(Paragraph("PATIENT DISCHARGE & SECURITY EXIT GATE PASS", subtitle_style))
-
-        # 2. Gate Pass Meta Box
-        meta_table_data = [
-            [
-                Paragraph(f"<b>GATE PASS NO:</b> {gate_pass_no}", val_bold),
-                Paragraph(f"<b>DISCHARGE NO:</b> {discharge_no}", val_bold),
-                Paragraph("<b>STATUS:</b> <font color='#059669'><b>CLEARED & DISCHARGED</b></font>", val_bold),
-            ],
-            [
-                Paragraph(f"<b>ISSUED DATE & TIME:</b> {issued_date_str}", val_style),
-                Paragraph(f"<b>PAYMENT STATUS:</b> <font color='#059669'><b>SETTLED (NIL DUES)</b></font>", val_bold),
-                Paragraph(f"<b>AUTHORIZED BY:</b> {approving_doctor_name}", val_style),
-            ]
+        clearances = [
+            _clearance_row(
+                "Pharmacy Clearance",
+                bool(discharge.pharmacy_cleared),
+                "CLEARED",
+                discharge.pharmacy_cleared_at,
+                discharge.pharmacy_notes,
+                "Verified",
+                "Pharmacy cleared",
+            ),
+            _clearance_row(
+                "Billing Clearance",
+                bool(discharge.billing_cleared),
+                "CLEARED",
+                discharge.billing_cleared_at,
+                discharge.billing_notes,
+                "Verified",
+                "Billing cleared",
+            ),
+            _clearance_row(
+                "Payment Clearance (Cashier)",
+                bool(discharge.payment_cleared),
+                "PAID & SETTLED",
+                discharge.payment_cleared_at,
+                discharge.payment_notes,
+                "Verified",
+                "Payment settled",
+            ),
+            {
+                "stage": "Doctor Final Sign-off",
+                "status": "APPROVED" if discharge.doctor_approved else "PENDING",
+                "status_class": "status-cleared" if discharge.doctor_approved else "status-pending",
+                "cleared_at_str": (
+                    discharge.doctor_approved_at.strftime("%d-%b-%Y %I:%M %p")
+                    if discharge.doctor_approved_at
+                    else ("Approved" if discharge.doctor_approved else "Pending")
+                ),
+                "remarks": doc_remarks,
+            },
         ]
-        meta_table = Table(meta_table_data, colWidths=[180, 180, 180])
-        meta_table.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#F1F5F9')),
-            ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#CBD5E1')),
-            ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#E2E8F0')),
-            ('TOPPADDING', (0,0), (-1,-1), 4),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 4),
-            ('LEFTPADDING', (0,0), (-1,-1), 6),
-            ('RIGHTPADDING', (0,0), (-1,-1), 6),
-        ]))
-        elements.append(meta_table)
-        elements.append(Spacer(1, 6))
 
-        # 3. Patient & Stay Information
-        elements.append(Paragraph("1. PATIENT & ADMISSION DETAILS", sec_header))
-        patient_info_data = [
-            [
-                Paragraph("Patient Name:", lbl_style), Paragraph(patient_name, val_bold),
-                Paragraph("UHID / Patient Code:", lbl_style), Paragraph(patient_code, val_bold)
-            ],
-            [
-                Paragraph("Gender / Age:", lbl_style), Paragraph(gender_age, val_style),
-                Paragraph("Contact No:", lbl_style), Paragraph(discharge.patient.phone if discharge.patient and discharge.patient.phone else "N/A", val_style)
-            ],
-            [
-                Paragraph("Admission Date:", lbl_style), Paragraph(adm_date_str, val_style),
-                Paragraph("Discharge Date:", lbl_style), Paragraph(dis_date_str, val_style)
-            ],
-            [
-                Paragraph("Treating Consultant:", lbl_style), Paragraph(doctor_name, val_bold),
-                Paragraph("Department / Specialty:", lbl_style), Paragraph(doctor_dept, val_style)
-            ],
-            [
-                Paragraph("Ward / Unit:", lbl_style), Paragraph(ward_name, val_style),
-                Paragraph("Bed Number:", lbl_style), Paragraph(bed_num, val_bold)
-            ],
-            [
-                Paragraph("Diagnosis on Discharge:", lbl_style), Paragraph(discharge.diagnosis_at_discharge or "N/A", val_style),
-                Paragraph("Condition on Exit:", lbl_style), Paragraph(discharge.condition_on_discharge or "Stable", val_style)
-            ]
-        ]
-        p_table = Table(patient_info_data, colWidths=[120, 150, 120, 150])
-        p_table.setStyle(TableStyle([
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#CBD5E1')),
-            ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#F1F5F9')),
-            ('BACKGROUND', (0,0), (0,-1), colors.HexColor('#F8FAFC')),
-            ('BACKGROUND', (2,0), (2,-1), colors.HexColor('#F8FAFC')),
-            ('TOPPADDING', (0,0), (-1,-1), 3.5),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 3.5),
-            ('LEFTPADDING', (0,0), (-1,-1), 6),
-            ('RIGHTPADDING', (0,0), (-1,-1), 6),
-        ]))
-        elements.append(p_table)
-        elements.append(Spacer(1, 6))
+        data = {
+            "hospital": {
+                "name": branding.hospital_name or "",
+                "address": branding.hospital_address or "",
+                "phone": branding.hospital_phone or "",
+                "email": branding.hospital_email or "",
+                "website": branding.hospital_website or "",
+                "logo_data_uri": branding.logo_data_uri,
+                "is_nabh_accredited": bool(getattr(branding, "is_nabh_accredited", False)),
+                "accreditation_logo_data_uri": getattr(branding, "accreditation_logo_data_uri", None),
+            },
+            "doctor": {
+                "name": doctor_name,
+                "designation": doctor_spec,
+                "specialization": doctor_spec,
+                "department": doctor_dept if doctor_dept != "N/A" else None,
+                "department_or_spec": doctor_dept,
+                "qualification": doctor_qual,
+                "license_number": doctor_license,
+            },
+            "gate_pass": {
+                "gate_pass_number": gate_pass_no,
+                "discharge_number": discharge_no,
+                "overall_status": "CLEARED & DISCHARGED" if discharge.discharge_status == "DISCHARGED" else (discharge.discharge_status or "PENDING"),
+                "overall_status_class": "status-cleared" if discharge.discharge_status == "DISCHARGED" else "status-pending",
+                "payment_status": "SETTLED (NIL DUES)" if discharge.payment_cleared else "PENDING",
+                "payment_status_class": "status-cleared" if discharge.payment_cleared else "status-pending",
+                "issued_at_str": issued_date_str,
+                "authorized_by": approving_doctor_name,
+            },
+            "patient": {
+                "name": patient_name,
+                "code": patient_code,
+                "gender_age": gender_age,
+                "phone": patient_phone,
+            },
+            "admission": {
+                "admission_date_str": adm_date_str,
+                "discharge_date_str": dis_date_str,
+                "ward_name": ward_name,
+                "bed_number": bed_num,
+                "diagnosis_at_discharge": (discharge.diagnosis_at_discharge or "").strip() or "N/A",
+                "condition_on_discharge": (discharge.condition_on_discharge or "").strip() or "N/A",
+            },
+            "clearances": clearances,
+        }
 
-        # 4. Mandatory Clearances Verification Checklist
-        elements.append(Paragraph("2. MULTI-STAGE CLEARANCE VERIFICATION CHECKLIST", sec_header))
-        clearances_data = [
-            [
-                Paragraph("Stage / Department", th_style),
-                Paragraph("Status", th_style),
-                Paragraph("Cleared Date & Time", th_style),
-                Paragraph("Verification Remarks", th_style),
-            ],
-            [
-                Paragraph("Pharmacy Clearance", val_style),
-                Paragraph("<font color='#059669'><b>CLEARED</b></font>", val_style),
-                Paragraph(discharge.pharmacy_cleared_at.strftime("%d-%b-%Y %I:%M %p") if discharge.pharmacy_cleared_at else "Verified", val_style),
-                Paragraph(discharge.pharmacy_notes or "Medications returned / settled", val_style),
-            ],
-            [
-                Paragraph("Billing Clearance", val_style),
-                Paragraph("<font color='#059669'><b>CLEARED</b></font>", val_style),
-                Paragraph(discharge.billing_cleared_at.strftime("%d-%b-%Y %I:%M %p") if discharge.billing_cleared_at else "Verified", val_style),
-                Paragraph(discharge.billing_notes or "IPD final bill verified & generated (₹36,700)", val_style),
-            ],
-            [
-                Paragraph("Payment Clearance (Cashier)", val_style),
-                Paragraph("<font color='#059669'><b>PAID & SETTLED</b></font>", val_style),
-                Paragraph(discharge.payment_cleared_at.strftime("%d-%b-%Y %I:%M %p") if discharge.payment_cleared_at else "Verified", val_style),
-                Paragraph(discharge.payment_notes or "Nil outstanding balance (Paid in Full: ₹36,700)", val_style),
-            ],
-            [
-                Paragraph("Doctor Final Sign-off", val_style),
-                Paragraph("<font color='#059669'><b>APPROVED</b></font>", val_style),
-                Paragraph(discharge.doctor_approved_at.strftime("%d-%b-%Y %I:%M %p") if discharge.doctor_approved_at else "Approved", val_style),
-                Paragraph(f"Approved by: <b>{approving_doctor_name}</b><br/>{discharge.discharge_notes or 'Patient successfully stabilized and cleared for discharge.'}", val_style),
-            ],
-        ]
-        c_table = Table(clearances_data, colWidths=[135, 95, 125, 185])
-        c_table.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#0F766E')),
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#CBD5E1')),
-            ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#E2E8F0')),
-            ('TOPPADDING', (0,0), (-1,-1), 4),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 4),
-            ('LEFTPADDING', (0,0), (-1,-1), 5),
-            ('RIGHTPADDING', (0,0), (-1,-1), 5),
-        ]))
-        elements.append(c_table)
-        elements.append(Spacer(1, 6))
-
-        # 5. Security Instructions & Notice
-        elements.append(Paragraph("3. SECURITY CHECKPOINT INSTRUCTIONS", sec_header))
-        security_text = (
-            "<b>Notice to Security Personnel:</b> "
-            "1. Verify the Patient Name, UHID, and Gate Pass Number against the patient's ID wristband before exit. "
-            "2. Ensure all 3 clearances (Pharmacy, Billing, Payment) and Doctor Approval are stamped as <b>CLEARED</b>. "
-            "3. Collect the patient's hospital wristband and record actual departure time at the security gate."
-        )
-        elements.append(Paragraph(security_text, notice_style))
-        elements.append(Spacer(1, 8))
-
-        # 6. Signatures and Stamp Box
-        sig_data = [
-            [
-                Paragraph("<b>Prepared / Issued By</b><br/><br/><br/>_______________________<br/>Discharge Coordinator", val_style),
-                Paragraph("<b>Billing / Accounts Dept</b><br/><br/><br/>_______________________<br/>Authorized Cashier Sign", val_style),
-                Paragraph(f"<b>Approved By Doctor</b><br/><b>{approving_doctor_name}</b><br/><br/>_______________________<br/>Signature & Reg No.", val_style),
-                Paragraph("<b>Security Checkpoint</b><br/><br/><br/>_______________________<br/>Guard Sign & Exit Time", val_style),
-            ]
-        ]
-        sig_table = Table(sig_data, colWidths=[135, 135, 135, 135])
-        sig_table.setStyle(TableStyle([
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#CBD5E1')),
-            ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#E2E8F0')),
-            ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#F8FAFC')),
-            ('TOPPADDING', (0,0), (-1,-1), 5),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 5),
-        ]))
-        elements.append(sig_table)
-
-        # Canvas Footer Callback
-        def add_header_footer(canvas, doc_obj):
-            canvas.saveState()
-            # Bottom Decorative Footer line at y=36
-            canvas.setStrokeColor(colors.HexColor('#CBD5E1'))
-            canvas.setLineWidth(0.75)
-            canvas.line(36, 36, 576, 36)
-
-            # Footer Text
-            canvas.setFont("Helvetica", 7.5)
-            canvas.setFillColor(colors.HexColor('#64748B'))
-            canvas.drawString(36, 22, f"{hospital_name} • Patient Discharge & Security Clearance System")
-            
-            right_text = f"Issued: {issued_date_str} | Page {doc_obj.page}"
-            canvas.drawRightString(576, 22, right_text)
-            
-            center_text = "CONFIDENTIAL MEDICAL RECORD • VALID FOR SINGLE EXIT ONLY"
-            canvas.setFont("Helvetica-Bold", 6.5)
-            canvas.setFillColor(colors.HexColor('#94A3B8'))
-            canvas.drawCentredString(306, 10, center_text)
-            
-            canvas.restoreState()
-
-        doc.build(elements, onFirstPage=add_header_footer, onLaterPages=add_header_footer)
-        buffer.seek(0)
-        return buffer.getvalue()
+        jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = jinja_env.get_template("gate_pass_template.html")
+        html_content = template.render(data=data)
+        return await run_in_threadpool(html_to_pdf, html_content)
 
     def _check_and_update_cleared_status(self, discharge: Discharge) -> None:
         if (

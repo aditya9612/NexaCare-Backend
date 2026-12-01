@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gate Pass - {{ data.patient.name }}</title>
+<style>
+    @page {
+        size: A4 portrait;
+        margin: 10mm 10mm 11mm 10mm;
+        @bottom-center {
+            content: "Page " counter(page) " of " counter(pages);
+            font-size: 8.5pt;
+            color: #444444;
+            font-family: 'DejaVuSans', 'NotoSansDevanagari', Arial, sans-serif;
+        }
+    }
+
+    * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+    }
+
+    body {
+        font-family: 'DejaVuSans', 'NotoSansDevanagari', Arial, sans-serif;
+        font-size: 10pt;
+        line-height: 1.22;
+        color: #111111;
+        background: #ffffff;
+    }
+
+    /* Hospital Branding Header — Matching Discharge Summary & Billing Invoice */
+    .rh-brand-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        margin-bottom: 10px;
+        border-bottom: 1px solid #d1d5db;
+    }
+    .rh-brand-left {
+        vertical-align: middle;
+        padding: 0 10px 2px 0;
+    }
+    .rh-brand-inner {
+        width: 100%;
+        border-collapse: collapse;
+    }
+    .rh-logo-cell {
+        width: 1px;
+        vertical-align: middle;
+        padding: 0 10px 0 0;
+    }
+    .hospital-logo {
+        display: block;
+        max-height: 46px;
+        max-width: 112px;
+        object-fit: contain;
+    }
+    .hospital-info-cell {
+        vertical-align: middle;
+        padding: 0;
+    }
+    .hospital-info-cell h1 {
+        font-size: 14.5pt;
+        font-weight: bold;
+        color: #111111;
+        line-height: 1.15;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-brand-right {
+        width: 120px;
+        vertical-align: middle;
+        text-align: right;
+        padding: 0 0 2px 0;
+    }
+    .accreditation-logo {
+        display: inline-block;
+        max-height: 48px;
+        max-width: 72px;
+        object-fit: contain;
+    }
+
+    /* Two-Column Doctor (Left) & Hospital (Right) Details */
+    .rh-doc-hosp-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        margin-bottom: 10px;
+        font-size: 10.5pt;
+        line-height: 1.32;
+        color: #111111;
+    }
+    .rh-doc-col {
+        vertical-align: top;
+        padding: 0 12px 0 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-hosp-col {
+        vertical-align: top;
+        padding: 0;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .rh-doc-name {
+        font-weight: bold;
+        font-size: 11pt;
+        text-transform: uppercase;
+        color: #111111;
+    }
+    .rh-doc-role {
+        font-weight: normal;
+        text-transform: uppercase;
+        color: #111111;
+    }
+    .rh-doc-qual {
+        font-weight: normal;
+        color: #111111;
+    }
+    .rh-doc-reg {
+        margin-top: 1px;
+        color: #111111;
+    }
+    .rh-hosp-row-gap {
+        margin-top: 1px;
+    }
+
+    /* Centered Document Title */
+    .doc-main-title {
+        text-align: center;
+        font-size: 11pt;
+        font-weight: bold;
+        letter-spacing: 0.45px;
+        text-transform: uppercase;
+        color: #111111;
+        margin: 8px 0 10px 0;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+
+    /* Bordered Gate Pass Meta Box */
+    .rh-patient-box {
+        border: 1px solid #cbd5e1;
+        background-color: #f8fafc;
+        border-radius: 4px;
+        padding: 9px 10px;
+        margin-bottom: 12px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .gp-meta-grid {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 10pt;
+        line-height: 1.32;
+        color: #111111;
+    }
+    .gp-meta-grid td {
+        padding: 3px 6px 3px 0;
+        vertical-align: top;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .gp-meta-grid td:last-child {
+        padding-right: 0;
+    }
+
+    /* Section Headings */
+    .gp-sec-heading {
+        font-size: 10.5pt;
+        font-weight: bold;
+        text-transform: uppercase;
+        color: #111111;
+        margin: 12px 0 6px 0;
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+
+    /* Patient & Admission Details Table */
+    .gp-info-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 9.5pt;
+        line-height: 1.32;
+        margin-bottom: 12px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .gp-info-table td {
+        border: 1px solid #cbd5e1;
+        padding: 7px 7px;
+        vertical-align: top;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .gp-lbl-cell {
+        background-color: #f1f5f9;
+        font-weight: bold;
+        color: #1e293b;
+    }
+    .gp-val-cell {
+        background-color: #ffffff;
+        color: #111111;
+    }
+
+    /* Multi-Stage Clearance Table (Monochrome Billing/Discharge Table Style) */
+    .gp-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 9.5pt;
+        line-height: 1.35;
+        margin-bottom: 8px;
+        page-break-inside: auto;
+        break-inside: auto;
+    }
+    .gp-table thead {
+        display: table-header-group;
+    }
+    .gp-table tr {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .gp-table th {
+        border: 1px solid #cbd5e1;
+        padding: 8px 7px;
+        font-weight: bold;
+        color: #000000;
+        text-align: left;
+        text-transform: uppercase;
+        font-size: 9pt;
+        background-color: #ffffff;
+    }
+    .gp-table td {
+        border: 1px solid #cbd5e1;
+        padding: 12px 7px;
+        color: #111111;
+        vertical-align: top;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+
+    /* Clearance Status Colors */
+    .status-cleared {
+        color: #16a34a;
+        font-weight: bold;
+    }
+    .status-pending {
+        color: #d97706;
+        font-weight: bold;
+    }
+    .status-failed {
+        color: #dc2626;
+        font-weight: bold;
+    }
+
+    /* Security Checkpoint Instructions Box */
+    .findings-box {
+        border: 1px solid #cbd5e1;
+        background-color: #f8fafc;
+        border-radius: 4px;
+        padding: 4px 7px;
+        margin-bottom: 4px;
+        font-size: 9.8pt;
+        line-height: 1.25;
+        color: #111111;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    /* Four-Column Signature Section */
+    .sig-end-group {
+        margin-top: 4px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .sig-grid {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 9pt;
+        line-height: 1.22;
+    }
+    .sig-grid td {
+        border: 1px solid #cbd5e1;
+        background-color: #f8fafc;
+        padding: 4px 5px;
+        text-align: center;
+        vertical-align: top;
+        overflow-wrap: break-word;
+        word-wrap: break-word;
+    }
+    .sig-title {
+        font-weight: bold;
+        color: #111111;
+        font-size: 9pt;
+    }
+    .sig-doc-meta {
+        font-weight: bold;
+        color: #111111;
+        font-size: 8.8pt;
+        margin-top: 1px;
+    }
+    .sig-doc-reg {
+        margin-top: 4px;
+    }
+    .sig-space {
+        height: 18px;
+    }
+    .sig-space-compact {
+        height: 28px;
+    }
+    .sig-rule {
+        border-top: 1px solid #475569;
+        margin: 0 4px 2px 4px;
+    }
+    .sig-role-label {
+        font-weight: bold;
+        color: #111111;
+        font-size: 8.8pt;
+    }
+
+    /* Footer Notice */
+    .gp-footer-wrap {
+        margin-top: 4px;
+        padding-top: 3px;
+        border-top: 1px solid #cbd5e1;
+        text-align: center;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .gp-footer-meta {
+        font-size: 8.8pt;
+        color: #444444;
+        margin-bottom: 2px;
+    }
+    .card-carry-footer {
+        text-align: center;
+        font-size: 9.5pt;
+        font-weight: bold;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+        color: #111111;
+    }
+
+    /* Page 2: Security Checkpoint, Signatures & Footer */
+    .gp-page-break-section {
+        page-break-before: always;
+        break-before: page;
+        page-break-inside: avoid;
+        break-inside: avoid;
+        padding-top: 4px;
+    }
+    .gp-page-break-section .gp-sec-heading {
+        margin: 0 0 8px 0;
+    }
+    .gp-page-break-section .findings-box {
+        padding: 8px 10px;
+        margin-bottom: 16px;
+    }
+    .gp-page-break-section .sig-end-group {
+        margin-top: 0;
+    }
+    .gp-page-break-section .gp-footer-wrap {
+        margin-top: 16px;
+        padding-top: 8px;
+    }
+</style>
+</head>
+<body>
+{%- macro _ok(v) -%}{%- if v is not none and (v is boolean or v is number or (v|string|trim|lower not in ('', '-', '--', 'n/a', 'na', 'null', 'none', 'undefined', 'not recorded', 'not applicable', 'unknown'))) -%}1{%- endif -%}{%- endmacro -%}
+
+    <!-- A. Hospital Branding Header -->
+    <table class="rh-brand-table">
+        <tr>
+            <td class="rh-brand-left">
+                <table class="rh-brand-inner">
+                    <tr>
+                        {% if data.hospital.logo_data_uri %}
+                        <td class="rh-logo-cell">
+                            <img class="hospital-logo" src="{{ data.hospital.logo_data_uri }}" alt="Hospital Logo" />
+                        </td>
+                        {% endif %}
+                        <td class="hospital-info-cell">
+                            {% if _ok(data.hospital.name) %}<h1>{{ data.hospital.name }}</h1>{% endif %}
+                        </td>
+                    </tr>
+                </table>
+            </td>
+            <td class="rh-brand-right">
+                {% if data.hospital.is_nabh_accredited and data.hospital.accreditation_logo_data_uri %}
+                <img class="accreditation-logo" src="{{ data.hospital.accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+                {% endif %}
+            </td>
+        </tr>
+    </table>
+
+    <!-- B. Two-Column Doctor (Left) & Hospital (Right) Details -->
+    <table class="rh-doc-hosp-table">
+        <colgroup>
+            <col style="width: 48%;" />
+            <col style="width: 52%;" />
+        </colgroup>
+        <tr>
+            <td class="rh-doc-col">
+                {% if _ok(data.doctor.name) %}
+                <div class="rh-doc-name">{{ data.doctor.name }}</div>
+                {% endif %}
+                {% set doc_role = data.doctor.designation or data.doctor.specialization or data.doctor.department %}
+                {% if _ok(doc_role) %}
+                <div class="rh-doc-role">{{ doc_role }}</div>
+                {% endif %}
+                {% if _ok(data.doctor.qualification) %}
+                <div class="rh-doc-qual">{{ data.doctor.qualification }}</div>
+                {% endif %}
+                {% if _ok(data.doctor.license_number) %}
+                <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ data.doctor.license_number }}</div>
+                {% endif %}
+            </td>
+            <td class="rh-hosp-col">
+                {% if _ok(data.hospital.name) %}
+                <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ data.hospital.name }}</span></div>
+                {% endif %}
+                {% if _ok(data.hospital.address) %}
+                <div><strong>Address :</strong> {{ data.hospital.address }}</div>
+                {% endif %}
+                {% if _ok(data.hospital.phone) %}
+                <div class="rh-hosp-row-gap"><strong>Phone :</strong> {{ data.hospital.phone }}</div>
+                {% endif %}
+                {% if _ok(data.hospital.email) or _ok(data.hospital.website) %}
+                <div class="rh-hosp-row-gap">
+                    {%- if _ok(data.hospital.email) -%}<strong>Email :</strong> {{ data.hospital.email }}{%- endif -%}
+                    {%- if _ok(data.hospital.website) -%}{%- if _ok(data.hospital.email) %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{ data.hospital.website }}{%- endif -%}
+                </div>
+                {% endif %}
+            </td>
+        </tr>
+    </table>
+
+    <!-- 2. Gate Pass Title & Document Information -->
+    <div class="doc-main-title">PATIENT DISCHARGE &amp; SECURITY EXIT GATE PASS</div>
+
+    <div class="rh-patient-box">
+        <table class="gp-meta-grid">
+            <colgroup>
+                <col style="width: 34%;" />
+                <col style="width: 33%;" />
+                <col style="width: 33%;" />
+            </colgroup>
+            <tr>
+                <td><strong>Gate Pass No :</strong> <strong>{{ data.gate_pass.gate_pass_number }}</strong></td>
+                <td><strong>Discharge No :</strong> <strong>{{ data.gate_pass.discharge_number }}</strong></td>
+                <td><strong>Status :</strong> <span class="{{ data.gate_pass.overall_status_class }}">{{ data.gate_pass.overall_status }}</span></td>
+            </tr>
+            <tr>
+                <td><strong>Issued Date &amp; Time :</strong> {{ data.gate_pass.issued_at_str }}</td>
+                <td><strong>Payment Status :</strong> <span class="{{ data.gate_pass.payment_status_class }}">{{ data.gate_pass.payment_status }}</span></td>
+                <td><strong>Authorized By :</strong> {{ data.gate_pass.authorized_by }}</td>
+            </tr>
+        </table>
+    </div>
+
+    <!-- 3. Patient and Admission Details -->
+    <div class="gp-sec-heading">1. Patient &amp; Admission Details</div>
+    <table class="gp-info-table">
+        <colgroup>
+            <col style="width: 21%;" />
+            <col style="width: 29%;" />
+            <col style="width: 21%;" />
+            <col style="width: 29%;" />
+        </colgroup>
+        <tr>
+            <td class="gp-lbl-cell">Patient Name:</td>
+            <td class="gp-val-cell"><strong>{{ data.patient.name }}</strong></td>
+            <td class="gp-lbl-cell">UHID / Patient Code:</td>
+            <td class="gp-val-cell"><strong>{{ data.patient.code }}</strong></td>
+        </tr>
+        <tr>
+            <td class="gp-lbl-cell">Gender / Age:</td>
+            <td class="gp-val-cell">{{ data.patient.gender_age }}</td>
+            <td class="gp-lbl-cell">Contact Number:</td>
+            <td class="gp-val-cell">{{ data.patient.phone }}</td>
+        </tr>
+        <tr>
+            <td class="gp-lbl-cell">Admission Date:</td>
+            <td class="gp-val-cell">{{ data.admission.admission_date_str }}</td>
+            <td class="gp-lbl-cell">Discharge Date:</td>
+            <td class="gp-val-cell">{{ data.admission.discharge_date_str }}</td>
+        </tr>
+        <tr>
+            <td class="gp-lbl-cell">Treating Consultant:</td>
+            <td class="gp-val-cell"><strong>{{ data.doctor.name }}</strong></td>
+            <td class="gp-lbl-cell">Department / Specialty:</td>
+            <td class="gp-val-cell">{{ data.doctor.department_or_spec }}</td>
+        </tr>
+        <tr>
+            <td class="gp-lbl-cell">Ward / Unit:</td>
+            <td class="gp-val-cell">{{ data.admission.ward_name }}</td>
+            <td class="gp-lbl-cell">Bed Number:</td>
+            <td class="gp-val-cell"><strong>{{ data.admission.bed_number }}</strong></td>
+        </tr>
+        <tr>
+            <td class="gp-lbl-cell">Diagnosis on Discharge:</td>
+            <td class="gp-val-cell">{{ data.admission.diagnosis_at_discharge }}</td>
+            <td class="gp-lbl-cell">Condition on Exit:</td>
+            <td class="gp-val-cell">{{ data.admission.condition_on_discharge }}</td>
+        </tr>
+    </table>
+
+    <!-- 4. Multi-Stage Clearance Verification Checklist -->
+    <div class="gp-sec-heading">2. Multi-Stage Clearance Verification Checklist</div>
+    <table class="gp-table">
+        <colgroup>
+            <col style="width: 25%;" />
+            <col style="width: 17%;" />
+            <col style="width: 22%;" />
+            <col style="width: 36%;" />
+        </colgroup>
+        <thead>
+            <tr>
+                <th>Stage / Department</th>
+                <th>Status</th>
+                <th>Cleared Date &amp; Time</th>
+                <th>Verification Remarks</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in data.clearances %}
+            <tr>
+                <td>{{ row.stage }}</td>
+                <td><span class="{{ row.status_class }}">{{ row.status }}</span></td>
+                <td>{{ row.cleared_at_str }}</td>
+                <td>{{ row.remarks }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <!-- 5. Security Checkpoint Instructions, Signatures & Footer (Page 2) -->
+    <div class="gp-page-break-section">
+        <div class="gp-sec-heading">3. Security Checkpoint Instructions</div>
+        <div class="findings-box">
+            <strong>Notice to Security Personnel:</strong>
+            1. Verify the Patient Name, UHID, and Gate Pass Number against the patient's ID wristband before exit.
+            2. Ensure all 3 clearances (Pharmacy, Billing, Payment) and Doctor Approval are marked as <strong>CLEARED</strong>.
+            3. Collect the patient's hospital wristband and record actual departure time at the security gate.
+        </div>
+
+        <!-- 6. Four-Column Signature Section -->
+        <div class="sig-end-group">
+            <table class="sig-grid">
+                <colgroup>
+                    <col style="width: 25%;" />
+                    <col style="width: 25%;" />
+                    <col style="width: 25%;" />
+                    <col style="width: 25%;" />
+                </colgroup>
+                <tr>
+                    <td>
+                        <div class="sig-title">Prepared / Issued By</div>
+                        <div class="sig-space"></div>
+                        <div class="sig-rule"></div>
+                        <div class="sig-role-label">Discharge Coordinator</div>
+                    </td>
+                    <td>
+                        <div class="sig-title">Billing / Accounts Dept</div>
+                        <div class="sig-space"></div>
+                        <div class="sig-rule"></div>
+                        <div class="sig-role-label">Authorized Cashier Sign</div>
+                    </td>
+                    <td>
+                        <div class="sig-title">Approved By Doctor</div>
+                        {% if _ok(data.gate_pass.authorized_by) %}
+                        <div class="sig-doc-meta">
+                            <div>{{ data.gate_pass.authorized_by }}</div>{% if _ok(data.doctor.license_number) %}<div class="sig-doc-reg">Reg No: {{ data.doctor.license_number }}</div>{% endif %}
+                        </div>
+                        <div class="sig-space sig-space-compact"></div>
+                        {% else %}
+                        <div class="sig-space"></div>
+                        {% endif %}
+                        <div class="sig-rule"></div>
+                        <div class="sig-role-label">Signature &amp; Reg No.</div>
+                    </td>
+                    <td>
+                        <div class="sig-title">Security Checkpoint</div>
+                        <div class="sig-space"></div>
+                        <div class="sig-rule"></div>
+                        <div class="sig-role-label">Guard Sign &amp; Exit Time</div>
+                    </td>
+                </tr>
+            </table>
+
+            <!-- 7. Footer -->
+            <div class="gp-footer-wrap">
+                <div class="gp-footer-meta">
+                    {% if _ok(data.hospital.name) %}{{ data.hospital.name }} &bull; {% endif %}Patient Discharge &amp; Security Clearance System &nbsp;|&nbsp; Issued: {{ data.gate_pass.issued_at_str }}
+                </div>
+                <div class="card-carry-footer">CONFIDENTIAL MEDICAL RECORD &bull; VALID FOR SINGLE EXIT ONLY</div>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>

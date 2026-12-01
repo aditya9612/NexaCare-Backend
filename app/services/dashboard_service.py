@@ -312,14 +312,21 @@ class DashboardService:
 
 
     async def patient_dashboard(self, user: User) -> PatientDashboardResponse:
-        patient_result = await self.db.execute(
-            select(Patient).where(Patient.user_id == user.id, Patient.is_deleted.is_(False))
-        )
-        patient = patient_result.scalar_one_or_none()
-        if not patient:
+        from sqlalchemy.orm import joinedload
+        from app.services.patient_service import PatientService
+
+        allowed_ids = await PatientService(self.db)._resolve_allowed_patient_ids(user)
+        if not allowed_ids:
             return PatientDashboardResponse(appointment_history=[], upcoming_appointments=[])
 
-        all_appts = await self.appointment_repo.list_all(patient_id=patient.id, limit=100)
+        result = await self.db.execute(
+            select(Appointment)
+            .options(joinedload(Appointment.patient))
+            .where(Appointment.patient_id.in_(allowed_ids))
+            .order_by(Appointment.appointment_date.desc(), Appointment.appointment_time.desc())
+            .limit(100)
+        )
+        all_appts = list(result.scalars().unique().all())
         history = [a for a in all_appts if a.appointment_status == AppointmentStatus.COMPLETED]
         upcoming = [
             a for a in all_appts

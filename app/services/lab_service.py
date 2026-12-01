@@ -200,8 +200,9 @@ class LabService:
         catalog_status = dump.pop("catalog_status", None)
         if catalog_status is not None:
             dump["is_active"] = str(catalog_status).strip().lower() in ("active", "true", "1")
+        dump["hospital_id"] = hospital_id
         from sqlalchemy.exc import IntegrityError
-        test = LabTest(test_code=generate_lab_test_code(), hospital_id=hospital_id, **dump)
+        test = LabTest(test_code=generate_lab_test_code(), **dump)
         try:
             test = await self.test_repo.create(test)
         except IntegrityError:

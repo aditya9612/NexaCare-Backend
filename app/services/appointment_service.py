@@ -1281,65 +1281,6 @@ class AppointmentService:
         if not is_checked_in:
             raise BadRequestException("Appointment must be checked in first")
 
-        # Check if consultation has been conducted / completed
-        is_consultation_completed = (
-            appointment.queue_status in ("COMPLETED", "CALLED", "IN_PROGRESS", "IN_CONSULTATION")
-            or status in (
-                AppointmentStatus.COMPLETED,
-                "Completed",
-                "completed",
-                "In-Progress",
-                "in-progress",
-                AppointmentStatus.ADMITTED,
-                "Admitted",
-                AppointmentStatus.ADMIT_RECOMMENDED,
-                "Admit Recommended",
-                "admit recommended",
-            )
-            or bool(appointment.admission_recommended or appointment.disposition)
-        )
-
-        if not is_consultation_completed:
-            from sqlalchemy import select, func
-            from app.models.clinical_record_model import ClinicalRecord
-            from app.models.pharmacy_model import Prescription
-            from app.models.lab_model import TestOrder
-
-            has_clinical = await self.db.scalar(
-                select(func.count(ClinicalRecord.id)).where(
-                    ClinicalRecord.appointment_id == appointment.id,
-                    ClinicalRecord.is_deleted == False
-                )
-            ) or 0
-            has_rx = await self.db.scalar(
-                select(func.count(Prescription.id)).where(
-                    Prescription.appointment_id == appointment.id,
-                    Prescription.is_deleted == False
-                )
-            ) or 0
-            has_lab = await self.db.scalar(
-                select(func.count(TestOrder.id)).where(
-                    TestOrder.appointment_id == appointment.id,
-                    TestOrder.is_deleted == False
-                )
-            ) or 0
-
-            if has_clinical > 0 or has_rx > 0 or has_lab > 0:
-                is_consultation_completed = True
-
-        # Enforce that patient cannot check out before the appointment start time without completed consultation
-        if (
-            appointment.appointment_date
-            and appointment.appointment_time
-            and not is_consultation_completed
-        ):
-            from datetime import timezone, timedelta
-            ist_tz = timezone(timedelta(hours=5, minutes=30))
-            now_ist = datetime.now(ist_tz).replace(tzinfo=None)
-            appt_start_datetime = datetime.combine(appointment.appointment_date, appointment.appointment_time)
-            if now_ist < appt_start_datetime:
-                raise BadRequestException("Patient cannot check out before the appointment start time without completed consultation")
-
         if appointment.appointment_status not in (AppointmentStatus.ADMITTED, "Admitted"):
             appointment.appointment_status = AppointmentStatus.COMPLETED
         appointment.check_out_time = datetime.now()

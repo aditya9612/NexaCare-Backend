@@ -43,7 +43,9 @@ class ExpenseService:
         if existing:
             raise ConflictException(f"Expense category with name '{data.name}' already exists")
 
-        category = ExpenseCategory(hospital_id=hospital_id, **data.model_dump())
+        category_data = data.model_dump()
+        category_data["hospital_id"] = hospital_id
+        category = ExpenseCategory(**category_data)
         category = await self.category_repo.create(category)
         await self.audit_repo.create("create", "expense_category", user_id=user_id, resource_id=str(category.id))
         return ExpenseCategoryResponse.model_validate(category)
@@ -122,7 +124,9 @@ class ExpenseService:
             if not vendor:
                 raise NotFoundException(f"Vendor with ID {data.vendor_id} not found")
 
-        expense = Expense(hospital_id=hospital_id, **data.model_dump())
+        expense_data = data.model_dump()
+        expense_data["hospital_id"] = hospital_id
+        expense = Expense(**expense_data)
         expense = await self.expense_repo.create(expense)
         await self.audit_repo.create("create", "expense", user_id=user_id, resource_id=str(expense.id))
 

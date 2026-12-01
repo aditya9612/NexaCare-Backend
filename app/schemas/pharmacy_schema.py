@@ -244,16 +244,39 @@ def validate_time_of_day_value(v: Optional[str]) -> Optional[str]:
     return VALID_TIME_OF_DAY[v_clean]
 
 
+def validate_frequency_value(v: str) -> str:
+    """Validate prescription dose frequency in X-X-X or X-X-X-X digit-dash format."""
+    import re
+    v_clean = str(v or "").strip()
+    if not re.fullmatch(r"\d+-\d+-\d+(?:-\d+)?", v_clean):
+        raise ValueError(
+            "Invalid frequency format. Allowed format is X-X-X or X-X-X-X (e.g., '1-1-0', '1-0-1', '1-1-1-1')."
+        )
+    parts = [int(p) for p in v_clean.split("-")]
+    if sum(parts) <= 0:
+        raise ValueError("Invalid frequency. At least one dose slot must be greater than 0 (e.g., '1-1-0' or '1-1-1-1').")
+    return v_clean
+
+
 class PrescriptionItemCreate(BaseSchema):
     medicine_id: int
     dosage: str
-    frequency: str
+    frequency: str = Field(
+        ...,
+        description="Medicine dose timing schedule in X-X-X (Morning-Afternoon-Night) or X-X-X-X (Morning-Afternoon-Evening-Night) format. Examples: '1-1-0', '1-0-1', '1-1-1-1'.",
+        json_schema_extra={"example": "1-1-0"},
+    )
     duration_days: int = Field(1, ge=1)
     quantity: int = Field(1, ge=1)
     batch_number: str | None = None
     instructions: str | None = None
     meal_timing: Optional[str] = Field(None, description="Allowed: Before Meal, After Meal, With Meal, Empty Stomach, Anytime")
     time_of_day: Optional[str] = Field(None, description="Allowed: Morning, Afternoon, Evening, Night, Bedtime")
+
+    @field_validator("frequency")
+    @classmethod
+    def validate_frequency(cls, v: str) -> str:
+        return validate_frequency_value(v)
 
     @field_validator("meal_timing")
     @classmethod
@@ -276,26 +299,8 @@ class PrescriptionCreate(BaseSchema):
     items: List[PrescriptionItemCreate] = Field(..., min_length=1)
 
 
-class PrescriptionItemUpdate(BaseSchema):
-    medicine_id: int
-    dosage: str
-    frequency: str
-    duration_days: int = Field(1, ge=1)
-    quantity: int = Field(1, ge=1)
-    batch_number: str | None = None
-    instructions: str | None = None
-    meal_timing: Optional[str] = Field(None, description="Allowed: Before Meal, After Meal, With Meal, Empty Stomach, Anytime")
-    time_of_day: Optional[str] = Field(None, description="Allowed: Morning, Afternoon, Evening, Night, Bedtime")
-
-    @field_validator("meal_timing")
-    @classmethod
-    def validate_meal_timing(cls, v: Optional[str]) -> Optional[str]:
-        return validate_meal_timing_value(v)
-
-    @field_validator("time_of_day")
-    @classmethod
-    def validate_time_of_day(cls, v: Optional[str]) -> Optional[str]:
-        return validate_time_of_day_value(v)
+class PrescriptionItemUpdate(PrescriptionItemCreate):
+    pass
 
 
 class PrescriptionItemResponse(BaseSchema):

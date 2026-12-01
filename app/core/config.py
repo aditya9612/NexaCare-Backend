@@ -96,9 +96,17 @@ class Settings(BaseSettings):
 
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
-    SMTP_USERNAME: str = ""
+    SMTP_USERNAME: str = Field(
+        default="",
+        validation_alias=AliasChoices("SMTP_USERNAME", "SMTP_USER"),
+    )
     SMTP_PASSWORD: str = ""
-    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_EMAIL: str = Field(
+        default="",
+        validation_alias=AliasChoices("SMTP_FROM_EMAIL", "SMTP_FROM"),
+    )
+    LEGACY_SMTP_USER: str = Field(default="", validation_alias="SMTP_USER", exclude=True)
+    LEGACY_SMTP_FROM: str = Field(default="", validation_alias="SMTP_FROM", exclude=True)
 
     SMS_API_KEY: str = ""
     WHATSAPP_API_KEY: str = ""
@@ -333,6 +341,10 @@ class Settings(BaseSettings):
             object.__setattr__(self, "APP_ENV", self.ENVIRONMENT)
         elif self.APP_ENV != "development" and self.ENVIRONMENT == "development":
             object.__setattr__(self, "ENVIRONMENT", self.APP_ENV)
+        if not (self.SMTP_USERNAME or "").strip() and (self.LEGACY_SMTP_USER or "").strip():
+            object.__setattr__(self, "SMTP_USERNAME", self.LEGACY_SMTP_USER.strip())
+        if not (self.SMTP_FROM_EMAIL or "").strip() and (self.LEGACY_SMTP_FROM or "").strip():
+            object.__setattr__(self, "SMTP_FROM_EMAIL", self.LEGACY_SMTP_FROM.strip())
         return self
 
     @property

@@ -126,3 +126,43 @@ class EmailMessageResponse(BaseModel):
     class Config:
         from_attributes = True
 
+
+class EmailTemplateResponse(BaseModel):
+    id: int
+    hospital_id: int | None = None
+    name: str
+    subject: str
+    body_html: str
+    body_text: str | None = None
+    language: str
+    variables: list[str] | None = None
+    category: str | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class EmailCampaignResponse(BaseModel):
+    id: int
+    hospital_id: int | None = None
+    campaign_name: str
+    template_id: int | None = None
+    message_content: str | None = None
+    status: str
+    scheduled_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    total_recipients: int
+    sent_count: int
+    failed_count: int
+    skipped_count: int
+    created_by: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+

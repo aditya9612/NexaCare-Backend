@@ -19,19 +19,27 @@ class DepartmentRepository:
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def get_by_name(self, name: str, hospital_id: int | None = None) -> Department | None:
+    async def get_by_name(
+        self, name: str, hospital_id: int | None = None, allow_global: bool = False
+    ) -> Department | None:
         stmt = select(Department).where(func.lower(Department.department_name) == name.strip().lower())
         if hospital_id is not None:
             stmt = stmt.where(Department.hospital_id == hospital_id)
+        elif not allow_global:
+            stmt = stmt.where(Department.hospital_id.is_(None))
         result = await self.db.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
-    async def get_by_code(self, code: str, hospital_id: int | None = None) -> Department | None:
+    async def get_by_code(
+        self, code: str, hospital_id: int | None = None, allow_global: bool = False
+    ) -> Department | None:
         stmt = select(Department).where(func.lower(Department.department_code) == code.strip().lower())
         if hospital_id is not None:
             stmt = stmt.where(Department.hospital_id == hospital_id)
+        elif not allow_global:
+            stmt = stmt.where(Department.hospital_id.is_(None))
         result = await self.db.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def list_all(
         self,

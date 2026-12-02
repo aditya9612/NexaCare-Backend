@@ -121,6 +121,94 @@ class PharmacyService:
                 return resolve_tenant_id(user)
         return None
 
+    async def _notify_pharmacists_safe(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        reference_type: str,
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+    ) -> None:
+        """Dispatch a pharmacist notification defensively without failing business operations."""
+        try:
+            from app.services.notification_service import NotificationService
+
+            await NotificationService(self.db).notify_pharmacists(
+                hospital_id=hospital_id,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                priority=priority,
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch pharmacist notification (%s): %s",
+                notification_type,
+                notif_exc,
+            )
+
+    async def _notify_medicine_stock_and_expiry_alerts(
+        self,
+        medicine: Medicine,
+        hospital_id: int | None,
+        check_stock: bool = True,
+        check_expiry: bool = True,
+    ) -> None:
+        """Send immediate low-stock and expiry alerts for a medicine when thresholds are breached."""
+        target_hid = hospital_id or getattr(medicine, "hospital_id", None)
+        if check_stock:
+            curr_stock = medicine.stock_quantity if medicine.stock_quantity is not None else 0
+            reorder_lvl = medicine.reorder_level if medicine.reorder_level is not None else 10
+            if curr_stock <= reorder_lvl:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Medicine Stock Alert: Low Stock",
+                    message=(
+                        f"Medicine '{medicine.name}' is running low on stock. "
+                        f"Current stock: {curr_stock} (Reorder level: {reorder_lvl})."
+                    ),
+                    notification_type="MEDICINE_SHORTAGE",
+                    reference_type="MEDICINE",
+                    reference_id=medicine.id,
+                    priority="HIGH",
+                )
+
+        if check_expiry and getattr(medicine, "expiry_date", None):
+            exp_date = medicine.expiry_date
+            if isinstance(exp_date, datetime):
+                exp_date = exp_date.date()
+            today = get_today_ist()
+            days_left = (exp_date - today).days
+            batch_label = medicine.batch_number or "N/A"
+            if days_left < 0:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Medicine Expired Alert",
+                    message=f"Medicine '{medicine.name}' (Batch: {batch_label}) expired on {exp_date}.",
+                    notification_type="MEDICINE_EXPIRY_ALERT",
+                    reference_type="MEDICINE",
+                    reference_id=medicine.id,
+                    priority="HIGH",
+                )
+            elif days_left <= 30:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Medicine Expiring Soon",
+                    message=(
+                        f"Medicine '{medicine.name}' (Batch: {batch_label}) "
+                        f"expires in {days_left} day(s) on {exp_date}."
+                    ),
+                    notification_type="MEDICINE_EXPIRY_ALERT",
+                    reference_type="MEDICINE",
+                    reference_id=medicine.id,
+                    priority="HIGH",
+                )
+
     def get_date_range(
         self,
         time_filter: str,
@@ -287,6 +375,13 @@ class PharmacyService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch new inventory notification to pharmacists: %s", notif_err)
 
+        await self._notify_medicine_stock_and_expiry_alerts(
+            medicine,
+            hospital_id or getattr(medicine, "hospital_id", None),
+            check_stock=True,
+            check_expiry=True,
+        )
+
         return MedicineResponse.model_validate(medicine)
 
     async def list_medicines(
@@ -350,6 +445,17 @@ class PharmacyService:
 
         medicine = await self.medicine_repo.update(medicine)
         await self.audit_repo.create("update", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
+
+        check_stock = "stock_quantity" in update_data or "reorder_level" in update_data
+        check_expiry = "expiry_date" in update_data
+        if check_stock or check_expiry:
+            await self._notify_medicine_stock_and_expiry_alerts(
+                medicine,
+                target_hospital_id or getattr(medicine, "hospital_id", None),
+                check_stock=check_stock,
+                check_expiry=check_expiry,
+            )
+
         return MedicineResponse.model_validate(medicine)
 
     async def delete_medicine(self, medicine_id: int, user_id: int, current_user: Any | None = None, hospital_id: int | None = None) -> None:
@@ -368,6 +474,16 @@ class PharmacyService:
                 inv_item.is_deleted = True
                 inv_item.deleted_at = utc_now()
         await self.audit_repo.create("delete", "pharmacy", user_id=user_id, resource_id=str(medicine.id))
+
+        await self._notify_pharmacists_safe(
+            hospital_id=target_hospital_id or getattr(medicine, "hospital_id", None),
+            title="Medicine Removed",
+            message=f"Medicine '{medicine.name}' (Batch: {medicine.batch_number or 'N/A'}) has been removed from pharmacy.",
+            notification_type="MEDICINE_REMOVED",
+            reference_type="MEDICINE",
+            reference_id=medicine.id,
+            priority="NORMAL",
+        )
 
     async def get_low_stock(self, current_user: Any | None = None) -> tuple[list[LowStockAlert], int]:
         hospital_id = resolve_tenant_id(current_user)
@@ -552,7 +668,7 @@ class PharmacyService:
                 hospital_id=hospital_id or getattr(prescription, "hospital_id", None),
                 title="New Prescription Issued",
                 message=f"New prescription #{prescription.prescription_number} issued for patient {patient_name}. Ready for dispensing.",
-                notification_type="PRESCRIPTION_ISSUED",
+                notification_type="PHARMACY_NEW_PRESCRIPTION",
                 reference_type="PRESCRIPTION",
                 reference_id=prescription.id,
                 priority="NORMAL",
@@ -1496,6 +1612,31 @@ class PharmacyService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch pharmacy invoice notification to accountants: %s", exc)
 
+        await self._notify_pharmacists_safe(
+            hospital_id=invoice.hospital_id,
+            title="Pharmacy Bill Generated",
+            message=f"Pharmacy bill ({invoice.invoice_number}) of ₹{invoice.total_amount:,.2f} generated.",
+            notification_type="PHARMACY_BILL_GENERATED",
+            reference_type="PHARMACY_INVOICE",
+            reference_id=invoice.id,
+            priority="NORMAL",
+        )
+
+        if data.prescription_id is None:
+            checked_med_ids: set[int] = set()
+            for inv_item in invoice_items:
+                if inv_item.medicine_id in checked_med_ids:
+                    continue
+                checked_med_ids.add(inv_item.medicine_id)
+                sold_med = await self.medicine_repo.get_by_id(inv_item.medicine_id, hospital_id=hospital_id)
+                if sold_med:
+                    await self._notify_medicine_stock_and_expiry_alerts(
+                        sold_med,
+                        hospital_id,
+                        check_stock=True,
+                        check_expiry=False,
+                    )
+
         return self._invoice_response(invoice)
 
     # --- Returns ---
@@ -2306,6 +2447,20 @@ class PharmacyService:
             hospital_id=hospital_id,
         )
 
+        if not is_received_status:
+            await self._notify_pharmacists_safe(
+                hospital_id=hospital_id or getattr(purchase, "hospital_id", None),
+                title="New Purchase Order Created",
+                message=(
+                    f"Purchase order {purchase.purchase_number} "
+                    f"(₹{purchase.total_amount or 0:,.2f}) created."
+                ),
+                notification_type="PURCHASE_ORDER_CREATED",
+                reference_type="PURCHASE_ORDER",
+                reference_id=purchase.id,
+                priority="NORMAL",
+            )
+
         return self._purchase_response(purchase)
 
     async def list_purchases(self, page: int = 1, size: int = 20, current_user=None) -> PurchaseListResponse:
@@ -2573,6 +2728,35 @@ class PharmacyService:
             user_id=user_id,
             resource_id=str(purchase.id),
         )
+
+        await self._notify_pharmacists_safe(
+            hospital_id=hospital_id or getattr(purchase, "hospital_id", None),
+            title="Purchase Order Received",
+            message=f"Purchase order {purchase.purchase_number} has been received and stock updated.",
+            notification_type="PURCHASE_ORDER_RECEIVED",
+            reference_type="PURCHASE_ORDER",
+            reference_id=purchase.id,
+            priority="NORMAL",
+        )
+
+        today = get_today_ist()
+        for item in purchase.items or []:
+            exp_date = getattr(item, "expiry_date", None)
+            if exp_date:
+                if isinstance(exp_date, datetime):
+                    exp_date = exp_date.date()
+                days_left = (exp_date - today).days
+                if days_left <= 30:
+                    status_msg = f"expired on {exp_date}" if days_left < 0 else f"expires in {days_left} day(s) on {exp_date}"
+                    await self._notify_pharmacists_safe(
+                        hospital_id=hospital_id or getattr(purchase, "hospital_id", None),
+                        title="Medicine Expiry Alert (PO Received)",
+                        message=f"Item in PO {purchase.purchase_number} (Medicine ID: {item.medicine_id}) {status_msg}.",
+                        notification_type="MEDICINE_EXPIRY_ALERT",
+                        reference_type="PURCHASE_ORDER",
+                        reference_id=purchase.id,
+                        priority="HIGH",
+                    )
 
         await self.db.flush()
         reloaded = await self.purchase_repo.get_by_id(purchase.id)
@@ -3282,6 +3466,17 @@ class PharmacyService:
                 errors.append({"row": row_idx, "error": str(e)})
 
         await self.db.flush()
+
+        if created > 0:
+            await self._notify_pharmacists_safe(
+                hospital_id=hospital_id,
+                title="Medicines Bulk Imported",
+                message=f"{created} medicine(s) imported into pharmacy inventory.",
+                notification_type="INVENTORY_ITEM_ADDED",
+                reference_type="MEDICINE",
+                reference_id=None,
+                priority="NORMAL",
+            )
 
         return {
             "total_rows": total_rows,

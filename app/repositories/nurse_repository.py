@@ -657,32 +657,70 @@ class NursePatientAssignmentRepository:
         from app.models.appointment_model import Appointment
         from app.models.discharge_model import Discharge
 
-        # 1. If patient has an active appointment with admission_status "Admitted", they are actively admitted
-        has_active_adm = await self.db.scalar(
-            select(Appointment.id).where(
-                Appointment.patient_id == patient_id,
-                func.lower(Appointment.admission_status) == "admitted",
-            ).limit(1)
+        # 1. Check Patient.status directly
+        discharged_patient = await self.db.scalar(
+            select(Patient.id)
+            .where(
+                Patient.id == patient_id,
+                Patient.is_deleted.is_(False),
+                func.lower(func.trim(Patient.status)) == "discharged",
+            )
+            .limit(1)
         )
-        if has_active_adm:
-            return False
-
-        # 2. Check if patient has any appointment with admission_status == "Discharged"
-        has_discharged_appt = await self.db.scalar(
-            select(Appointment.id).where(
-                Appointment.patient_id == patient_id,
-                func.lower(Appointment.admission_status) == "discharged",
-            ).limit(1)
-        )
-        if has_discharged_appt:
+        if discharged_patient:
             return True
 
-        # 3. Check if patient has a completed discharge record
+        # 2. Check latest active nurse assignment clinical status
+        latest_assign_status = await self.db.scalar(
+            select(NursePatientAssignment.patient_status)
+            .where(
+                NursePatientAssignment.patient_id == patient_id,
+                func.lower(func.trim(NursePatientAssignment.status)) == "active",
+            )
+            .order_by(NursePatientAssignment.id.desc())
+            .limit(1)
+        )
+        if latest_assign_status and latest_assign_status.strip().lower() == "discharged":
+            return True
+
+        # 3. Check latest appointment with an admission_status so stale older "Admitted" rows
+        #    cannot mask a newer discharge while still supporting re-admissions.
+        latest_adm_row = (
+            await self.db.execute(
+                select(Appointment.id, Appointment.admission_status)
+                .where(
+                    Appointment.patient_id == patient_id,
+                    Appointment.admission_status.is_not(None),
+                )
+                .order_by(Appointment.id.desc())
+                .limit(1)
+            )
+        ).first()
+        if latest_adm_row:
+            latest_appt_id, latest_adm_status = latest_adm_row
+            adm_norm = (latest_adm_status or "").strip().lower()
+            if adm_norm == "discharged":
+                return True
+            if adm_norm == "admitted":
+                has_discharge_for_latest = await self.db.scalar(
+                    select(Discharge.id)
+                    .where(
+                        Discharge.patient_id == patient_id,
+                        func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                        Discharge.appointment_id >= latest_appt_id,
+                    )
+                    .limit(1)
+                )
+                return bool(has_discharge_for_latest)
+
+        # 4. Fallback: check if patient has a completed discharge record
         has_discharge_record = await self.db.scalar(
-            select(Discharge.id).where(
+            select(Discharge.id)
+            .where(
                 Discharge.patient_id == patient_id,
-                func.upper(Discharge.discharge_status) == "DISCHARGED",
-            ).limit(1)
+                func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+            )
+            .limit(1)
         )
         if has_discharge_record:
             return True

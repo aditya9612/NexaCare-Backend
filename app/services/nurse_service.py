@@ -1255,9 +1255,18 @@ class NurseService:
         if nurse.hospital_id != patient.hospital_id:
             raise BadRequestException("Nurse and patient must belong to the same hospital.")
 
-        if await self.assignment_repo.is_patient_discharged(patient_id):
+        assign_status_norm = (getattr(assignment, "status", None) or "").strip().lower()
+        assign_patient_status_norm = (getattr(assignment, "patient_status", None) or "").strip().lower()
+        patient_status_norm = (getattr(patient, "status", None) or "").strip().lower()
+
+        if (
+            assign_patient_status_norm == "discharged"
+            or assign_status_norm == "discharged"
+            or patient_status_norm == "discharged"
+            or await self.assignment_repo.is_patient_discharged(patient_id)
+        ):
             raise BadRequestException("Cannot record vitals for a discharged patient.")
-        if assignment.status == "Inactive":
+        if assign_status_norm == "inactive":
             raise BadRequestException("Cannot record vitals for an inactive assignment.")
 
         if data.recorded_at:

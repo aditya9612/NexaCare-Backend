@@ -248,8 +248,9 @@ class LabService:
         catalog_status = dump.pop("catalog_status", None)
         if catalog_status is not None:
             dump["is_active"] = str(catalog_status).strip().lower() in ("active", "true", "1")
+        dump["hospital_id"] = hospital_id
         from sqlalchemy.exc import IntegrityError
-        test = LabTest(test_code=generate_lab_test_code(), hospital_id=hospital_id, **dump)
+        test = LabTest(test_code=generate_lab_test_code(), **dump)
         try:
             test = await self.test_repo.create(test)
         except IntegrityError:
@@ -608,13 +609,15 @@ class LabService:
             if clean_role in ["doctor"]:
                 pass
             elif clean_role in ["patient"]:
-                from app.models.patient_model import Patient
-                result = await self.db.execute(
-                    select(Patient).where(Patient.user_id == current_user.id, Patient.is_deleted == False)
-                )
-                patient = result.scalar_one_or_none()
-                if patient:
-                    patient_id = patient.id
+                from app.services.patient_service import PatientService
+                allowed_patient_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
+                if not allowed_patient_ids:
+                    return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
+                if patient_id is not None:
+                    if patient_id not in allowed_patient_ids:
+                        return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
+                else:
+                    patient_id = allowed_patient_ids
             elif clean_role in [
                 "lab technician", "lab_technician", "lab technician ", "lab user", "lab_user",
                 "lab", "lab staff", "lab_staff", "hospital admin", "hospitaladmin", "admin", "superadmin", "super admin"
@@ -2764,14 +2767,16 @@ class LabService:
             if role_name == "doctor":
                 pass
             elif role_name == "patient":
-                from app.models.patient_model import Patient
-                stmt = select(Patient).where(Patient.user_id == current_user.id, Patient.is_deleted == False)
-                if hospital_id is not None:
-                    stmt = stmt.where(Patient.hospital_id == hospital_id)
-                result = await self.db.execute(stmt)
-                patient = result.scalar_one_or_none()
-                if patient:
-                    patient_ids = patient.id
+                from app.services.patient_service import PatientService
+                allowed_patient_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
+                if not allowed_patient_ids:
+                    return b"", "application/pdf"
+                if patient_id is not None:
+                    if patient_id not in allowed_patient_ids:
+                        return b"", "application/pdf"
+                    patient_ids = patient_id
+                else:
+                    patient_ids = allowed_patient_ids
             elif role_name in ["lab technician", "lab_technician"]:
                 pass
             elif role_name == "nurse":

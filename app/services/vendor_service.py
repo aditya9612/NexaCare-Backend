@@ -40,8 +40,8 @@ class VendorService:
             raise ConflictException(f"Vendor with name '{data.name}' already exists")
 
         vendor_data = data.model_dump()
-        vendor_data.pop("hospital_id", None)
-        vendor = Vendor(**vendor_data, hospital_id=hospital_id)
+        vendor_data["hospital_id"] = hospital_id
+        vendor = Vendor(**vendor_data)
         vendor = await self.vendor_repo.create(vendor)
         if user_id is not None:
             await self.audit_repo.create("create", "vendor", user_id=user_id, resource_id=str(vendor.id), hospital_id=hospital_id)

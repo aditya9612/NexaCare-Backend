@@ -62,7 +62,7 @@ async def create_hospital(
 @router.get("/hospitals", response_model=APIResponse[list[HospitalResponse]])
 async def list_hospitals(
     db: DbSession,
-    current_user: User = Depends(require_super_admin)
+    current_user: CurrentUser,
 ):
     hospitals = await HospitalService(db).list_hospitals()
     return APIResponse(message="Hospitals retrieved successfully", data=hospitals)
@@ -71,7 +71,7 @@ async def list_hospitals(
 async def get_hospital(
     id: int,
     db: DbSession,
-    current_user: User = Depends(require_super_admin)
+    current_user: CurrentUser,
 ):
     hospital = await HospitalService(db).get_hospital(id)
     return APIResponse(message="Hospital retrieved successfully", data=hospital)

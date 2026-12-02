@@ -1387,12 +1387,10 @@ class PharmacyService:
                     f"Invoice '{existing_invoice.invoice_number}' has already been generated for Prescription #{prescription.prescription_number or prescription.id}"
                 )
 
-            # Enforce prescription must be dispensed before creating an invoice
-            if prescription.status.lower() not in ("dispensed", "completed"):
-                raise BadRequestException("Prescription must be dispensed before creating an invoice")
-
-            # CRITICAL: Medicines were already physically deducted on dispense! Do NOT double-deduct stock!
-            deduct_stock = False
+            # Allow invoice creation even if prescription is not yet dispensed.
+            # If already dispensed, medicines were already physically deducted on dispense; do NOT double-deduct stock!
+            is_already_dispensed = bool(prescription.status and prescription.status.lower() in ("dispensed", "completed"))
+            deduct_stock = not is_already_dispensed
 
             # Auto-populate items from prescription if items not supplied
             if not data.items and prescription.items:
@@ -1405,6 +1403,11 @@ class PharmacyService:
                     )
                     for p_item in prescription.items
                 ]
+
+            if not is_already_dispensed:
+                for p_item in (prescription.items or []):
+                    if not p_item.dispensed_quantity:
+                        p_item.dispensed_quantity = p_item.quantity
 
         if not data.items:
             raise BadRequestException("Invoice must contain at least one item")
@@ -1436,6 +1439,12 @@ class PharmacyService:
                     raise BadRequestException(f"Insufficient stock for {medicine.name}")
                 if medicine.expiry_date and medicine.expiry_date < date.today():
                     raise BadRequestException(f"Medicine {medicine.name} has expired")
+
+                # Release reserved stock if reserved
+                if (medicine.reserved_quantity or 0) > 0:
+                    rel_qty = min(medicine.reserved_quantity or 0, item_data.quantity)
+                    await self.medicine_repo.update_reserved_stock(medicine.id, -rel_qty)
+
                 await self.medicine_repo.update_stock(item_data.medicine_id, -item_data.quantity)
 
                 # Deduct from batch
@@ -1443,6 +1452,9 @@ class PharmacyService:
                 if batch_num:
                     batch = await self.batch_repo.get_by_batch_number(medicine.id, batch_num)
                     if batch:
+                        if (batch.reserved_quantity or 0) > 0:
+                            rel_b = min(batch.reserved_quantity or 0, item_data.quantity)
+                            await self.batch_repo.update_batch_reserved_stock(batch.id, -rel_b)
                         await self.batch_repo.update_batch_stock(batch.id, -item_data.quantity)
 
             line_total = round(item_data.quantity * unit_price, 2)
@@ -2323,7 +2335,9 @@ class PharmacyService:
             if existing_gst:
                 raise ConflictException("Supplier with this GST number already exists")
 
-        supplier = Supplier(hospital_id=hospital_id, **data.model_dump())
+        supplier_data = data.model_dump()
+        supplier_data["hospital_id"] = hospital_id
+        supplier = Supplier(**supplier_data)
         supplier = await self.supplier_repo.create(supplier)
         await self.audit_repo.create("create", "pharmacy_supplier", user_id=user_id, resource_id=str(supplier.id))
         return SupplierResponse.model_validate(supplier)

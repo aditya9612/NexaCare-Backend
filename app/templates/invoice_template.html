@@ -12,7 +12,7 @@
 
     body {
       font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-      font-size: 10pt;
+      font-size: 11pt;
       line-height: 1.4;
       color: #333333;
       position: relative;
@@ -121,8 +121,8 @@
       border-collapse: collapse;
       table-layout: fixed;
       margin-bottom: 4px;
-      font-size: 8.2pt;
-      line-height: 1.28;
+      font-size: 9.5pt;
+      line-height: 1.3;
       color: #111111;
     }
 
@@ -144,7 +144,7 @@
 
     .rh-doc-name {
       font-weight: bold;
-      font-size: 8.7pt;
+      font-size: 10pt;
       color: #111111;
     }
 
@@ -180,8 +180,8 @@
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      font-size: 7.5pt;
-      line-height: 1.3;
+      font-size: 9pt;
+      line-height: 1.32;
       color: #111111;
     }
 
@@ -246,7 +246,7 @@
 
     .invoice-title {
       display: block;
-      font-size: 11.5pt;
+      font-size: 12.5pt;
       font-weight: bold;
       color: #1e293b;
       line-height: 1.15;
@@ -256,7 +256,7 @@
 
     .invoice-copy-sub {
       display: block;
-      font-size: 7.5pt;
+      font-size: 8.5pt;
       color: #64748b;
       line-height: 1.2;
       margin-top: 1px;
@@ -314,7 +314,7 @@
 
     /* Items Table */
     .items-section-title {
-      font-size: 11pt;
+      font-size: 12pt;
       font-weight: bold;
       color: #000000;
       margin-bottom: 8px;
@@ -333,7 +333,7 @@
       color: #000000;
       font-weight: 800;
       padding: 8px 10px;
-      font-size: 9.5pt;
+      font-size: 10.5pt;
       border: 1px solid #000000;
     }
 
@@ -368,7 +368,7 @@
       background-color: #fafafa;
       padding: 7px 10px;
       border-radius: 6px;
-      font-size: 9pt;
+      font-size: 10pt;
       color: #475569;
       margin-top: 4px;
       line-height: 1.4;
@@ -420,13 +420,13 @@
     }
 
     .grand-total-label {
-      font-size: 11pt;
+      font-size: 12pt;
       font-weight: 800;
       color: #000000;
     }
 
     .grand-total-value {
-      font-size: 12pt;
+      font-size: 13pt;
       font-weight: 800;
       color: #000000;
     }
@@ -440,7 +440,7 @@
       border-top: 1.5pt solid #cbd5e1;
       padding-top: 10px;
       text-align: center;
-      font-size: 8.5pt;
+      font-size: 9.5pt;
       color: #475569;
       background-color: #ffffff;
     }
@@ -448,7 +448,7 @@
     .footer-thankyou {
       font-weight: bold;
       color: #1e293b;
-      font-size: 9pt;
+      font-size: 10pt;
       margin-bottom: 3px;
     }
 
@@ -683,11 +683,9 @@
   <table class="items-table">
     <thead>
       <tr>
-        <th class="th-header" style="width: 8%; text-align: center;"><strong>Sr. No.</strong></th>
-        <th class="th-header" style="width: 47%; text-align: left;"><strong>Description</strong></th>
-        <th class="th-header" style="width: 10%; text-align: center;"><strong>Qty</strong></th>
-        <th class="th-header" style="width: 15%; text-align: center;"><strong>Unit Price<br>(Rs.)</strong></th>
-        <th class="th-header" style="width: 20%; text-align: right;"><strong>Total (Rs.)</strong></th>
+        <th class="th-header" style="width: 10%; text-align: center;"><strong>Sr. No.</strong></th>
+        <th class="th-header" style="width: 68%; text-align: left;"><strong>Description</strong></th>
+        <th class="th-header" style="width: 22%; text-align: right;"><strong>Total (Rs.)</strong></th>
       </tr>
     </thead>
     <tbody>
@@ -695,8 +693,6 @@
       <tr>
         <td class="td-item" style="text-align: center; color: #000000;">{{ loop.index }}</td>
         <td class="td-item">{{ item.description }}</td>
-        <td class="td-item" style="text-align: center;">{{ item.quantity }}</td>
-        <td class="td-item" style="text-align: right;">{{ item.unit_price }}</td>
         <td class="td-item" style="text-align: right; font-weight: bold;">{{ item.line_total }}</td>
       </tr>
       {% endfor %}
@@ -708,7 +704,7 @@
     <tr>
       <td class="summary-left" style="border: none; padding: 0 15px 0 0;">
         {% if notes %}
-        <div style="font-weight: bold; color: #475569; font-size: 9.5pt; margin-top: 2px;">Notes & Comments:</div>
+        <div style="font-weight: bold; color: #475569; font-size: 10.5pt; margin-top: 2px;">Notes & Comments:</div>
         <div class="notes-box">
           {{ notes }}
         </div>
@@ -749,7 +745,7 @@
           </tr>
           <tr>
             <td class="td-total-label totals-label" style="font-weight: bold; color: #000000;">Balance Due:</td>
-            <td class="td-total-value totals-value" style="font-size: 11pt; color: #000000;">Rs. {{ balance_amount }}
+            <td class="td-total-value totals-value" style="font-size: 12pt; color: #000000;">Rs. {{ balance_amount }}
             </td>
           </tr>
         </table>

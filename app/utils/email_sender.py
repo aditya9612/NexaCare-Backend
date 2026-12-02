@@ -22,14 +22,24 @@ def _send_sync_email(
         logger.info("ENABLE_EMAIL_OTP is False; skipping email delivery to %s", to)
         return True
 
-    smtp_user = settings.SMTP_USERNAME or settings.SMTP_USER
-    if not smtp_user or not settings.SMTP_HOST:
-        logger.warning("SMTP not configured (SMTP_HOST or SMTP_USERNAME missing); skipping email delivery to %s", to)
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_user = (settings.SMTP_USERNAME or settings.SMTP_USER or "").strip()
+    smtp_password = (settings.SMTP_PASSWORD or "").replace(" ", "").strip()
+    if not smtp_user or not smtp_host or not smtp_password:
+        missing = [
+            name
+            for name, val in (
+                ("SMTP_HOST", smtp_host),
+                ("SMTP_USERNAME/SMTP_USER", smtp_user),
+                ("SMTP_PASSWORD", smtp_password),
+            )
+            if not val
+        ]
+        logger.warning("SMTP not configured (%s missing); skipping email delivery to %s", ", ".join(missing), to)
         return False
 
-    from_addr = settings.SMTP_FROM_EMAIL or settings.SMTP_FROM or smtp_user
+    from_addr = (settings.SMTP_FROM_EMAIL or settings.SMTP_FROM or smtp_user).strip()
     sender_name = settings.APP_NAME or "NexaCare"
-    smtp_password = (settings.SMTP_PASSWORD or "").replace(" ", "").strip()
 
     try:
         if attachment_path and os.path.exists(attachment_path):
@@ -70,11 +80,11 @@ def _send_sync_email(
 
         # 1. Attempt STARTTLS on configured port (e.g. 587)
         try:
-            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+            with smtplib.SMTP(smtp_host, settings.SMTP_PORT, timeout=10) as server:
                 server.ehlo()
                 server.starttls()
                 server.ehlo()
-                server.login(settings.SMTP_USER, smtp_password)
+                server.login(smtp_user, smtp_password)
                 server.send_message(msg)
             logger.info("Email delivered successfully to %s (subject: %s)", to, subject)
             return True
@@ -86,8 +96,8 @@ def _send_sync_email(
                 port_err,
             )
             try:
-                with smtplib.SMTP_SSL(settings.SMTP_HOST, 465, timeout=10) as server:
-                    server.login(settings.SMTP_USER, smtp_password)
+                with smtplib.SMTP_SSL(smtp_host, 465, timeout=10) as server:
+                    server.login(smtp_user, smtp_password)
                     server.send_message(msg)
                 logger.info("Email delivered successfully to %s via fallback SSL port 465", to)
                 return True

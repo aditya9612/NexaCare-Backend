@@ -491,6 +491,8 @@ class PatientBedAllocationResponse(BaseSchema):
 
 class PatientResponseBase(BaseSchema):
     id: int
+    hospital_id: int | None = None
+    hospital_name: str | None = None
     patient_code: str
     first_name: str
     last_name: str

@@ -55,6 +55,16 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
     documents = relationship("PatientDocument", back_populates="patient", cascade="all, delete-orphan")
     family_members = relationship("FamilyMember", back_populates="patient", cascade="all, delete-orphan")
     clinical_records = relationship("ClinicalRecord", back_populates="patient")
+    hospital = relationship("Hospital", foreign_keys=[hospital_id], lazy="selectin")
+
+    @property
+    def hospital_name(self) -> str | None:
+        try:
+            if "hospital" in self.__dict__ and self.hospital:
+                return self.hospital.name
+            return None
+        except Exception:
+            return None
     guardian = relationship(
         "Patient",
         remote_side="Patient.id",

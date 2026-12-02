@@ -821,10 +821,15 @@ async def test_continuous_section_flow_natural_pagination(mock_branding):
         and "Final Diagnosis at the time of Discharge" in txt
         for txt in page_texts
     )
-    assert any(
-        "Imaging" in txt and "TREATMENT ON DISCHARGE" in txt
-        for txt in page_texts
-    )
+    assert "Imaging" in full_text and "TREATMENT ON DISCHARGE" in full_text
+    assert full_text.index("Imaging") < full_text.index("TREATMENT ON DISCHARGE")
+    assert all(txt.strip() for txt in page_texts)
+    img_idx = next(i for i, txt in enumerate(page_texts) if "Imaging" in txt)
+    rx_idx = next(i for i, txt in enumerate(page_texts) if "TREATMENT ON DISCHARGE" in txt)
+    assert rx_idx in (img_idx, img_idx + 1)
+    if rx_idx == img_idx + 1:
+        img_blocks = [b for b in doc[img_idx].get_text("blocks") if "Imaging" in b[4]]
+        assert img_blocks and img_blocks[-1][3] > doc[img_idx].rect.height * 0.55
     assert "PLEASE CARRY THIS CARD FOR EVERY HOSPITAL VISIT" in page_texts[-1]
 
 
@@ -1068,7 +1073,7 @@ async def test_header_doctor_credentials_patient_address_pincode_and_consultatio
     assert 'class="rh-patient-grid"' in rendered_html
     assert 'class="rh-qr-svg"' not in rendered_html
     assert 'class="rh-qr-cell"' not in rendered_html
-    assert "font-size: 8.5pt;" in rendered_html
+    assert "font-size: 10pt;" in rendered_html
     assert 'class="rh-header-block"' not in rendered_html
     assert 'class="rh-row-1"' not in rendered_html
     assert 'class="rh-row-23"' not in rendered_html
@@ -1236,11 +1241,22 @@ async def test_long_hospital_and_doctor_names_wrap_cleanly_without_overlap(tmp_p
 
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     p1_flat = " ".join(doc[0].get_text().replace("-\n", "-").split())
+    last_flat = " ".join(doc[-1].get_text().replace("-\n", "-").split())
     assert "Shri Chhatrapati Shivaji Maharaj Memorial" in p1_flat
     assert "Postgraduate Research Institute" in p1_flat
-    assert "Dr. Subramanian Krishnamurthy" in p1_flat
-    assert "Senior Consultant Interventional Cardiologist" in p1_flat
-    assert "Interventional Cardiology & Critical Care" in p1_flat
+    assert "DR. SUBRAMANIAN KRISHNAMURTHY" in p1_flat
+    assert "SENIOR CONSULTANT INTERVENTIONAL CARDIOLOGIST" in p1_flat
+    assert "INTERVENTIONAL CARDIOLOGY & CRITICAL CARE" in p1_flat
+    assert "Dr. Subramanian Krishnamurthy" in last_flat
+    assert "Senior Consultant Interventional Cardiologist" in last_flat
+    assert "Interventional Cardiology & Critical Care" in last_flat
+    sig_blocks = [b for b in doc[-1].get_text("blocks") if "Dr. Subramanian Krishnamurthy" in b[4]]
+    pat_sig_blocks = [b for b in doc[-1].get_text("blocks") if "Patient / Attendant" in b[4]]
+    assert sig_blocks and pat_sig_blocks
+    for b in sig_blocks:
+        assert 0 <= b[0] and b[2] <= doc[-1].rect.width
+        assert 0 <= b[1] and b[3] <= doc[-1].rect.height
+    assert max(b[2] for b in pat_sig_blocks) < min(b[0] for b in sig_blocks)
     assert len(doc[0].get_images()) == 2
 
     # Verify left branding text stays clear of top-right NABH seal and Doctor left col stays clear of Hospital right col

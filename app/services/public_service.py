@@ -153,6 +153,7 @@ class PublicService:
 
     async def list_public_doctors(
         self,
+        hospital_id: Optional[int] = None,
         department_id: Optional[int] = None,
         department: Optional[str] = None,
         specialty: Optional[str] = None,
@@ -162,14 +163,18 @@ class PublicService:
         logger = logging.getLogger("nexacare.public.service")
         try:
             from sqlalchemy.orm import selectinload
-            # Base query to get all non-deleted, available doctors with department eagerly loaded
+            # Base query to get all non-deleted, available doctors with department and hospital eagerly loaded
             query = select(Doctor).options(
                 selectinload(Doctor.department),
                 selectinload(Doctor.schedules),
+                selectinload(Doctor.hospital),
             ).where(
                 Doctor.is_deleted.is_(False),
                 Doctor.availability_status == "available"
             )
+
+            if hospital_id is not None:
+                query = query.where(Doctor.hospital_id == hospital_id)
 
             resolved_department_id = department_id
             if resolved_department_id is None and department:
@@ -263,6 +268,8 @@ class PublicService:
                 response_list.append(
                     PublicDoctorResponse(
                         id=doc.id,
+                        hospital_id=doc.hospital_id,
+                        hospital_name=doc.hospital_name,
                         name=f"Dr. {doc.first_name or ''} {doc.last_name or ''}".strip(),
                         specialty=doc.specialization or "General Practice",
                         department=dept_name,

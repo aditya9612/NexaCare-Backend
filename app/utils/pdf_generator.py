@@ -305,8 +305,6 @@ async def generate_invoice_pdf(bill_number: str, data: dict) -> tuple[str, bytes
     return str(file_path), pdf_bytes
 
 
-from typing import Any
-
 def format_cell_value(val: Any) -> str:
     if val is None:
         return ""

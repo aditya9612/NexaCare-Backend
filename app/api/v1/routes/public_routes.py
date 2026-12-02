@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.core.dependencies import DbSession
 from app.schemas.common_schema import APIResponse
 from app.schemas.appointment_schema import AppointmentResponse
+from app.schemas.hospital_schema import HospitalResponse
 from app.schemas.public_schema import (
     AdvancedBookingRequest,
     PublicDoctorResponse,
@@ -16,13 +17,34 @@ from app.schemas.public_schema import (
     SymptomAnalysisResponse,
 )
 from app.services.public_service import PublicService
+from app.services.hospital_service import HospitalService
 
 router = APIRouter()
+
+
+@router.get("/hospitals/{hospital_id}", response_model=APIResponse[HospitalResponse])
+async def get_public_hospital(
+    hospital_id: int,
+    db: DbSession,
+):
+    """Get public hospital facility profile by ID."""
+    hospital = await HospitalService(db).get_hospital(hospital_id)
+    return APIResponse(message="Hospital retrieved successfully", data=hospital)
+
+
+@router.get("/hospitals", response_model=APIResponse[List[HospitalResponse]])
+async def list_public_hospitals(
+    db: DbSession,
+):
+    """List all registered hospitals."""
+    hospitals = await HospitalService(db).list_hospitals()
+    return APIResponse(message="Hospitals retrieved successfully", data=hospitals)
 
 
 @router.get("/doctors", response_model=APIResponse[List[PublicDoctorResponse]])
 async def list_public_doctors(
     db: DbSession,
+    hospital_id: Optional[int] = None,
     department_id: Optional[int] = None,
     department: Optional[str] = None,
     specialty: Optional[str] = None,
@@ -31,13 +53,14 @@ async def list_public_doctors(
     """
     Get available doctors with their availability slots and weekly schedule.
     `working_days` / `weekly_schedule.day_name` use MONDAY–SUNDAY (day_of_week 0–6).
-    Supports optional filters: department_id, department, specialty, date.
+    Supports optional filters: hospital_id, department_id, department, specialty, date.
     """
     import logging
     logger = logging.getLogger("nexacare.api.public")
     
     try:
         doctors = await PublicService(db).list_public_doctors(
+            hospital_id=hospital_id,
             department_id=department_id,
             department=department,
             specialty=specialty,

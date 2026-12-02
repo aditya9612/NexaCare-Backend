@@ -1,7 +1,7 @@
 """fix_department_hospital_unique_constraints
 
 Revision ID: 8fb192931475
-Revises: 60cb5bb34ef1
+Revises: 99d05c58cac6
 Create Date: 2026-12-01 18:12:53.630052
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 
 revision: str = '8fb192931475'
-down_revision: Union[str, None] = '60cb5bb34ef1'
+down_revision: Union[str, None] = '99d05c58cac6'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

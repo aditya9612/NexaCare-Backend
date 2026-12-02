@@ -46,6 +46,22 @@ class ExpenseService:
         category = ExpenseCategory(hospital_id=hospital_id, **data.model_dump())
         category = await self.category_repo.create(category)
         await self.audit_repo.create("create", "expense_category", user_id=user_id, resource_id=str(category.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id or getattr(category, "hospital_id", None),
+                title="New Expense Category Added",
+                message=f"New expense category '{category.name}' has been added.",
+                notification_type="EXPENSE_CATEGORY_CREATED",
+                reference_type="EXPENSE_CATEGORY",
+                reference_id=category.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch expense category notification to accountants: %s", notif_exc)
+
         return ExpenseCategoryResponse.model_validate(category)
 
     async def list_categories(self, page: int = 1, size: int = 20, current_user: Any | None = None):
@@ -122,7 +138,9 @@ class ExpenseService:
             if not vendor:
                 raise NotFoundException(f"Vendor with ID {data.vendor_id} not found")
 
-        expense = Expense(hospital_id=hospital_id, **data.model_dump())
+        expense_data = data.model_dump()
+        expense_data.pop("hospital_id", None)
+        expense = Expense(hospital_id=hospital_id, **expense_data)
         expense = await self.expense_repo.create(expense)
         await self.audit_repo.create("create", "expense", user_id=user_id, resource_id=str(expense.id))
 
@@ -138,6 +156,23 @@ class ExpenseService:
             user_id=user_id,
             hospital_id=hospital_id,
         )
+
+        try:
+            from app.services.notification_service import NotificationService
+            category_name = category.name if category else "Expense"
+            desc = f" ({expense.description})" if expense.description else ""
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id or getattr(expense, "hospital_id", None),
+                title="New Expense Recorded",
+                message=f"Expense of ₹{expense.amount:,.2f} recorded under {category_name}{desc}.",
+                notification_type="EXPENSE_CREATED",
+                reference_type="EXPENSE",
+                reference_id=expense.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch expense notification to accountants: %s", notif_exc)
 
         return ExpenseResponse.model_validate(expense)
 
@@ -739,6 +774,24 @@ class ExpenseService:
         await self._update_expense_status(expense.id)
 
         await self.audit_repo.create("create", "vendor_payment", user_id=user_id, resource_id=str(payment.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            vendor_name = vendor.name if vendor else "Vendor"
+            method_str = f" via {payment.payment_method}" if getattr(payment, "payment_method", None) else ""
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id or getattr(payment, "hospital_id", None) or getattr(expense, "hospital_id", None),
+                title="Vendor Payment Processed",
+                message=f"Payment of ₹{payment.amount:,.2f} processed for vendor '{vendor_name}'{method_str}.",
+                notification_type="VENDOR_PAYMENT_PROCESSED",
+                reference_type="VENDOR_PAYMENT",
+                reference_id=payment.id,
+                priority="HIGH",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch vendor payment notification to accountants: %s", notif_exc)
+
         return VendorPaymentResponse.model_validate(payment)
 
     async def list_payments(self, page: int = 1, size: int = 20, vendor_id: int | None = None, expense_id: int | None = None, current_user: Any | None = None):

@@ -40,10 +40,28 @@ class VendorService:
             raise ConflictException(f"Vendor with name '{data.name}' already exists")
 
         vendor_data = data.model_dump()
+        vendor_data.pop("hospital_id", None)
         vendor = Vendor(**vendor_data, hospital_id=hospital_id)
         vendor = await self.vendor_repo.create(vendor)
         if user_id is not None:
             await self.audit_repo.create("create", "vendor", user_id=user_id, resource_id=str(vendor.id), hospital_id=hospital_id)
+
+        try:
+            from app.services.notification_service import NotificationService
+            type_str = f" ({vendor.vendor_type})" if getattr(vendor, "vendor_type", None) else ""
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id or getattr(vendor, "hospital_id", None),
+                title="New Vendor Added",
+                message=f"New vendor '{vendor.name}'{type_str} has been added.",
+                notification_type="VENDOR_CREATED",
+                reference_type="VENDOR",
+                reference_id=vendor.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch vendor created notification to accountants: %s", notif_exc)
+
         return VendorResponse.model_validate(vendor)
 
     async def list_vendors(

@@ -499,6 +499,14 @@ class NurseCommunicationService:
         if not alert:
             raise NotFoundException("Emergency alert not found")
 
+        status_norm = (alert.status or "").strip().lower()
+        if status_norm == "acknowledged":
+            raise BadRequestException(
+                "Acknowledged emergency alerts cannot be deleted; only pending alerts can be deleted"
+            )
+        if status_norm != "pending":
+            raise BadRequestException("Only pending emergency alerts can be deleted")
+
         await self.repo.delete_emergency_alert(alert)
 
     async def _notify_emergency_channels(self, patient_id: int, message: str, appointment_id: int | None = None) -> None:

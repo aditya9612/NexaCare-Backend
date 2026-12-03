@@ -1249,7 +1249,12 @@ class AppointmentService:
         if not appointment.queue_status or appointment.queue_status == "CANCELLED":
             appointment.queue_status = "WAITING"
         await self.db.flush()
-        await self._create_queue_notification(appointment, f"Patient checked in for appointment {appointment.appointment_number}")
+        await self._create_queue_notification(
+            appointment,
+            f"Patient checked in for appointment {appointment.appointment_number}",
+            title="Patient Checked In",
+            notification_type="APPOINTMENT_CHECKED_IN",
+        )
         return appointment
 
     async def check_out(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1288,7 +1293,12 @@ class AppointmentService:
             appointment.queue_status = "COMPLETED"
 
         await self.db.flush()
-        await self._create_queue_notification(appointment, f"Patient checked out for appointment {appointment.appointment_number}")
+        await self._create_queue_notification(
+            appointment,
+            f"Patient checked out for appointment {appointment.appointment_number}",
+            title="Patient Checked Out",
+            notification_type="APPOINTMENT_CHECKED_OUT",
+        )
         return appointment
 
     async def generate_queue_token(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1440,6 +1450,8 @@ class AppointmentService:
             await self._create_queue_notification(
                 appointment,
                 f"Appointment #{appointment.appointment_number} completed (Token {appointment.queue_token or 'N/A'})",
+                title="Appointment Completed",
+                notification_type="APPOINTMENT_COMPLETED",
             )
         except Exception as notif_exc:
             import logging
@@ -1485,12 +1497,20 @@ class AppointmentService:
         await self.db.flush()
         return appointment
 
-    async def _create_queue_notification(self, appointment: Appointment, message: str) -> None:
+    async def _create_queue_notification(
+        self,
+        appointment: Appointment,
+        message: str,
+        title: str = "Appointment Queue Alert",
+        notification_type: str = "QUEUE_ALERT",
+    ) -> None:
         from app.models.doctor_model import Doctor
         from app.models.patient_model import Patient
         from app.services.notification_service import NotificationService
         from sqlalchemy import select
+        import logging
 
+        logger = logging.getLogger(__name__)
         doc_user_id = await self.db.scalar(
             select(Doctor.user_id).where(Doctor.id == appointment.doctor_id)
         )
@@ -1499,41 +1519,38 @@ class AppointmentService:
         )
 
         notif_service = NotificationService(self.db)
-        if doc_user_id:
-            await notif_service.dispatch_notification(
-                user_id=doc_user_id,
-                title="Appointment Queue Alert",
-                message=message,
-                notification_type="QUEUE_ALERT",
-                reference_type="APPOINTMENT",
-                reference_id=appointment.id,
-                priority="NORMAL"
-            )
-
-        if pat_user_id:
-            await notif_service.dispatch_notification(
-                user_id=pat_user_id,
-                title="Appointment Queue Alert",
-                message=message,
-                notification_type="QUEUE_ALERT",
-                reference_type="APPOINTMENT",
-                reference_id=appointment.id,
-                priority="NORMAL"
-            )
+        for target_user_id in (doc_user_id, pat_user_id):
+            if target_user_id:
+                try:
+                    await notif_service.dispatch_notification(
+                        user_id=target_user_id,
+                        title=title,
+                        message=message,
+                        notification_type=notification_type,
+                        reference_type="APPOINTMENT",
+                        reference_id=appointment.id,
+                        priority="NORMAL",
+                    )
+                except Exception as user_notif_err:
+                    logger.warning(
+                        "Failed to dispatch %s notification to user %s: %s",
+                        notification_type,
+                        target_user_id,
+                        user_notif_err,
+                    )
 
         try:
             await notif_service.notify_receptionists(
                 hospital_id=appointment.hospital_id,
-                title="Appointment Queue Alert",
+                title=title,
                 message=message,
-                notification_type="QUEUE_ALERT",
+                notification_type=notification_type,
                 reference_type="APPOINTMENT",
                 reference_id=appointment.id,
                 priority="NORMAL",
             )
         except Exception as recp_notif_err:
-            import logging
-            logging.getLogger(__name__).warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
+            logger.warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
 
     async def get_confirmed_visit_list(
         self,

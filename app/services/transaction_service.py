@@ -129,6 +129,25 @@ class TransactionService:
             await BillingService(self.db)._recalculate_billing(billing)
 
         await self.audit_repo.create("create", "transaction", user_id=user_id, resource_id=str(payment.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            action_desc = "Refund" if is_refund else "Payment"
+            method_desc = f" via {payment.payment_method}" if payment.payment_method else ""
+            bill_desc = f" for bill #{billing.bill_number}" if getattr(billing, "bill_number", None) else ""
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=getattr(billing, "hospital_id", None) or getattr(payment, "hospital_id", None) or target_hospital_id,
+                title=f"Transaction Recorded ({action_desc})",
+                message=f"{action_desc} of ₹{payment.amount:,.2f} recorded{bill_desc}{method_desc}.",
+                notification_type="TRANSACTION_RECORDED",
+                reference_type="TRANSACTION",
+                reference_id=payment.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch transaction notification to accountants: %s", notif_exc)
+
         return TransactionResponse.model_validate(payment)
 
     async def get_transaction(self, transaction_id: int, current_user = None) -> TransactionResponse:

@@ -114,29 +114,37 @@ class NurseService:
         )
 
     @staticmethod
-    def _to_detail_response(nurse: Nurse) -> NurseDetailResponse:
+    def _to_detail_response(nurse: Nurse, staff: Any | None = None) -> NurseDetailResponse:
         user = nurse.user
-        role = user.role if user else None
-        dept = nurse.department
+        role = (user.role if user else None) or (staff.role if staff else None)
+        dept = nurse.department or (staff.department if staff else None)
 
         dept_resp = DepartmentResponse.model_validate(dept) if dept else None
         role_resp = RoleResponse.model_validate(role) if role else None
 
+        is_active = bool(user.is_active) if user else bool(getattr(staff, "status", 0) == 1)
+        status_val = getattr(staff, "status", None)
+        if status_val is None:
+            status_val = 1 if is_active else 0
+
         return NurseDetailResponse(
             id=nurse.id,
+            hospital_id=nurse.hospital_id if nurse.hospital_id is not None else (staff.hospital_id if staff else None),
+            staff_id=staff.id if staff else None,
+            staff_code=staff.staff_code if staff else None,
             nurse_code=nurse.nurse_code,
             user_id=nurse.user_id,
             license_number=nurse.license_number,
-            department_id=nurse.department_id,
+            department_id=nurse.department_id if nurse.department_id is not None else (staff.department_id if staff else None),
             shift=nurse.shift,
             created_at=nurse.created_at,
             updated_at=nurse.updated_at,
-            full_name=user.full_name if user else "",
-            email=user.email if user else "",
-            phone=user.phone if user else None,
-            role_name=role.name if role else "Nurse",
-            status=1 if (user and user.is_active) else 0,
-            is_active=user.is_active if user else False,
+            full_name=(user.full_name if user and user.full_name else (staff.full_name if staff else "")),
+            email=(user.email if user and user.email else (staff.email if staff else "")),
+            phone=(user.phone if user and user.phone else (staff.phone if staff else None)),
+            role_name=(role.name if role else (staff.role_name if staff else "Nurse")),
+            status=status_val,
+            is_active=is_active,
             gender=user.gender if user else None,
             date_of_birth=user.date_of_birth if user else None,
             address=user.address if user else None,
@@ -145,14 +153,17 @@ class NurseService:
             role=role_resp,
         )
 
-    async def get_by_id(self, nurse_id: int) -> NurseDetailResponse:
-        nurse = await self.repo.get_by_id_with_details(nurse_id)
+    async def get_by_id(self, nurse_id: int, hospital_id: int | None = None) -> NurseDetailResponse:
+        staff = None
+        nurse = await self.repo.get_by_id_with_details(nurse_id, hospital_id=hospital_id)
+        if nurse:
+            staff = await self.repo.get_staff_for_nurse(nurse)
+        else:
+            nurse, staff = await self.repo.get_by_staff_id_with_details(nurse_id, hospital_id=hospital_id)
+
         if not nurse:
             raise NotFoundException("Nurse not found")
-        return self._to_detail_response(nurse)
-    async def get_by_id(self, nurse_id: int, hospital_id: int | None = None) -> NurseResponse:
-        nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
-        return NurseResponse.model_validate(nurse)
+        return self._to_detail_response(nurse, staff=staff)
 
     async def create(self, data: NurseCreate, user_id: int, hospital_id: int | None = None) -> NurseResponse:
         # Validate that the user exists

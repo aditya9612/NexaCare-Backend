@@ -72,7 +72,7 @@ class NurseRepository:
         result = await self.db.execute(self._base_query(hospital_id=hospital_id).where(Nurse.id == nurse_id))
         return result.scalar_one_or_none()
 
-    async def get_by_id_with_details(self, nurse_id: int) -> Nurse | None:
+    async def get_by_id_with_details(self, nurse_id: int, hospital_id: int | None = None) -> Nurse | None:
         query = (
             select(Nurse)
             .options(
@@ -81,8 +81,88 @@ class NurseRepository:
             )
             .where(Nurse.id == nurse_id)
         )
+        if hospital_id is not None:
+            query = query.where(Nurse.hospital_id == hospital_id)
         result = await self.db.execute(query)
         return result.scalar_one_or_none()
+
+    async def get_staff_for_nurse(self, nurse: Nurse):
+        from app.models.staff_model import Staff
+
+        user_email = nurse.user.email if getattr(nurse, "user", None) else None
+        match_clauses = []
+        if user_email:
+            match_clauses.append(func.lower(Staff.email) == user_email.strip().lower())
+        if nurse.nurse_code:
+            match_clauses.append(func.lower(Staff.staff_code) == nurse.nurse_code.strip().lower())
+        if not match_clauses:
+            return None
+
+        query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(
+                Staff.is_deleted.is_(False),
+                or_(*match_clauses),
+            )
+        )
+        if nurse.hospital_id is not None:
+            query = query.where(Staff.hospital_id == nurse.hospital_id)
+        result = await self.db.execute(query)
+        return result.scalars().first()
+
+    async def get_by_staff_id_with_details(
+        self, staff_id: int, hospital_id: int | None = None
+    ) -> tuple[Nurse | None, object | None]:
+        from app.models.staff_model import Staff
+
+        staff_query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(Staff.id == staff_id, Staff.is_deleted.is_(False))
+        )
+        if hospital_id is not None:
+            staff_query = staff_query.where(Staff.hospital_id == hospital_id)
+        staff_res = await self.db.execute(staff_query)
+        staff = staff_res.scalar_one_or_none()
+        if not staff:
+            return None, None
+
+        nurse = None
+        if staff.email:
+            q_email = (
+                select(Nurse)
+                .join(User, Nurse.user_id == User.id)
+                .options(
+                    selectinload(Nurse.user).selectinload(User.role),
+                    selectinload(Nurse.department),
+                )
+                .where(func.lower(User.email) == staff.email.strip().lower())
+            )
+            if hospital_id is not None:
+                q_email = q_email.where(Nurse.hospital_id == hospital_id)
+            elif staff.hospital_id is not None:
+                q_email = q_email.where(Nurse.hospital_id == staff.hospital_id)
+            res = await self.db.execute(q_email)
+            nurse = res.scalars().first()
+
+        if not nurse and staff.staff_code:
+            q_code = (
+                select(Nurse)
+                .options(
+                    selectinload(Nurse.user).selectinload(User.role),
+                    selectinload(Nurse.department),
+                )
+                .where(func.lower(Nurse.nurse_code) == staff.staff_code.strip().lower())
+            )
+            if hospital_id is not None:
+                q_code = q_code.where(Nurse.hospital_id == hospital_id)
+            elif staff.hospital_id is not None:
+                q_code = q_code.where(Nurse.hospital_id == staff.hospital_id)
+            res = await self.db.execute(q_code)
+            nurse = res.scalars().first()
+
+        return nurse, staff
 
     async def get_by_license(self, license_number: str) -> Nurse | None:
         result = await self.db.execute(

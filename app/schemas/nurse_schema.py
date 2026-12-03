@@ -71,6 +71,9 @@ class NurseResponse(BaseSchema):
 
 
 class NurseDetailResponse(NurseResponse):
+    hospital_id: int | None = None
+    staff_id: int | None = None
+    staff_code: str | None = None
     full_name: str
     email: str
     phone: str | None = None

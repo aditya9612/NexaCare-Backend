@@ -102,7 +102,9 @@ class ESITriageLevel:
 
 class BookingSource(str, Enum):
     """How the appointment was booked (channel), distinct from appointment_type."""
+    ADMIN = "admin"
     STAFF = "staff"
+    DOCTOR = "doctor"
     PATIENT_PORTAL = "patient_portal"
     AI_CHAT = "ai_chat"
     AI_VOICE = "ai_voice"

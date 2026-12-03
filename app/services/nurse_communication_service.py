@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.core.constants import UserRole
 from app.models.user_model import User
+from app.models.patient_model import Patient
 from app.models.nurse_model import Nurse, NursePatientAssignment, PatientUpdate, EmergencyAlert
 from app.models.doctor_model import Doctor
 from app.models.appointment_model import Appointment
@@ -364,36 +365,80 @@ class NurseCommunicationService:
             raise NotFoundException("Emergency alert not found")
 
         # 1. Prevent repeated acknowledgement of an already acknowledged alert
-        if alert.status == "acknowledged":
+        if (alert.status or "").strip().lower() == "acknowledged":
             raise BadRequestException("Emergency alert has already been acknowledged")
 
-        # 2. Check if user is a registered doctor or super admin
-        role_name = current_user.role.name if getattr(current_user, "role", None) else getattr(current_user, "role_name", "")
-        doctor_stmt = select(Doctor).where(Doctor.user_id == current_user.id)
-        doctor = await self.db.scalar(doctor_stmt)
-        if not doctor and role_name != "Super Admin":
-            raise ForbiddenException("Only registered doctors can acknowledge emergency alerts")
+        # 2. Check actor role & tenant/doctor authorization
+        raw_role = current_user.role.name if getattr(current_user, "role", None) else getattr(current_user, "role_name", "")
+        role_norm = (raw_role or "").strip().lower().replace("_", " ")
+        is_super_admin = role_norm == "super admin"
+        is_hospital_admin = role_norm == "hospital admin"
 
-        # 3. Only the doctor assigned to the alert should be allowed to acknowledge it
-        assigned_doctor_user_id = await self.get_assigned_doctor_user_id(
-            alert.patient_id, appointment_id=alert.appointment_id
-        )
-
-        is_assigned = False
-        if assigned_doctor_user_id and current_user.id == assigned_doctor_user_id:
-            is_assigned = True
-        elif alert.appointment_id and doctor:
-            appt_doc = await self.db.scalar(
-                select(Appointment.doctor_id).where(
-                    Appointment.id == alert.appointment_id,
-                    Appointment.doctor_id == doctor.id,
-                )
+        doctor = None
+        if is_hospital_admin:
+            admin_hosp_id = getattr(current_user, "hospital_id", None)
+            patient = await self.db.get(Patient, alert.patient_id)
+            if admin_hosp_id is None or not patient or patient.hospital_id != admin_hosp_id:
+                raise ForbiddenException("Access denied: Cannot acknowledge emergency alerts outside your hospital")
+        elif not is_super_admin:
+            doctor = await self.db.scalar(
+                select(Doctor).where(Doctor.user_id == current_user.id, Doctor.is_deleted.is_(False))
             )
-            if appt_doc:
-                is_assigned = True
+            if not doctor and role_norm == "doctor" and getattr(current_user, "email", None):
+                email_q = select(Doctor).where(
+                    func.lower(Doctor.email) == current_user.email.strip().lower(),
+                    Doctor.is_deleted.is_(False),
+                )
+                if getattr(current_user, "hospital_id", None) is not None:
+                    email_q = email_q.where(Doctor.hospital_id == current_user.hospital_id)
+                doctor = await self.db.scalar(email_q)
 
-        if not is_assigned and role_name != "Super Admin":
-            raise ForbiddenException("Only the doctor assigned to this alert can acknowledge it")
+            if not doctor:
+                raise ForbiddenException("Only registered doctors or hospital admins can acknowledge emergency alerts")
+
+            doc_hosp_id = getattr(current_user, "hospital_id", None)
+            if doc_hosp_id is not None:
+                patient = await self.db.get(Patient, alert.patient_id)
+                if not patient or patient.hospital_id != doc_hosp_id:
+                    raise ForbiddenException("Access denied: Cannot acknowledge emergency alerts outside your hospital")
+
+            # 3. Only the doctor assigned to the alert should be allowed to acknowledge it
+            assigned_doctor_user_id = await self.get_assigned_doctor_user_id(
+                alert.patient_id, appointment_id=alert.appointment_id
+            )
+
+            is_assigned = False
+            if assigned_doctor_user_id and current_user.id == assigned_doctor_user_id:
+                is_assigned = True
+            elif alert.appointment_id:
+                appt_doc = await self.db.scalar(
+                    select(Appointment.doctor_id).where(
+                        Appointment.id == alert.appointment_id,
+                        Appointment.doctor_id == doctor.id,
+                    )
+                )
+                if appt_doc:
+                    is_assigned = True
+            else:
+                has_appt = await self.db.scalar(
+                    select(Appointment.id).where(
+                        Appointment.patient_id == alert.patient_id,
+                        Appointment.doctor_id == doctor.id,
+                    ).limit(1)
+                )
+                has_cr = None
+                if not has_appt:
+                    has_cr = await self.db.scalar(
+                        select(ClinicalRecord.id).where(
+                            ClinicalRecord.patient_id == alert.patient_id,
+                            ClinicalRecord.doctor_id == doctor.id,
+                        ).limit(1)
+                    )
+                if has_appt or has_cr:
+                    is_assigned = True
+
+            if not is_assigned:
+                raise ForbiddenException("Only the doctor assigned to this alert can acknowledge it")
 
         # 4. Update status and acknowledgment timestamps
         now_dt = datetime.now(timezone.utc)
@@ -409,12 +454,26 @@ class NurseCommunicationService:
                 nurse_user_id = await self.db.scalar(nurse_stmt)
                 if nurse_user_id:
                     nurse_user = await self.db.get(User, nurse_user_id)
-                    doc_name = current_user.full_name or "Doctor"
+                    if is_hospital_admin:
+                        actor_label = (
+                            f"Hospital Admin {current_user.full_name}"
+                            if getattr(current_user, "full_name", None)
+                            else "Hospital Admin"
+                        )
+                    elif is_super_admin and not doctor:
+                        actor_label = (
+                            f"Super Admin {current_user.full_name}"
+                            if getattr(current_user, "full_name", None)
+                            else "Super Admin"
+                        )
+                    else:
+                        doc_name = getattr(current_user, "full_name", None) or "Doctor"
+                        actor_label = f"Dr. {doc_name}"
                     notif_service = NotificationService(self.db)
                     await notif_service.dispatch_notification(
                         user_id=nurse_user_id,
                         title="Emergency Alert Acknowledged",
-                        message=f"Dr. {doc_name} has acknowledged the emergency alert for patient ID {alert.patient_id}.",
+                        message=f"{actor_label} has acknowledged the emergency alert for patient ID {alert.patient_id}.",
                         notification_type="PATIENT_EMERGENCY_ACKNOWLEDGED",
                         reference_type="PATIENT",
                         reference_id=alert.patient_id,
@@ -439,6 +498,14 @@ class NurseCommunicationService:
 
         if not alert:
             raise NotFoundException("Emergency alert not found")
+
+        status_norm = (alert.status or "").strip().lower()
+        if status_norm == "acknowledged":
+            raise BadRequestException(
+                "Acknowledged emergency alerts cannot be deleted; only pending alerts can be deleted"
+            )
+        if status_norm != "pending":
+            raise BadRequestException("Only pending emergency alerts can be deleted")
 
         await self.repo.delete_emergency_alert(alert)
 

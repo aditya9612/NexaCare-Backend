@@ -22,6 +22,11 @@ from app.models.email_model import (
 )
 from app.models.hospital_model import Hospital
 from app.models.patient_model import Patient
+from app.schemas.email_schema import (
+    EmailBroadcastCounts,
+    EmailMessageCounts,
+    EmailTemplateCounts,
+)
 from app.utils.pagination import PaginationParams
 
 
@@ -281,6 +286,137 @@ class EmailRepository:
         res = await self.db.execute(stmt)
         return list(res.scalars().all())
 
+    def _build_message_conditions(
+        self,
+        hospital_id: int | None,
+        status: str | None = None,
+        patient_id: int | None = None,
+        source_type: str | None = None,
+        allowed_source_types: list[str] | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        campaign_id: int | None = None,
+        appointment_id: int | None = None,
+        discharge_id: int | None = None,
+        follow_up_date: date | None = None,
+        recipient_email: str | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Any]:
+        conditions: list[Any] = []
+        if allowed_source_types:
+            conditions.append(EmailMessage.source_type.in_(allowed_source_types))
+        if hospital_id is not None:
+            conditions.append(EmailMessage.hospital_id == hospital_id)
+        if status:
+            conditions.append(EmailMessage.status == status)
+        if patient_id is not None:
+            conditions.append(EmailMessage.patient_id == patient_id)
+        if source_type:
+            conditions.append(EmailMessage.source_type == source_type)
+        if message_type:
+            conditions.append(EmailMessage.message_type == message_type)
+        if batch_id:
+            conditions.append(EmailMessage.batch_id == batch_id.strip())
+        if campaign_id is not None:
+            conditions.append(EmailMessage.campaign_id == campaign_id)
+        if appointment_id is not None:
+            conditions.append(EmailMessage.appointment_id == appointment_id)
+        if discharge_id is not None:
+            conditions.append(EmailMessage.discharge_id == discharge_id)
+        if follow_up_date is not None:
+            conditions.append(EmailMessage.target_follow_up_date == follow_up_date)
+        if recipient_email and recipient_email.strip():
+            conditions.append(EmailMessage.recipient_email.ilike(f"%{recipient_email.strip()}%"))
+        if search and search.strip():
+            term = search.strip()
+            conditions.append(
+                or_(
+                    EmailMessage.recipient_email.ilike(f"%{term}%"),
+                    EmailMessage.subject.ilike(f"%{term}%"),
+                )
+            )
+        if start_date:
+            conditions.append(EmailMessage.created_at >= datetime.combine(start_date, datetime.min.time()))
+        if end_date:
+            conditions.append(EmailMessage.created_at <= datetime.combine(end_date, datetime.max.time()))
+        return conditions
+
+    async def _compute_message_counts(self, conditions: list[Any]) -> EmailMessageCounts:
+        status_rows = (
+            await self.db.execute(
+                select(EmailMessage.status, func.count(EmailMessage.id))
+                .where(*conditions)
+                .group_by(EmailMessage.status)
+            )
+        ).all()
+        source_rows = (
+            await self.db.execute(
+                select(EmailMessage.source_type, func.count(EmailMessage.id))
+                .where(*conditions)
+                .group_by(EmailMessage.source_type)
+            )
+        ).all()
+        type_rows = (
+            await self.db.execute(
+                select(EmailMessage.message_type, func.count(EmailMessage.id))
+                .where(*conditions)
+                .group_by(EmailMessage.message_type)
+            )
+        ).all()
+        patients_engaged = (
+            await self.db.scalar(
+                select(func.count(func.distinct(EmailMessage.patient_id))).where(
+                    *conditions,
+                    EmailMessage.patient_id.isnot(None),
+                )
+            )
+        ) or 0
+        opened = (
+            await self.db.scalar(
+                select(func.count(func.distinct(EmailDelivery.message_id)))
+                .join(EmailMessage, EmailDelivery.message_id == EmailMessage.id)
+                .where(*conditions, EmailDelivery.status == "OPENED")
+            )
+        ) or 0
+
+        by_status = {str(k): int(v) for k, v in status_rows if k}
+        by_source_type = {str(k): int(v) for k, v in source_rows if k}
+        by_message_type = {str(k): int(v) for k, v in type_rows if k}
+
+        sent = by_status.get(EmailDeliveryStatus.SENT.value, 0)
+        delivered = by_status.get(EmailDeliveryStatus.DELIVERED.value, 0)
+        pending = by_status.get(EmailDeliveryStatus.PENDING.value, 0)
+        queued = by_status.get(EmailDeliveryStatus.QUEUED.value, 0)
+        failed = by_status.get(EmailDeliveryStatus.FAILED.value, 0)
+        skipped = by_status.get(EmailDeliveryStatus.SKIPPED.value, 0)
+
+        emails_sent = sent + delivered
+        in_queue = pending + queued
+        total_tracked = sum(by_status.values())
+        delivery_rate = round((delivered / emails_sent) * 100, 2) if emails_sent else 0.0
+        read_rate = round((opened / delivered) * 100, 2) if delivered else 0.0
+
+        return EmailMessageCounts(
+            total_tracked=total_tracked,
+            emails_sent=emails_sent,
+            sent=sent,
+            delivered=delivered,
+            delivery_rate=delivery_rate,
+            read_rate=read_rate,
+            opened=int(opened),
+            in_queue=in_queue,
+            pending=pending,
+            queued=queued,
+            failed=failed,
+            skipped=skipped,
+            patients_engaged=int(patients_engaged),
+            by_status=by_status,
+            by_source_type=by_source_type,
+            by_message_type=by_message_type,
+        )
+
     async def _list_filtered_messages(
         self,
         hospital_id: int | None,
@@ -289,32 +425,34 @@ class EmailRepository:
         patient_id: int | None = None,
         source_type: str | None = None,
         allowed_source_types: list[str] | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        campaign_id: int | None = None,
+        appointment_id: int | None = None,
+        discharge_id: int | None = None,
+        follow_up_date: date | None = None,
+        recipient_email: str | None = None,
         search: str | None = None,
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> tuple[list[EmailMessage], int]:
-        conditions = []
-        if allowed_source_types:
-            conditions.append(EmailMessage.source_type.in_(allowed_source_types))
-        if hospital_id is not None:
-            conditions.append(EmailMessage.hospital_id == hospital_id)
-        if status:
-            conditions.append(EmailMessage.status == status)
-        if patient_id:
-            conditions.append(EmailMessage.patient_id == patient_id)
-        if source_type:
-            conditions.append(EmailMessage.source_type == source_type)
-        if search:
-            conditions.append(
-                or_(
-                    EmailMessage.recipient_email.ilike(f"%{search}%"),
-                    EmailMessage.subject.ilike(f"%{search}%"),
-                )
-            )
-        if start_date:
-            conditions.append(EmailMessage.created_at >= datetime.combine(start_date, datetime.min.time()))
-        if end_date:
-            conditions.append(EmailMessage.created_at <= datetime.combine(end_date, datetime.max.time()))
+        conditions = self._build_message_conditions(
+            hospital_id=hospital_id,
+            status=status,
+            patient_id=patient_id,
+            source_type=source_type,
+            allowed_source_types=allowed_source_types,
+            message_type=message_type,
+            batch_id=batch_id,
+            campaign_id=campaign_id,
+            appointment_id=appointment_id,
+            discharge_id=discharge_id,
+            follow_up_date=follow_up_date,
+            recipient_email=recipient_email,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
         count_stmt = select(func.count(EmailMessage.id)).where(*conditions)
         total_res = await self.db.execute(count_stmt)
@@ -338,6 +476,10 @@ class EmailRepository:
         status: str | None = None,
         patient_id: int | None = None,
         source_type: str | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        campaign_id: int | None = None,
+        recipient_email: str | None = None,
         search: str | None = None,
         start_date: date | None = None,
         end_date: date | None = None,
@@ -348,10 +490,43 @@ class EmailRepository:
             status=status,
             patient_id=patient_id,
             source_type=source_type,
+            message_type=message_type,
+            batch_id=batch_id,
+            campaign_id=campaign_id,
+            recipient_email=recipient_email,
             search=search,
             start_date=start_date,
             end_date=end_date,
         )
+
+    async def get_message_counts(
+        self,
+        hospital_id: int | None,
+        status: str | None = None,
+        patient_id: int | None = None,
+        source_type: str | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        campaign_id: int | None = None,
+        recipient_email: str | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> EmailMessageCounts:
+        conditions = self._build_message_conditions(
+            hospital_id=hospital_id,
+            status=status,
+            patient_id=patient_id,
+            source_type=source_type,
+            message_type=message_type,
+            batch_id=batch_id,
+            campaign_id=campaign_id,
+            recipient_email=recipient_email,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        return await self._compute_message_counts(conditions)
 
     async def get_message_details(self, message_id: int, hospital_id: int | None = None) -> EmailMessage | None:
         stmt = (
@@ -371,6 +546,12 @@ class EmailRepository:
         status: str | None = None,
         patient_id: int | None = None,
         source_type: str | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        appointment_id: int | None = None,
+        discharge_id: int | None = None,
+        follow_up_date: date | None = None,
+        recipient_email: str | None = None,
         search: str | None = None,
         start_date: date | None = None,
         end_date: date | None = None,
@@ -384,10 +565,93 @@ class EmailRepository:
             patient_id=patient_id,
             source_type=source_type,
             allowed_source_types=reminder_sources,
+            message_type=message_type,
+            batch_id=batch_id,
+            appointment_id=appointment_id,
+            discharge_id=discharge_id,
+            follow_up_date=follow_up_date,
+            recipient_email=recipient_email,
             search=search,
             start_date=start_date,
             end_date=end_date,
         )
+
+    async def get_reminder_counts(
+        self,
+        hospital_id: int | None,
+        status: str | None = None,
+        patient_id: int | None = None,
+        source_type: str | None = None,
+        message_type: str | None = None,
+        batch_id: str | None = None,
+        appointment_id: int | None = None,
+        discharge_id: int | None = None,
+        follow_up_date: date | None = None,
+        recipient_email: str | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> EmailMessageCounts:
+        reminder_sources = [EmailSourceType.APPOINTMENT.value, EmailSourceType.DISCHARGE.value]
+        conditions = self._build_message_conditions(
+            hospital_id=hospital_id,
+            status=status,
+            patient_id=patient_id,
+            source_type=source_type,
+            allowed_source_types=reminder_sources,
+            message_type=message_type,
+            batch_id=batch_id,
+            appointment_id=appointment_id,
+            discharge_id=discharge_id,
+            follow_up_date=follow_up_date,
+            recipient_email=recipient_email,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        return await self._compute_message_counts(conditions)
+
+    def _build_template_conditions(
+        self,
+        hospital_id: int | None,
+        language: str | None = None,
+        category: str | None = None,
+        is_active: bool | None = None,
+        scope: str | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Any]:
+        conditions: list[Any] = []
+        if scope == "system":
+            conditions.append(EmailTemplate.hospital_id.is_(None))
+        elif scope == "hospital":
+            if hospital_id is not None:
+                conditions.append(EmailTemplate.hospital_id == hospital_id)
+            else:
+                conditions.append(EmailTemplate.hospital_id.isnot(None))
+        elif hospital_id is not None:
+            conditions.append(or_(EmailTemplate.hospital_id == hospital_id, EmailTemplate.hospital_id.is_(None)))
+
+        if language:
+            conditions.append(EmailTemplate.language == language.strip())
+        if category:
+            conditions.append(EmailTemplate.category == category.strip())
+        if is_active is not None:
+            conditions.append(EmailTemplate.is_active.is_(is_active))
+        if search and search.strip():
+            term = search.strip()
+            conditions.append(
+                or_(
+                    EmailTemplate.name.ilike(f"%{term}%"),
+                    EmailTemplate.subject.ilike(f"%{term}%"),
+                )
+            )
+        if start_date:
+            conditions.append(EmailTemplate.created_at >= datetime.combine(start_date, datetime.min.time()))
+        if end_date:
+            conditions.append(EmailTemplate.created_at <= datetime.combine(end_date, datetime.max.time()))
+        return conditions
 
     async def list_templates(
         self,
@@ -396,25 +660,22 @@ class EmailRepository:
         language: str | None = None,
         category: str | None = None,
         is_active: bool | None = None,
+        scope: str | None = None,
         search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> tuple[list[EmailTemplate], int]:
         """List hospital-scoped and system-wide email templates."""
-        conditions = []
-        if hospital_id is not None:
-            conditions.append(or_(EmailTemplate.hospital_id == hospital_id, EmailTemplate.hospital_id.is_(None)))
-        if language:
-            conditions.append(EmailTemplate.language == language)
-        if category:
-            conditions.append(EmailTemplate.category == category)
-        if is_active is not None:
-            conditions.append(EmailTemplate.is_active.is_(is_active))
-        if search:
-            conditions.append(
-                or_(
-                    EmailTemplate.name.ilike(f"%{search}%"),
-                    EmailTemplate.subject.ilike(f"%{search}%"),
-                )
-            )
+        conditions = self._build_template_conditions(
+            hospital_id=hospital_id,
+            language=language,
+            category=category,
+            is_active=is_active,
+            scope=scope,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
         total_res = await self.db.execute(select(func.count(EmailTemplate.id)).where(*conditions))
         total = total_res.scalar_one()
@@ -429,27 +690,121 @@ class EmailRepository:
         items_res = await self.db.execute(stmt)
         return list(items_res.scalars().all()), total
 
+    async def get_template_counts(
+        self,
+        hospital_id: int | None,
+        language: str | None = None,
+        category: str | None = None,
+        is_active: bool | None = None,
+        scope: str | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> EmailTemplateCounts:
+        conditions = self._build_template_conditions(
+            hospital_id=hospital_id,
+            language=language,
+            category=category,
+            is_active=is_active,
+            scope=scope,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        active_rows = (
+            await self.db.execute(
+                select(EmailTemplate.is_active, func.count(EmailTemplate.id))
+                .where(*conditions)
+                .group_by(EmailTemplate.is_active)
+            )
+        ).all()
+        lang_rows = (
+            await self.db.execute(
+                select(EmailTemplate.language, func.count(EmailTemplate.id))
+                .where(*conditions)
+                .group_by(EmailTemplate.language)
+            )
+        ).all()
+        cat_rows = (
+            await self.db.execute(
+                select(EmailTemplate.category, func.count(EmailTemplate.id))
+                .where(*conditions, EmailTemplate.category.isnot(None))
+                .group_by(EmailTemplate.category)
+            )
+        ).all()
+        system_wide = (
+            await self.db.scalar(
+                select(func.count(EmailTemplate.id)).where(*conditions, EmailTemplate.hospital_id.is_(None))
+            )
+        ) or 0
+        hospital_custom = (
+            await self.db.scalar(
+                select(func.count(EmailTemplate.id)).where(*conditions, EmailTemplate.hospital_id.isnot(None))
+            )
+        ) or 0
+
+        active_map = {bool(k): int(v) for k, v in active_rows}
+        active = active_map.get(True, 0)
+        inactive = active_map.get(False, 0)
+
+        return EmailTemplateCounts(
+            total=active + inactive,
+            active=active,
+            inactive=inactive,
+            system_wide=int(system_wide),
+            hospital_custom=int(hospital_custom),
+            by_language={str(k): int(v) for k, v in lang_rows if k},
+            by_category={str(k): int(v) for k, v in cat_rows if k},
+        )
+
+    def _build_broadcast_conditions(
+        self,
+        hospital_id: int | None,
+        status: str | None = None,
+        template_id: int | None = None,
+        created_by: int | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[Any]:
+        conditions: list[Any] = []
+        if hospital_id is not None:
+            conditions.append(EmailCampaign.hospital_id == hospital_id)
+        if status:
+            conditions.append(EmailCampaign.status == status)
+        if template_id is not None:
+            conditions.append(EmailCampaign.template_id == template_id)
+        if created_by is not None:
+            conditions.append(EmailCampaign.created_by == created_by)
+        if search and search.strip():
+            conditions.append(EmailCampaign.campaign_name.ilike(f"%{search.strip()}%"))
+        if start_date:
+            conditions.append(EmailCampaign.created_at >= datetime.combine(start_date, datetime.min.time()))
+        if end_date:
+            conditions.append(EmailCampaign.created_at <= datetime.combine(end_date, datetime.max.time()))
+        return conditions
+
     async def list_broadcasts(
         self,
         hospital_id: int | None,
         pagination: PaginationParams,
         status: str | None = None,
+        template_id: int | None = None,
+        created_by: int | None = None,
         search: str | None = None,
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> tuple[list[EmailCampaign], int]:
         """List broadcast email campaigns with tenant isolation."""
-        conditions = []
-        if hospital_id is not None:
-            conditions.append(EmailCampaign.hospital_id == hospital_id)
-        if status:
-            conditions.append(EmailCampaign.status == status)
-        if search:
-            conditions.append(EmailCampaign.campaign_name.ilike(f"%{search}%"))
-        if start_date:
-            conditions.append(EmailCampaign.created_at >= datetime.combine(start_date, datetime.min.time()))
-        if end_date:
-            conditions.append(EmailCampaign.created_at <= datetime.combine(end_date, datetime.max.time()))
+        conditions = self._build_broadcast_conditions(
+            hospital_id=hospital_id,
+            status=status,
+            template_id=template_id,
+            created_by=created_by,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
         total_res = await self.db.execute(select(func.count(EmailCampaign.id)).where(*conditions))
         total = total_res.scalar_one()
@@ -463,3 +818,57 @@ class EmailRepository:
         )
         items_res = await self.db.execute(stmt)
         return list(items_res.scalars().all()), total
+
+    async def get_broadcast_counts(
+        self,
+        hospital_id: int | None,
+        status: str | None = None,
+        template_id: int | None = None,
+        created_by: int | None = None,
+        search: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> EmailBroadcastCounts:
+        conditions = self._build_broadcast_conditions(
+            hospital_id=hospital_id,
+            status=status,
+            template_id=template_id,
+            created_by=created_by,
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        status_rows = (
+            await self.db.execute(
+                select(EmailCampaign.status, func.count(EmailCampaign.id))
+                .where(*conditions)
+                .group_by(EmailCampaign.status)
+            )
+        ).all()
+        sums_row = (
+            await self.db.execute(
+                select(
+                    func.coalesce(func.sum(EmailCampaign.total_recipients), 0),
+                    func.coalesce(func.sum(EmailCampaign.sent_count), 0),
+                    func.coalesce(func.sum(EmailCampaign.failed_count), 0),
+                    func.coalesce(func.sum(EmailCampaign.skipped_count), 0),
+                ).where(*conditions)
+            )
+        ).one()
+
+        by_status = {str(k): int(v) for k, v in status_rows if k}
+        return EmailBroadcastCounts(
+            total=sum(by_status.values()),
+            draft=by_status.get(EmailCampaignStatus.DRAFT.value, 0),
+            scheduled=by_status.get(EmailCampaignStatus.SCHEDULED.value, 0),
+            queued=by_status.get(EmailCampaignStatus.QUEUED.value, 0),
+            running=by_status.get(EmailCampaignStatus.RUNNING.value, 0),
+            completed=by_status.get(EmailCampaignStatus.COMPLETED.value, 0),
+            failed=by_status.get(EmailCampaignStatus.FAILED.value, 0),
+            cancelled=by_status.get(EmailCampaignStatus.CANCELLED.value, 0),
+            total_recipients=int(sums_row[0] or 0),
+            sent_count=int(sums_row[1] or 0),
+            failed_count=int(sums_row[2] or 0),
+            skipped_count=int(sums_row[3] or 0),
+            by_status=by_status,
+        )

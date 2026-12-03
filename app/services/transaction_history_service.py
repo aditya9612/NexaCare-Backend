@@ -35,16 +35,26 @@ class TransactionHistoryService:
 
         if payment_id is not None:
             from sqlalchemy import select
+            from sqlalchemy.orm import selectinload
             from app.models.billing_model import Payment
-            stmt = select(Payment).where(Payment.id == payment_id)
+
+            stmt = (
+                select(Payment)
+                .options(selectinload(Payment.billing))
+                .where(Payment.id == payment_id)
+            )
             res = await self.db.execute(stmt)
             payment = res.scalar_one_or_none()
             if not payment and data.transaction_id is not None:
                 raise NotFoundException("Transaction not found")
-            if payment and (payment.status or "").strip().lower() != "completed":
-                raise BadRequestException("Cannot create transaction history for a transaction that is not completed")
-            if payment and payment.billing and payment.billing.hospital_id:
-                hospital_id = payment.billing.hospital_id
+            if payment:
+                payment_hospital_id = payment.billing.hospital_id if payment.billing else None
+                if hospital_id is not None and payment_hospital_id is not None and payment_hospital_id != hospital_id:
+                    raise NotFoundException("Transaction not found")
+                if (payment.status or "").strip().lower() != "completed":
+                    raise BadRequestException("Cannot create transaction history for a transaction that is not completed")
+                if hospital_id is None and payment_hospital_id is not None:
+                    hospital_id = payment_hospital_id
 
         ref_no = data.reference_no.strip() if (data.reference_no and data.reference_no.strip()) else generate_code("TXN")
         tx_history = TransactionHistory(
@@ -60,6 +70,25 @@ class TransactionHistoryService:
         )
         tx_history = await self.repo.create(tx_history)
         await self.audit_repo.create("create", "transaction_history", user_id=user_id, resource_id=str(tx_history.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id,
+                title=f"Transaction Recorded ({tx_history.event_type})",
+                message=f"Transaction {tx_history.reference_no} of ₹{tx_history.amount:,.2f} recorded.",
+                notification_type="TRANSACTION_RECORDED",
+                reference_type="TRANSACTION_HISTORY",
+                reference_id=tx_history.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch transaction history notification to accountants: %s",
+                notif_exc,
+            )
+
         return TransactionHistoryResponse.model_validate(tx_history)
 
     async def create_event(

@@ -782,26 +782,18 @@ class NotificationService:
         for order in pending_orders:
             order_hid = getattr(order, "hospital_id", None)
             if order_hid not in tech_cache:
-                tech_stmt = (
-                    select(User)
-                    .join(Role, User.role_id == Role.id)
-                    .where(
-                        User.is_active.is_(True),
-                        or_(
-                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
-                            User.role_id == 7,
-                        ),
-                    )
+                tech_cache[order_hid] = await self._get_active_users_by_role(
+                    role_names=(
+                        "lab technician",
+                        "lab_technician",
+                        "lab-technician",
+                        "labtech",
+                        "lab user",
+                        "lab_user",
+                    ),
+                    base_role_type="LAB_TECHNICIAN",
+                    hospital_id=order_hid,
                 )
-                if order_hid is not None:
-                    tech_stmt = tech_stmt.where(
-                        or_(
-                            User.hospital_id == order_hid,
-                            User.hospital_id.is_(None),
-                        )
-                    )
-                tech_res = await self.db.execute(tech_stmt)
-                tech_cache[order_hid] = list({u.id: u for u in tech_res.scalars().all()}.values())
 
             lab_techs = tech_cache[order_hid]
             if not lab_techs:
@@ -1044,31 +1036,26 @@ class NotificationService:
                 notifications.append(notif)
         return notifications
 
-    async def notify_accountants(
+    async def _get_active_users_by_role(
         self,
-        hospital_id: int | None,
-        title: str,
-        message: str,
-        notification_type: str,
-        reference_type: str | None = None,
-        reference_id: int | None = None,
-        priority: str = "NORMAL",
-    ) -> list[Notification]:
-        """Dispatch a notification to all active Accountants in the tenant hospital."""
+        role_names: tuple[str, ...],
+        base_role_type: str,
+        hospital_id: int | None = None,
+    ) -> list[User]:
+        """Return deduplicated active users matching role names or base_role_type within the tenant."""
         if not self.db:
             return []
         from sqlalchemy import or_
         from app.models.user_model import User
         from app.models.role_model import Role
-        from app.core.constants import UserRole
 
         query = (
             select(User)
-            .join(User.role)
+            .join(Role, User.role_id == Role.id)
             .where(
                 or_(
-                    func.lower(Role.name) == "accountant",
-                    User.role_id == 3,
+                    func.lower(Role.name).in_(role_names),
+                    func.upper(Role.base_role_type) == base_role_type.upper(),
                 ),
                 User.is_active.is_(True),
             )
@@ -1082,23 +1069,68 @@ class NotificationService:
             )
 
         result = await self.db.execute(query)
-        accountants = result.scalars().all()
+        return list({u.id: u for u in result.scalars().all()}.values())
 
+    async def _notify_role_users(
+        self,
+        role_names: tuple[str, ...],
+        base_role_type: str,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        reference_type: str | None = None,
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+        exclude_user_ids: set[int] | None = None,
+    ) -> list[Notification]:
+        """Dispatch a notification to all active tenant users belonging to a canonical role or archetype."""
+        users = await self._get_active_users_by_role(
+            role_names=role_names,
+            base_role_type=base_role_type,
+            hospital_id=hospital_id,
+        )
         notifications = []
-        for acc in accountants:
+        skip_ids = exclude_user_ids or set()
+        for recipient in users:
+            if recipient.id in skip_ids:
+                continue
             notif = await self.dispatch_notification(
-                user_id=acc.id,
+                user_id=recipient.id,
                 title=title,
                 message=message,
                 notification_type=notification_type,
                 reference_type=reference_type,
                 reference_id=reference_id,
                 priority=priority,
-                hospital_id=acc.hospital_id or hospital_id,
+                hospital_id=recipient.hospital_id or hospital_id,
             )
             if notif:
                 notifications.append(notif)
         return notifications
+
+    async def notify_accountants(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        reference_type: str | None = None,
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+    ) -> list[Notification]:
+        """Dispatch a notification to all active Accountants in the tenant hospital."""
+        return await self._notify_role_users(
+            role_names=("accountant",),
+            base_role_type="ACCOUNTANT",
+            hospital_id=hospital_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            priority=priority,
+        )
 
     async def notify_receptionists(
         self,
@@ -1111,49 +1143,17 @@ class NotificationService:
         priority: str = "NORMAL",
     ) -> list[Notification]:
         """Dispatch a notification to all active Receptionists in the tenant hospital."""
-        if not self.db:
-            return []
-        from sqlalchemy import or_, func, select
-        from app.models.user_model import User
-        from app.models.role_model import Role
-
-        query = (
-            select(User)
-            .join(User.role)
-            .where(
-                or_(
-                    func.lower(Role.name) == "receptionist",
-                    User.role_id == 6,
-                ),
-                User.is_active.is_(True),
-            )
+        return await self._notify_role_users(
+            role_names=("receptionist",),
+            base_role_type="RECEPTIONIST",
+            hospital_id=hospital_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            priority=priority,
         )
-        if hospital_id is not None:
-            query = query.where(
-                or_(
-                    User.hospital_id == hospital_id,
-                    User.hospital_id.is_(None),
-                )
-            )
-
-        result = await self.db.execute(query)
-        receptionists = result.scalars().all()
-
-        notifications = []
-        for recp in receptionists:
-            notif = await self.dispatch_notification(
-                user_id=recp.id,
-                title=title,
-                message=message,
-                notification_type=notification_type,
-                reference_type=reference_type,
-                reference_id=reference_id,
-                priority=priority,
-                hospital_id=recp.hospital_id or hospital_id,
-            )
-            if notif:
-                notifications.append(notif)
-        return notifications
 
     async def notify_pharmacists(
         self,
@@ -1166,49 +1166,17 @@ class NotificationService:
         priority: str = "NORMAL",
     ) -> list[Notification]:
         """Dispatch a notification to all active Pharmacists in the tenant hospital."""
-        if not self.db:
-            return []
-        from sqlalchemy import or_, func, select
-        from app.models.user_model import User
-        from app.models.role_model import Role
-
-        query = (
-            select(User)
-            .join(User.role)
-            .where(
-                or_(
-                    func.lower(Role.name) == "pharmacist",
-                    User.role_id == 5,
-                ),
-                User.is_active.is_(True),
-            )
+        return await self._notify_role_users(
+            role_names=("pharmacist",),
+            base_role_type="PHARMACIST",
+            hospital_id=hospital_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            priority=priority,
         )
-        if hospital_id is not None:
-            query = query.where(
-                or_(
-                    User.hospital_id == hospital_id,
-                    User.hospital_id.is_(None),
-                )
-            )
-
-        result = await self.db.execute(query)
-        pharmacists = list({p.id: p for p in result.scalars().all()}.values())
-
-        notifications = []
-        for pharm in pharmacists:
-            notif = await self.dispatch_notification(
-                user_id=pharm.id,
-                title=title,
-                message=message,
-                notification_type=notification_type,
-                reference_type=reference_type,
-                reference_id=reference_id,
-                priority=priority,
-                hospital_id=pharm.hospital_id or hospital_id,
-            )
-            if notif:
-                notifications.append(notif)
-        return notifications
 
     async def notify_lab_technicians(
         self,
@@ -1222,51 +1190,24 @@ class NotificationService:
         exclude_user_ids: set[int] | None = None,
     ) -> list[Notification]:
         """Dispatch a notification to all active Lab Technicians in the tenant hospital."""
-        if not self.db:
-            return []
-        from sqlalchemy import or_, func, select
-        from app.models.user_model import User
-        from app.models.role_model import Role
-
-        query = (
-            select(User)
-            .join(User.role)
-            .where(
-                or_(
-                    func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
-                    User.role_id == 7,
-                ),
-                User.is_active.is_(True),
-            )
+        return await self._notify_role_users(
+            role_names=(
+                "lab technician",
+                "lab_technician",
+                "lab-technician",
+                "labtech",
+                "lab user",
+                "lab_user",
+            ),
+            base_role_type="LAB_TECHNICIAN",
+            hospital_id=hospital_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            priority=priority,
+            exclude_user_ids=exclude_user_ids,
         )
-        if hospital_id is not None:
-            query = query.where(
-                or_(
-                    User.hospital_id == hospital_id,
-                    User.hospital_id.is_(None),
-                )
-            )
-
-        result = await self.db.execute(query)
-        technicians = list({u.id: u for u in result.scalars().all()}.values())
-
-        notifications = []
-        skip_ids = exclude_user_ids or set()
-        for tech in technicians:
-            if tech.id in skip_ids:
-                continue
-            notif = await self.dispatch_notification(
-                user_id=tech.id,
-                title=title,
-                message=message,
-                notification_type=notification_type,
-                reference_type=reference_type,
-                reference_id=reference_id,
-                priority=priority,
-                hospital_id=tech.hospital_id or hospital_id,
-            )
-            if notif:
-                notifications.append(notif)
-        return notifications
 
 

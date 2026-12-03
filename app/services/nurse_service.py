@@ -55,7 +55,7 @@ from app.schemas.nurse_schema import (
 )
 from app.schemas.department_schema import DepartmentResponse
 from app.schemas.rbac_schema import RoleResponse
-from app.utils.helpers import generate_nurse_code, get_today_ist, utc_now
+from app.utils.helpers import generate_nurse_code, get_now_ist, get_today_ist, utc_now
 from app.utils.pagination import build_paginated_result
 
 
@@ -465,9 +465,10 @@ class NurseService:
 
         nurse = await self._get_nurse_or_raise(nurse_id)
 
-        # 1. Use server-side current date and time
-        today = date.today()
-        current_time = datetime.now().time()
+        # 1. Use server-side current IST date and time so UTC-hosted servers return local IST time
+        now_ist = get_now_ist()
+        today = now_ist.date()
+        current_time = now_ist.time()
         day_of_week = today.weekday()
 
         # 2. Resolve schedule for today: First check StaffSchedule, fallback to NurseShift
@@ -2378,53 +2379,105 @@ class NurseService:
             today_start = datetime.datetime.combine(today, datetime.time.min)
             today_end = datetime.datetime.combine(today, datetime.time.max)
 
-            # Query all logs for this prescription (unfiltered by status/search) to get accurate card counts
-            all_logs_query = select(NurseMedicationLog).where(NurseMedicationLog.prescription_id == prescription_id)
+            # Query logs matching structural scope (unfiltered by status/search) for summary counts
+            all_logs_query = (
+                select(NurseMedicationLog)
+                .join(NursePrescription, NurseMedicationLog.prescription_id == NursePrescription.id)
+                .outerjoin(Patient, NursePrescription.patient_id == Patient.id)
+            )
+            if hospital_id is not None:
+                all_logs_query = all_logs_query.where(Patient.hospital_id == hospital_id)
+            if prescription_id is not None:
+                all_logs_query = all_logs_query.where(NurseMedicationLog.prescription_id == prescription_id)
+            if patient_id is not None:
+                all_logs_query = all_logs_query.where(NursePrescription.patient_id == patient_id)
+            if nurse_id is not None:
+                all_logs_query = all_logs_query.where(NurseMedicationLog.nurse_id == nurse_id)
+
             all_logs_res = await self.db.execute(all_logs_query)
             all_logs = all_logs_res.scalars().all()
 
             given_today = sum(
                 1 for l in all_logs
-                if (l.status or "").lower() == "administered"
+                if (l.status or "").strip().lower() == "administered"
                 and l.timestamp
                 and today_start <= l.timestamp <= today_end
             )
 
             missed_dose = sum(
                 1 for l in all_logs
-                if (l.status or "").lower() in ("missed", "misses dose", "missed dose")
+                if (l.status or "").strip().lower() in ("missed", "misses dose", "missed dose")
             )
 
             pending_due_logs = sum(
                 1 for l in all_logs
-                if (l.status or "").lower() in ("pending", "due", "pending/due")
+                if (l.status or "").strip().lower() in ("pending", "due", "pending/due")
             )
 
-            # Check prescription details
-            presc_obj = await self.db.get(NursePrescription, prescription_id)
-            total_prescriptions = 1
-            if presc_obj and presc_obj.patient_id:
-                patient_presc_count = await self.db.scalar(
-                    select(func.count(NursePrescription.id)).where(NursePrescription.patient_id == presc_obj.patient_id)
-                )
-                if patient_presc_count:
-                    total_prescriptions = patient_presc_count
-
-            # If pending_due_logs > 0, use that; otherwise calculate from scheduled daily slots if active today
             pending_due = pending_due_logs
-            if pending_due == 0 and presc_obj:
-                try:
-                    slots = json.loads(presc_obj.time_of_day) if presc_obj.time_of_day else []
-                    if isinstance(slots, list) and len(slots) > 0:
-                        is_active_today = True
-                        if presc_obj.start_date and today < presc_obj.start_date:
-                            is_active_today = False
-                        if presc_obj.end_date and today > presc_obj.end_date:
-                            is_active_today = False
-                        if is_active_today:
-                            pending_due = max(0, len(slots) - given_today - missed_dose)
-                except Exception:
-                    pass
+            if prescription_id is not None:
+                presc_obj = await self.db.get(NursePrescription, prescription_id)
+                total_prescriptions = 1
+                if presc_obj and presc_obj.patient_id:
+                    patient_presc_count = await self.db.scalar(
+                        select(func.count(NursePrescription.id)).where(
+                            NursePrescription.patient_id == presc_obj.patient_id
+                        )
+                    )
+                    if patient_presc_count:
+                        total_prescriptions = patient_presc_count
+
+                if pending_due == 0 and presc_obj:
+                    try:
+                        slots = json.loads(presc_obj.time_of_day) if presc_obj.time_of_day else []
+                        if isinstance(slots, list) and len(slots) > 0:
+                            is_active_today = True
+                            if presc_obj.start_date and today < presc_obj.start_date:
+                                is_active_today = False
+                            if presc_obj.end_date and today > presc_obj.end_date:
+                                is_active_today = False
+                            if is_active_today:
+                                pending_due = max(0, len(slots) - given_today - missed_dose)
+                    except Exception:
+                        pass
+            else:
+                presc_scope_query = (
+                    select(NursePrescription)
+                    .outerjoin(Patient, NursePrescription.patient_id == Patient.id)
+                )
+                if hospital_id is not None:
+                    presc_scope_query = presc_scope_query.where(Patient.hospital_id == hospital_id)
+                if patient_id is not None:
+                    presc_scope_query = presc_scope_query.where(NursePrescription.patient_id == patient_id)
+                scoped_prescriptions = (await self.db.execute(presc_scope_query)).scalars().all()
+                total_prescriptions = len(scoped_prescriptions)
+
+                if pending_due == 0 and scoped_prescriptions:
+                    done_today_by_presc: dict[int, int] = {}
+                    for l in all_logs:
+                        st = (l.status or "").strip().lower()
+                        is_done_today = (
+                            (st == "administered" and l.timestamp and today_start <= l.timestamp <= today_end)
+                            or st in ("missed", "misses dose", "missed dose")
+                        )
+                        if is_done_today and l.prescription_id is not None:
+                            done_today_by_presc[l.prescription_id] = done_today_by_presc.get(l.prescription_id, 0) + 1
+
+                    calc_due = 0
+                    for p in scoped_prescriptions:
+                        if (getattr(p, "status", "active") or "active").strip().lower() != "active":
+                            continue
+                        if p.start_date and today < p.start_date:
+                            continue
+                        if p.end_date and today > p.end_date:
+                            continue
+                        try:
+                            slots = json.loads(p.time_of_day) if p.time_of_day else []
+                            if isinstance(slots, list) and len(slots) > 0:
+                                calc_due += max(0, len(slots) - done_today_by_presc.get(p.id, 0))
+                        except Exception:
+                            pass
+                    pending_due = calc_due
 
             return {
                 "items": results,
@@ -2472,7 +2525,7 @@ class NurseService:
         return await self.get_medication_log(log_id=log.id, prescription_id=prescription_id)
 
     async def list_medication_schedules(self, hospital_id: int | None = None):
-        from sqlalchemy import select
+        from sqlalchemy import select, func
         from app.models.nurse_model import NursePrescription, NurseMedicationLog
         from app.models.patient_model import Patient
         from app.models.doctor_model import Doctor
@@ -2481,52 +2534,76 @@ class NurseService:
         import json
         import datetime
 
-        query = select(NursePrescription, Patient, Doctor).join(
-            Patient, NursePrescription.patient_id == Patient.id
-        ).join(
-            Doctor, NursePrescription.doctor_id == Doctor.id
-        ).where(NursePrescription.status == "active")
+        today_ist = get_today_ist()
+        today_start = datetime.datetime.combine(today_ist, datetime.time.min)
+        today_end = datetime.datetime.combine(today_ist, datetime.time.max)
+
+        query = (
+            select(NursePrescription, Patient, Doctor)
+            .join(Patient, NursePrescription.patient_id == Patient.id)
+            .join(Doctor, NursePrescription.doctor_id == Doctor.id)
+            .where(
+                func.lower(NursePrescription.status) == "active",
+                NursePrescription.start_date <= today_ist,
+                NursePrescription.end_date >= today_ist,
+            )
+        )
         if hospital_id is not None:
             query = query.where(Patient.hospital_id == hospital_id)
-        
+
         result = await self.db.execute(query)
         rows = result.all()
+        if not rows:
+            return []
 
-        today_start = datetime.datetime.combine(datetime.date.today(), datetime.time.min)
-        today_end = datetime.datetime.combine(datetime.date.today(), datetime.time.max)
-        
-        logs_query = select(NurseMedicationLog, User).outerjoin(
-            Nurse, NurseMedicationLog.nurse_id == Nurse.id
-        ).outerjoin(
-            User, Nurse.user_id == User.id
-        ).where(
-            NurseMedicationLog.timestamp.between(today_start, today_end)
+        presc_ids = [presc.id for presc, _, _ in rows]
+        logs_query = (
+            select(NurseMedicationLog, User)
+            .outerjoin(Nurse, NurseMedicationLog.nurse_id == Nurse.id)
+            .outerjoin(User, Nurse.user_id == User.id)
+            .where(
+                NurseMedicationLog.prescription_id.in_(presc_ids),
+                NurseMedicationLog.timestamp.between(today_start, today_end),
+                func.lower(NurseMedicationLog.status).notin_(["cancelled", "deleted"]),
+            )
+            .order_by(NurseMedicationLog.timestamp.asc(), NurseMedicationLog.id.asc())
         )
-        
+
         logs_result = await self.db.execute(logs_query)
         logs_rows = logs_result.all()
-        
-        logs_map = {}
+
+        logs_map: dict[tuple[int, str], dict] = {}
         for log, user in logs_rows:
-            key = (log.prescription_id, log.time_of_day_slot)
+            slot_key = (log.time_of_day_slot or "").strip().lower()
+            key = (log.prescription_id, slot_key)
             logs_map[key] = {
                 "id": log.id,
                 "status": log.status,
                 "nurse_id": f"NUR-00{log.nurse_id}" if log.nurse_id else "—",
                 "nurse_name": user.full_name if user else "—",
                 "notes": log.notes or "",
-                "time": log.timestamp.strftime("%I:%M %p Today")
+                "time": log.timestamp.strftime("%I:%M %p Today") if log.timestamp else "—",
             }
 
         schedules = []
         for presc, patient, doctor in rows:
-            time_of_day = json.loads(presc.time_of_day) if presc.time_of_day else ["Morning"]
-            times = json.loads(presc.times) if presc.times else {}
-            
+            try:
+                parsed_tod = json.loads(presc.time_of_day) if presc.time_of_day else ["Morning"]
+                time_of_day = parsed_tod if isinstance(parsed_tod, list) and parsed_tod else ["Morning"]
+            except (ValueError, TypeError):
+                time_of_day = ["Morning"]
+
+            try:
+                parsed_times = json.loads(presc.times) if presc.times else {}
+                times = parsed_times if isinstance(parsed_times, dict) else {}
+            except (ValueError, TypeError):
+                times = {}
+
             for slot in time_of_day:
-                slot_time = times.get(slot, "08:00 AM")
-                slot_log = logs_map.get((presc.id, slot))
-                
+                slot_str = str(slot).strip()
+                slot_time = times.get(slot, times.get(slot_str, "08:00 AM"))
+                slot_log = logs_map.get((presc.id, slot_str.lower()))
+
                 status = "Due"
                 administered = False
                 missed = False
@@ -2534,20 +2611,20 @@ class NurseService:
                 nurse_id = "—"
                 nurse_name = "—"
                 admin_time = "—"
-                
+
                 if slot_log:
                     status = slot_log["status"]
-                    if status == "Administered":
+                    if (status or "").strip().lower() == "administered":
                         administered = True
-                    elif status == "Missed":
+                    elif (status or "").strip().lower() == "missed":
                         missed = True
                     log_id = str(slot_log["id"])
                     nurse_id = slot_log["nurse_id"]
                     nurse_name = slot_log["nurse_name"]
                     admin_time = slot_log["time"]
-                
+
                 schedules.append({
-                    "id": f"sched_{presc.id}_{slot}",
+                    "id": f"sched_{presc.id}_{slot_str}",
                     "prescription_db_id": presc.id,
                     "patient_db_id": patient.id,
                     "log_id": log_id,
@@ -2566,7 +2643,7 @@ class NurseService:
                     "nurse_id": nurse_id,
                     "nurse_name": nurse_name,
                     "administered_time": admin_time,
-                    "time_of_day_slot": slot,
+                    "time_of_day_slot": slot_str,
                     "medication_id": f"MED-10{presc.id}",
                     "frequency": presc.frequency,
                     "start_date": presc.start_date.isoformat(),
@@ -2688,10 +2765,21 @@ class NurseService:
         if today_patients_count == 0:
             today_patients_count = assigned_patients_count
 
-        # 3. Pending & Upcoming Medications (strictly tenant-scoped)
+        # 3. Pending & Upcoming Medications (today's active-duration dosages only, with status)
         schedules = await self.list_medication_schedules(hospital_id=effective_hosp_id)
+        today_str = now_ist.date().isoformat()
         pending_meds_count = 0
         upcoming_medications_list = []
+
+        def _parse_sched_time(raw_t: str | None) -> time:
+            txt = (raw_t or "").strip()
+            for fmt in ("%I:%M %p", "%H:%M:%S", "%H:%M"):
+                try:
+                    return datetime.strptime(txt, fmt).time()
+                except ValueError:
+                    continue
+            return time.max
+
         for s in schedules:
             pid = s.get("patient_db_id")
             if pid is None:
@@ -2700,17 +2788,40 @@ class NurseService:
                 except ValueError:
                     digits = "".join(filter(str.isdigit, str(s.get("patient_id", ""))))
                     pid = int(digits) if digits else None
-            if pid in assigned_pids:
-                if s.get("status") == "Due":
-                    pending_meds_count += 1
-                    upcoming_medications_list.append(
-                        UpcomingMedicationResponse(
-                            patient_id=pid,
-                            patient_name=s.get("patientName", ""),
-                            medicine_name=s.get("medicine_name", ""),
-                            scheduled_time=s.get("scheduledTime", "")
-                        )
-                    )
+            if pid not in assigned_pids:
+                continue
+
+            # Guard against expired or future prescriptions even if schedules were overridden/mocked
+            start_s = s.get("start_date")
+            end_s = s.get("end_date")
+            if start_s and str(start_s) > today_str:
+                continue
+            if end_s and str(end_s) < today_str:
+                continue
+
+            med_status = (s.get("status") or "Due").strip()
+            if med_status.lower() == "due":
+                pending_meds_count += 1
+
+            upcoming_medications_list.append(
+                UpcomingMedicationResponse(
+                    patient_id=pid,
+                    patient_name=s.get("patientName", ""),
+                    medicine_name=s.get("medicine_name", ""),
+                    dosage=s.get("dosage"),
+                    scheduled_time=s.get("scheduledTime", ""),
+                    time_of_day_slot=s.get("time_of_day_slot"),
+                    status=med_status,
+                )
+            )
+
+        status_priority = {"due": 0, "missed": 1, "administered": 2}
+        upcoming_medications_list.sort(
+            key=lambda item: (
+                status_priority.get((item.status or "").strip().lower(), 3),
+                _parse_sched_time(item.scheduled_time),
+            )
+        )
         upcoming_medications = upcoming_medications_list[:10]
 
         # 4. Critical Patients (Unique active assigned patients with Critical status or active critical alerts)

@@ -184,10 +184,26 @@ class NurseAttendanceResponse(BaseSchema):
     attendance_date: date
     check_in_time: time | None
     check_out_time: time | None
+    total_work_hours: str | None = None
     status: str
     notes: str | None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def compute_total_work_hours(self) -> "NurseAttendanceResponse":
+        if self.total_work_hours is not None:
+            return self
+        if self.check_in_time is not None and self.check_out_time is not None:
+            start_dt = datetime.combine(self.attendance_date, self.check_in_time)
+            end_dt = datetime.combine(self.attendance_date, self.check_out_time)
+            total_seconds = max(0, int((end_dt - start_dt).total_seconds()))
+            hours, remainder = divmod(total_seconds, 3600)
+            minutes = remainder // 60
+            self.total_work_hours = f"{hours:02d}:{minutes:02d}"
+        elif self.check_in_time is not None:
+            self.total_work_hours = "00:00"
+        return self
 
 
 NurseAttendanceListResponse = PaginatedResponse[NurseAttendanceResponse]
@@ -810,7 +826,10 @@ class UpcomingMedicationResponse(BaseSchema):
     patient_id: int
     patient_name: str
     medicine_name: str
+    dosage: str | None = None
     scheduled_time: str
+    time_of_day_slot: str | None = None
+    status: str = "Due"
 
 
 class CriticalAlertResponse(BaseSchema):

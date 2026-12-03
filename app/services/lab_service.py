@@ -2929,7 +2929,7 @@ class LabService:
             default.DEFAULT_FONT["dejavusans-oblique"] = "DejaVuSans"
             default.DEFAULT_FONT["dejavusans-boldoblique"] = "DejaVuSans"
 
-            env = Environment(loader=FileSystemLoader("app/templates"))
+            env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
             template = env.get_template("lab_orders_export_template.html")
 
             def wrap_unbroken_text(text: str, max_chars: int = 12) -> str:
@@ -2980,6 +2980,8 @@ class LabService:
                 hospital_website=branding.hospital_website,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Lab Orders Report",
                 total_records=len(orders),
             )

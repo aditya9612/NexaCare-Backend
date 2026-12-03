@@ -3898,21 +3898,21 @@ class PharmacyService:
             default.DEFAULT_FONT["dejavusans-oblique"] = "DejaVuSans"
             default.DEFAULT_FONT["dejavusans-boldoblique"] = "DejaVuSans"
 
-            env = Environment(loader=FileSystemLoader("app/templates"))
+            env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
             template = env.get_template("suppliers_export_template.html")
 
             formatted_suppliers = []
             for s in suppliers:
                 formatted_suppliers.append({
                     "id": s.id,
-                    "name": s.name,
-                    "contact_person": s.contact_person,
-                    "phone": s.phone,
-                    "email": s.email,
-                    "address": s.address,
-                    "gst_number": s.gst_number,
+                    "name": s.name or "-",
+                    "contact_person": s.contact_person or "-",
+                    "phone": s.phone or "-",
+                    "email": s.email or "-",
+                    "address": s.address or "-",
+                    "gst_number": s.gst_number or "-",
                     "is_active": s.is_active,
-                    "created_at": s.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(s.created_at, datetime) else str(s.created_at)
+                    "created_at": s.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(s.created_at, datetime) else (str(s.created_at) if s.created_at else "-")
                 })
 
             html_content = template.render(
@@ -3925,6 +3925,8 @@ class PharmacyService:
                 hospital_website=branding.hospital_website,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Suppliers Report",
                 total_records=len(suppliers),
             )

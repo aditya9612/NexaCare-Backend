@@ -1,58 +1,183 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
   <meta charset="utf-8">
-  <title>Lab Test Orders Report</title>
+  <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Lab Orders Report</title>
   <style>
     @page {
       size: A4 landscape;
-      margin: 15px;
+      margin: 10mm 9mm 14mm 9mm;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
     }
 
     body {
-      font-family: 'DejaVuSans', sans-serif;
-      font-size: 7px;
-      line-height: 1.3;
-      color: #333333;
+      font-family: 'DejaVuSans', 'NotoSansDevanagari', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      font-size: 7.2pt;
+      line-height: 1.32;
+      color: #111111;
+      background: #ffffff;
     }
 
-    h1 {
-      color: #1e40af;
-      border-bottom: 2px solid #1e40af;
-      padding-bottom: 6px;
-      margin-bottom: 5px;
-      font-size: 14px;
-    }
-
-    .meta {
-      margin-bottom: 10px;
-      font-size: 9px;
-    }
-
-    table {
+    /* Header Section */
+    .header-table {
       width: 100%;
       border-collapse: collapse;
-      margin-top: 5px;
-      table-layout: fixed;
+      border-bottom: 1.5px solid #2563eb;
+      margin-bottom: 8px;
     }
 
-    th,
-    td {
-      border: 0.5px solid #e5e7eb;
-      padding: 3px 2px;
-      text-align: left;
-      overflow: hidden;
+    .header-left-cell {
+      border: none;
+      padding: 0 12px 8px 0;
+      vertical-align: middle;
     }
 
-    th {
-      background: #f3f4f6;
+    .header-logo-cell {
+      border: none;
+      border-right: 1px solid #cbd5e1;
+      padding: 0 12px 0 0;
+      vertical-align: middle;
+    }
+
+    .header-info-cell {
+      border: none;
+      padding: 0 0 0 12px;
+      vertical-align: middle;
+    }
+
+    .header-info-cell-nologo {
+      border: none;
+      padding: 0;
+      vertical-align: middle;
+    }
+
+    .hospital-logo {
+      display: block;
+      max-height: 50px;
+      max-width: 130px;
+      height: 50px;
+      width: auto;
+      object-fit: contain;
+    }
+
+    .brand-title {
+      font-size: 14pt;
       font-weight: bold;
       color: #1e40af;
+      letter-spacing: 0.3px;
+      line-height: 1.2;
     }
 
-    tr:nth-child(even) {
-      background-color: #fafafa;
+    .brand-sub {
+      font-size: 8pt;
+      color: #475569;
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .header-right-cell {
+      text-align: right;
+      vertical-align: middle;
+      border: none;
+      padding: 0 0 8px 0;
+    }
+
+    .rh-right-inner {
+      margin-left: auto;
+      border-collapse: collapse;
+      border: none;
+    }
+
+    .rh-report-meta-cell {
+      vertical-align: middle;
+      text-align: right;
+      padding: 0;
+      border: none;
+    }
+
+    .report-title {
+      font-size: 13pt;
+      font-weight: bold;
+      color: #111111;
+      text-align: right;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      line-height: 1.2;
+    }
+
+    .meta-info {
+      font-size: 8pt;
+      color: #475569;
+      text-align: right;
+      margin-top: 3px;
+      line-height: 1.35;
+    }
+
+    .rh-nabh-cell {
+      vertical-align: middle;
+      text-align: right;
+      padding: 0 0 0 10px;
+      border: none;
+    }
+
+    .accreditation-logo {
+      display: inline-block;
+      max-height: 44px;
+      max-width: 68px;
+      height: auto;
+      width: auto;
+      object-fit: contain;
+    }
+
+    /* Lab Orders Table */
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6px;
+      table-layout: fixed;
+      page-break-inside: auto;
+      break-inside: auto;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    table.data-table th,
+    table.data-table td {
+      border: 1px solid #bfdbfe;
+      padding: 3.5px 4px;
+      text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      word-wrap: break-word;
+    }
+
+    table.data-table th {
+      background-color: #ffffff;
+      color: #1e3a8a;
+      font-weight: bold;
+      font-size: 7.2pt;
+      border-bottom: 1.5px solid #2563eb;
+    }
+
+    table.data-table tbody tr:nth-child(even) {
+      background-color: #f8fafc;
+    }
+
+    .col-center {
+      text-align: center !important;
     }
 
     .wrap-col {
@@ -66,73 +191,204 @@
       white-space: nowrap;
     }
 
-    .short-col {
-      white-space: nowrap;
-      text-overflow: ellipsis;
+    .sub-lbl {
+      font-weight: bold;
+      color: #334155;
+    }
+
+    /* Footer */
+    .footer {
+      margin-top: 12px;
+      border-top: 1.5pt solid #2563eb;
+      padding-top: 6px;
+      text-align: center;
+      font-size: 7.5pt;
+      color: #475569;
+      background-color: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .footer-title {
+      font-weight: bold;
+      color: #111111;
+      font-size: 8pt;
+      margin-bottom: 2px;
+    }
+
+    .footer-disclaimer {
+      font-style: italic;
+      color: #64748b;
+      margin-bottom: 2px;
+    }
+
+    .footer-contact {
+      color: #1e293b;
+      font-size: 7.5pt;
+    }
+
+    .empty-row {
+      text-align: center !important;
+      padding: 14px 8px !important;
+      color: #64748b;
+      font-style: italic;
     }
   </style>
+  <script>
+    // Inject @bottom-right page counter only in browser/Playwright; xhtml2pdf ignores <script>
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      '<style>@page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #475569; font-family: DejaVuSans, NotoSansDevanagari, Arial, sans-serif; } }</style>'
+    );
+  </script>
 </head>
-
 <body>
-  {% include "partials/brand_header.html" %}
 
-  <table>
+  <!-- Header Section -->
+  <table class="header-table">
+    <tr>
+      <td class="header-left-cell">
+        <table style="border-collapse: collapse; border: none; width: auto;">
+          <tr>
+            {% if logo_data_uri %}
+            <td class="header-logo-cell">
+              <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
+            </td>
+            <td class="header-info-cell">
+            {% elif logo_base64 %}
+            <td class="header-logo-cell">
+              <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
+            </td>
+            <td class="header-info-cell">
+            {% else %}
+            <td class="header-info-cell-nologo">
+            {% endif %}
+              <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
+              <div class="brand-sub">
+                {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
+                {% if hospital_phone or hospital_email or hospital_website %}
+                <div>
+                  {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
+                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
+                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
+                </div>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+      <td class="header-right-cell">
+        <table class="rh-right-inner">
+          <tr>
+            <td class="rh-report-meta-cell">
+              <div class="report-title">LAB ORDERS REPORT</div>
+              <div class="meta-info">
+                <div><strong>Total Records:</strong> {{ total_records }}</div>
+                <div><strong>Generated At:</strong> {{ generated_at }}</div>
+              </div>
+            </td>
+            {% if is_nabh_accredited and accreditation_logo_data_uri %}
+            <td class="rh-nabh-cell">
+              <img class="accreditation-logo" src="{{ accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+            </td>
+            {% endif %}
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+
+  <!-- Lab Orders Table -->
+  <table class="data-table">
+    <colgroup>
+      <col style="width: 4%;" />
+      <col style="width: 9%;" />
+      <col style="width: 13%;" />
+      <col style="width: 13%;" />
+      <col style="width: 22%;" />
+      <col style="width: 14%;" />
+      <col style="width: 8%;" />
+      <col style="width: 8%;" />
+      <col style="width: 9%;" />
+    </colgroup>
     <thead>
       <tr>
-        <th class="short-col" style="width: 4%;">Sr. No.</th>
-        <th class="wrap-col" style="width: 9%;">Order Number</th>
-        <th class="wrap-col" style="width: 13%;">Patient Name</th>
-        <th class="wrap-col" style="width: 13%;">Doctor Name</th>
-        <th class="wrap-col" style="width: 22%;">Lab Test Details</th>
-        <th class="wrap-col" style="width: 14%;">Appointment / Dept</th>
-        <th class="wrap-col" style="width: 8%;">Status / Priority</th>
-        <th class="nowrap-col" style="width: 8%;">Ordered At</th>
-        <th class="wrap-col" style="width: 9%;">Notes</th>
+        <th class="col-center" style="width: 4%;">Sr. No.</th>
+        <th style="width: 9%;">Order Number</th>
+        <th style="width: 13%;">Patient Name</th>
+        <th style="width: 13%;">Doctor Name</th>
+        <th style="width: 22%;">Lab Test Details</th>
+        <th style="width: 14%;">Appointment / Dept</th>
+        <th style="width: 8%;">Status / Priority</th>
+        <th style="width: 8%;">Ordered At</th>
+        <th style="width: 9%;">Notes</th>
       </tr>
     </thead>
     <tbody>
-      {% for item in orders %}
-      <tr>
-        <td class="short-col">{{ loop.index }}</td>
-        <td class="wrap-col">{{ item.order_number }}</td>
-        <td class="wrap-col">{{ item.patient_name or "" }}</td>
-        <td class="wrap-col">{% if item.doctor_id %}{{ item.doctor_name or "" }}{% else %}-{% endif %}</td>
-        <td class="wrap-col">
-          Code: {{ item.lab_test_test_code or "-" }}<br />
-          Name: {{ item.lab_test_test_name or "-" }}<br />
-          Cat: {{ item.lab_test_category or "-" }} | Sample: {{ item.lab_test_sample_type or "-" }}<br />
-          Price: ₹{{ "%.2f"|format(item.lab_test_price) if item.lab_test_price is not none else "0.00" }}
-        </td>
-        <td class="wrap-col">
-          Appt ID: {{ item.appointment_id or "-" }}<br />
-          Appt No: {{ item.appointment_number or "-" }}<br />
-          Dept ID: {{ item.department_id or "-" }}
-        </td>
-        <td class="wrap-col">
-          Status: {{ item.status }}<br />
-          Priority: {{ item.priority }}
-        </td>
-        <td class="nowrap-col">
-          Ordered:<br />
-          {% if item.ordered_at and item.ordered_at != '-' %}
-          {{ item.ordered_at.split(' ')[0] }}<br />{{ item.ordered_at.split(' ')[1] }}
-          {% else %}
-          -
-          {% endif %}
-          <br />
-          Completed:<br />
-          {% if item.completed_at and item.completed_at != '-' %}
-          {{ item.completed_at.split(' ')[0] }}<br />{{ item.completed_at.split(' ')[1] }}
-          {% else %}
-          -
-          {% endif %}
-        </td>
-        <td class="wrap-col">{{ item.notes or "" }}</td>
-      </tr>
-      {% endfor %}
+      {% if orders %}
+        {% for item in orders %}
+        <tr>
+          <td class="col-center">{{ loop.index }}</td>
+          <td class="wrap-col"><strong>{{ item.order_number or "-" }}</strong></td>
+          <td class="wrap-col">{{ item.patient_name or "-" }}</td>
+          <td class="wrap-col">{% if item.doctor_id and item.doctor_name %}{{ item.doctor_name }}{% else %}-{% endif %}</td>
+          <td class="wrap-col">
+            <span class="sub-lbl">Code:</span> {{ item.lab_test_test_code or "-" }}<br />
+            <span class="sub-lbl">Name:</span> {{ item.lab_test_test_name or "-" }}<br />
+            <span class="sub-lbl">Cat:</span> {{ item.lab_test_category or "-" }} | <span class="sub-lbl">Sample:</span> {{ item.lab_test_sample_type or "-" }}<br />
+            <span class="sub-lbl">Price:</span> &#8377;{{ "%.2f"|format(item.lab_test_price) if item.lab_test_price is not none else "0.00" }}
+          </td>
+          <td class="wrap-col">
+            <span class="sub-lbl">Appt ID:</span> {{ item.appointment_id or "-" }}<br />
+            <span class="sub-lbl">Appt No:</span> {{ item.appointment_number or "-" }}<br />
+            <span class="sub-lbl">Dept ID:</span> {{ item.department_id or "-" }}
+          </td>
+          <td class="wrap-col">
+            <span class="sub-lbl">Status:</span> {{ item.status or "-" }}<br />
+            <span class="sub-lbl">Priority:</span> {{ item.priority or "-" }}
+          </td>
+          <td class="nowrap-col">
+            <span class="sub-lbl">Ordered:</span><br />
+            {% if item.ordered_at and item.ordered_at != '-' %}
+              {% set ord_parts = item.ordered_at.split(' ') %}
+              {{ ord_parts[0] }}{% if ord_parts|length > 1 %}<br />{{ ord_parts[1] }}{% endif %}
+            {% else %}
+              -
+            {% endif %}
+            <br />
+            <span class="sub-lbl">Completed:</span><br />
+            {% if item.completed_at and item.completed_at != '-' %}
+              {% set cmp_parts = item.completed_at.split(' ') %}
+              {{ cmp_parts[0] }}{% if cmp_parts|length > 1 %}<br />{{ cmp_parts[1] }}{% endif %}
+            {% else %}
+              -
+            {% endif %}
+          </td>
+          <td class="wrap-col">{{ item.notes or "-" }}</td>
+        </tr>
+        {% endfor %}
+      {% else %}
+        <tr>
+          <td colspan="9" class="empty-row">No lab order records found.</td>
+        </tr>
+      {% endif %}
     </tbody>
   </table>
-  {% include "partials/brand_footer.html" %}
-</body>
 
+  <!-- Footer -->
+  <div class="footer">
+    <div class="footer-title">{{ hospital_name | default('NexaCare Hospital', true) }} &ndash; Lab Orders Export</div>
+    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical signature.</div>
+    {% if hospital_phone or hospital_email %}
+    <div class="footer-contact">
+      For inquiries:
+      {% if hospital_phone %}Phone: {{ hospital_phone }}{% endif %}
+      {% if hospital_phone and hospital_email %} | {% endif %}
+      {% if hospital_email %}Email: {{ hospital_email }}{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+</body>
 </html>

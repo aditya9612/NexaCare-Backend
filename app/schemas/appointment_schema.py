@@ -31,6 +31,14 @@ def normalize_and_validate_appointment_type(v: str | None) -> str | None:
     return v
 
 
+def normalize_booking_source_value(v):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if isinstance(v, str):
+        return v.strip().lower()
+    return v
+
+
 class AppointmentCreate(BaseSchema):
     patient_id: int
     doctor_id: int
@@ -40,7 +48,7 @@ class AppointmentCreate(BaseSchema):
     appointment_type: str | None = None
     booking_source: BookingSource | None = Field(
         default=None,
-        description="Booking channel: staff, patient_portal, ai_chat, or ai_voice",
+        description="Booking channel: admin, staff, doctor, patient_portal, ai_chat, or ai_voice",
     )
     symptoms: str | None = None
     notes: str | None = None
@@ -71,11 +79,7 @@ class AppointmentCreate(BaseSchema):
     @field_validator("booking_source", mode="before")
     @classmethod
     def normalize_booking_source(cls, v):
-        if v is None or (isinstance(v, str) and not v.strip()):
-            return None
-        if isinstance(v, str):
-            return v.strip().lower()
-        return v
+        return normalize_booking_source_value(v)
 
     @field_validator("appointment_time", mode="before")
     @classmethod
@@ -101,7 +105,7 @@ class AppointmentUpdate(BaseSchema):
     appointment_type: str | None = None
     booking_source: BookingSource | None = Field(
         default=None,
-        description="Booking channel: staff, patient_portal, ai_chat, or ai_voice",
+        description="Booking channel: admin, staff, doctor, patient_portal, ai_chat, or ai_voice",
     )
     appointment_status: str | None = None
     symptoms: str | None = None
@@ -130,11 +134,7 @@ class AppointmentUpdate(BaseSchema):
     @field_validator("booking_source", mode="before")
     @classmethod
     def normalize_booking_source(cls, v):
-        if v is None or (isinstance(v, str) and not v.strip()):
-            return None
-        if isinstance(v, str):
-            return v.strip().lower()
-        return v
+        return normalize_booking_source_value(v)
 
     @field_validator("appointment_time", mode="before")
     @classmethod
@@ -387,6 +387,11 @@ class AppointmentFilterQuery(BaseSchema):
     @classmethod
     def validate_type(cls, v):
         return normalize_and_validate_appointment_type(v)
+
+    @field_validator("booking_source", mode="before")
+    @classmethod
+    def normalize_booking_source(cls, v):
+        return normalize_booking_source_value(v)
 
 
 AppointmentListResponse = PaginatedResponse[AppointmentResponse]

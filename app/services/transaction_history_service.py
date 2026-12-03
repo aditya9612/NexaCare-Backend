@@ -35,16 +35,26 @@ class TransactionHistoryService:
 
         if payment_id is not None:
             from sqlalchemy import select
+            from sqlalchemy.orm import selectinload
             from app.models.billing_model import Payment
-            stmt = select(Payment).where(Payment.id == payment_id)
+
+            stmt = (
+                select(Payment)
+                .options(selectinload(Payment.billing))
+                .where(Payment.id == payment_id)
+            )
             res = await self.db.execute(stmt)
             payment = res.scalar_one_or_none()
             if not payment and data.transaction_id is not None:
                 raise NotFoundException("Transaction not found")
-            if payment and (payment.status or "").strip().lower() != "completed":
-                raise BadRequestException("Cannot create transaction history for a transaction that is not completed")
-            if payment and payment.billing and payment.billing.hospital_id:
-                hospital_id = payment.billing.hospital_id
+            if payment:
+                payment_hospital_id = payment.billing.hospital_id if payment.billing else None
+                if hospital_id is not None and payment_hospital_id is not None and payment_hospital_id != hospital_id:
+                    raise NotFoundException("Transaction not found")
+                if (payment.status or "").strip().lower() != "completed":
+                    raise BadRequestException("Cannot create transaction history for a transaction that is not completed")
+                if hospital_id is None and payment_hospital_id is not None:
+                    hospital_id = payment_hospital_id
 
         ref_no = data.reference_no.strip() if (data.reference_no and data.reference_no.strip()) else generate_code("TXN")
         tx_history = TransactionHistory(

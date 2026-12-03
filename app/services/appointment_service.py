@@ -551,6 +551,46 @@ class AppointmentService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch appointment no-show notification: %s", exc)
 
+    @staticmethod
+    def _resolve_role_booking_source(current_user) -> str:
+        role_obj = getattr(current_user, "role", None) if current_user else None
+        candidates: list[str] = []
+        if isinstance(role_obj, str):
+            candidates.append(role_obj.strip().lower().replace("_", " "))
+        elif role_obj is not None:
+            for attr in ("name", "base_role_type"):
+                val = getattr(role_obj, attr, None)
+                if val:
+                    candidates.append(str(val).strip().lower().replace("_", " "))
+
+        for role_norm in candidates:
+            if role_norm in ("super admin", "hospital admin", "admin"):
+                return BookingSource.ADMIN.value
+            if role_norm == "doctor":
+                return BookingSource.DOCTOR.value
+            if role_norm == "patient":
+                return BookingSource.PATIENT_PORTAL.value
+            if role_norm in ("nurse", "receptionist", "accountant", "pharmacist", "lab technician", "staff"):
+                return BookingSource.STAFF.value
+
+        return BookingSource.STAFF.value
+
+    def _resolve_booking_source(self, requested_source: BookingSource | str | None, current_user) -> str:
+        raw = (
+            requested_source.value
+            if isinstance(requested_source, BookingSource)
+            else (str(requested_source).strip().lower() if requested_source else None)
+        )
+        if current_user is None:
+            return raw or BookingSource.STAFF.value
+
+        role_source = self._resolve_role_booking_source(current_user)
+        if raw in (BookingSource.AI_CHAT.value, BookingSource.AI_VOICE.value):
+            return raw
+        if raw == BookingSource.PATIENT_PORTAL.value:
+            return raw
+        return role_source
+
     async def create(self, data: AppointmentCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
         target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
@@ -568,8 +608,10 @@ class AppointmentService:
         queue_tok = await self.repo.get_next_queue_token(data.appointment_date)
         requested_bed_id = getattr(data, "bed_id", None)
         appointment_data = data.model_dump(exclude={"patient_name", "age", "patient_mobile_number", "bed_id"})
-        if not appointment_data.get("booking_source"):
-            appointment_data["booking_source"] = BookingSource.STAFF
+        appointment_data["booking_source"] = self._resolve_booking_source(
+            appointment_data.get("booking_source"),
+            current_user,
+        )
         appointment_data["hospital_id"] = hospital_id
 
         appt_type_str = (appointment_data.get("appointment_type") or "").strip().upper()

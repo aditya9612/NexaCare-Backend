@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
-from typing import Any
+import math
+from typing import Any, Generic, Sequence, TypeVar
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.constants import (
@@ -8,6 +9,10 @@ from app.core.constants import (
     EmailMessageType,
     EmailSourceType,
 )
+from app.utils.pagination import PaginatedResult
+
+T = TypeVar("T")
+S = TypeVar("S")
 
 
 # --- Request Schemas ---
@@ -165,4 +170,71 @@ class EmailCampaignResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class EmailMessageCounts(BaseModel):
+    total_tracked: int = 0
+    emails_sent: int = 0
+    sent: int = 0
+    delivered: int = 0
+    delivery_rate: float = 0.0
+    read_rate: float = 0.0
+    opened: int = 0
+    in_queue: int = 0
+    pending: int = 0
+    queued: int = 0
+    failed: int = 0
+    skipped: int = 0
+    patients_engaged: int = 0
+    by_status: dict[str, int] = Field(default_factory=dict)
+    by_source_type: dict[str, int] = Field(default_factory=dict)
+    by_message_type: dict[str, int] = Field(default_factory=dict)
+
+
+class EmailTemplateCounts(BaseModel):
+    total: int = 0
+    active: int = 0
+    inactive: int = 0
+    system_wide: int = 0
+    hospital_custom: int = 0
+    by_language: dict[str, int] = Field(default_factory=dict)
+    by_category: dict[str, int] = Field(default_factory=dict)
+
+
+class EmailBroadcastCounts(BaseModel):
+    total: int = 0
+    draft: int = 0
+    scheduled: int = 0
+    queued: int = 0
+    running: int = 0
+    completed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    total_recipients: int = 0
+    sent_count: int = 0
+    failed_count: int = 0
+    skipped_count: int = 0
+    by_status: dict[str, int] = Field(default_factory=dict)
+
+
+class EmailPaginatedResult(PaginatedResult[T], Generic[T, S]):
+    counts: S
+
+
+def build_email_paginated_result(
+    items: Sequence[T],
+    total: int,
+    page: int,
+    size: int,
+    counts: S,
+) -> EmailPaginatedResult[T, S]:
+    pages = math.ceil(total / size) if size else 0
+    return EmailPaginatedResult(
+        items=list(items),
+        total=total,
+        page=page,
+        size=size,
+        pages=pages,
+        counts=counts,
+    )
 

@@ -154,6 +154,74 @@ class AppointmentRepository:
         query = query.where(not_(is_ipd_cond))
         return await self.db.scalar(query) or 0
 
+    @staticmethod
+    def _apply_search_filter(query, search: str | None):
+        if not search or not str(search).strip():
+            return query
+        from app.models.doctor_model import Doctor
+        from app.models.patient_model import Patient
+
+        terms = [t.lower() for t in str(search).strip().split() if t]
+        if not terms:
+            return query
+
+        full_pattern = f"%{' '.join(terms)}%"
+        patient_full_name = func.lower(
+            func.trim(func.concat(func.coalesce(Patient.first_name, ""), " ", func.coalesce(Patient.last_name, "")))
+        )
+        patient_rev_name = func.lower(
+            func.trim(func.concat(func.coalesce(Patient.last_name, ""), " ", func.coalesce(Patient.first_name, "")))
+        )
+        doctor_full_name = func.lower(
+            func.trim(func.concat(func.coalesce(Doctor.first_name, ""), " ", func.coalesce(Doctor.last_name, "")))
+        )
+        doctor_rev_name = func.lower(
+            func.trim(func.concat(func.coalesce(Doctor.last_name, ""), " ", func.coalesce(Doctor.first_name, "")))
+        )
+
+        search_clauses = [
+            func.lower(func.coalesce(Appointment.appointment_number, "")).like(full_pattern),
+            func.lower(func.coalesce(Appointment.queue_token, "")).like(full_pattern),
+            func.lower(func.coalesce(Patient.patient_code, "")).like(full_pattern),
+            func.lower(func.coalesce(Patient.phone, "")).like(full_pattern),
+            patient_full_name.like(full_pattern),
+            patient_rev_name.like(full_pattern),
+            doctor_full_name.like(full_pattern),
+            doctor_rev_name.like(full_pattern),
+        ]
+
+        if len(terms) > 1:
+            search_clauses.append(
+                and_(
+                    *[
+                        or_(
+                            func.lower(func.coalesce(Patient.first_name, "")).like(f"%{t}%"),
+                            func.lower(func.coalesce(Patient.last_name, "")).like(f"%{t}%"),
+                        )
+                        for t in terms
+                    ]
+                )
+            )
+            doctor_terms = [t for t in terms if t not in ("dr", "dr.")]
+            if doctor_terms:
+                search_clauses.append(
+                    and_(
+                        *[
+                            or_(
+                                func.lower(func.coalesce(Doctor.first_name, "")).like(f"%{t}%"),
+                                func.lower(func.coalesce(Doctor.last_name, "")).like(f"%{t}%"),
+                            )
+                            for t in doctor_terms
+                        ]
+                    )
+                )
+
+        return (
+            query.outerjoin(Patient, Appointment.patient_id == Patient.id)
+            .outerjoin(Doctor, Appointment.doctor_id == Doctor.id)
+            .where(or_(*search_clauses))
+        )
+
     def _apply_filters(
         self,
         query,
@@ -274,23 +342,7 @@ class AppointmentRepository:
         if disposition:
             query = query.where(func.lower(Appointment.disposition) == func.lower(str(disposition).strip()))
         if search and str(search).strip():
-            from app.models.patient_model import Patient
-            from app.models.doctor_model import Doctor
-            search_pattern = f"%{str(search).strip().lower()}%"
-            query = (
-                query.outerjoin(Patient, Appointment.patient_id == Patient.id)
-                .outerjoin(Doctor, Appointment.doctor_id == Doctor.id)
-                .where(
-                    or_(
-                        func.lower(Appointment.appointment_number).like(search_pattern),
-                        func.lower(Patient.first_name).like(search_pattern),
-                        func.lower(Patient.last_name).like(search_pattern),
-                        func.lower(Patient.patient_code).like(search_pattern),
-                        func.lower(Doctor.first_name).like(search_pattern),
-                        func.lower(Doctor.last_name).like(search_pattern),
-                    )
-                )
-            )
+            query = self._apply_search_filter(query, search)
         if exclude_active_discharges:
             from app.models.discharge_model import Discharge
             active_discharge_subquery = (
@@ -581,15 +633,8 @@ class AppointmentRepository:
         if hospital_id is not None:
             query = query.where(Appointment.hospital_id == hospital_id)
         
-        if search:
-            search_pattern = f"%{search.lower()}%"
-            query = query.join(Patient, Appointment.patient_id == Patient.id).where(
-                or_(
-                    func.lower(Patient.first_name).like(search_pattern),
-                    func.lower(Patient.last_name).like(search_pattern),
-                    func.lower(Appointment.appointment_number).like(search_pattern),
-                )
-            )
+        if search and str(search).strip():
+            query = self._apply_search_filter(query, search)
             
         if doctor_id:
             query = query.where(Appointment.doctor_id == doctor_id)
@@ -608,7 +653,7 @@ class AppointmentRepository:
         )
         
         result = await self.db.execute(query.offset(skip).limit(limit))
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
     async def count_confirmed_appointments(
         self,
@@ -620,21 +665,14 @@ class AppointmentRepository:
     ) -> int:
         from app.models.patient_model import Patient
         
-        query = select(func.count()).select_from(Appointment).where(
+        query = select(func.count(func.distinct(Appointment.id))).select_from(Appointment).where(
             Appointment.appointment_status == AppointmentStatus.CONFIRMED
         )
         if hospital_id is not None:
             query = query.where(Appointment.hospital_id == hospital_id)
         
-        if search:
-            search_pattern = f"%{search.lower()}%"
-            query = query.join(Patient, Appointment.patient_id == Patient.id).where(
-                or_(
-                    func.lower(Patient.first_name).like(search_pattern),
-                    func.lower(Patient.last_name).like(search_pattern),
-                    func.lower(Appointment.appointment_number).like(search_pattern),
-                )
-            )
+        if search and str(search).strip():
+            query = self._apply_search_filter(query, search)
             
         if doctor_id:
             query = query.where(Appointment.doctor_id == doctor_id)

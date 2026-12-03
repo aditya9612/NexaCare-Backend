@@ -1,7 +1,12 @@
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.core.constants import EmailCampaignStatus, EmailDeliveryStatus, EmailSourceType
+from app.core.constants import (
+    EmailCampaignStatus,
+    EmailDeliveryStatus,
+    EmailMessageType,
+    EmailSourceType,
+)
 from app.core.dependencies import CurrentUser, DbSession, TenantHospitalId, require_permission
 from app.models.user_model import User
 from app.schemas.common_schema import APIResponse
@@ -9,16 +14,21 @@ from app.schemas.email_schema import (
     BroadcastEmailRequest,
     BroadcastResponse,
     EmailBatchResponse,
+    EmailBroadcastCounts,
     EmailCampaignResponse,
+    EmailMessageCounts,
     EmailMessageResponse,
+    EmailPaginatedResult,
+    EmailTemplateCounts,
     EmailTemplateResponse,
     SendDirectEmailRequest,
     SendEmailReminderRequest,
     SendMediaEmailRequest,
     SendTemplateEmailRequest,
+    build_email_paginated_result,
 )
 from app.services.email_service import EmailService
-from app.utils.pagination import PaginatedResult, PaginationParams, build_paginated_result
+from app.utils.pagination import PaginationParams
 
 router = APIRouter()
 
@@ -132,7 +142,11 @@ async def get_batch_status(
     return APIResponse(message="Batch details retrieved", data=batch_res)
 
 
-@router.get("/messages", response_model=APIResponse[PaginatedResult[EmailMessageResponse]], status_code=status.HTTP_200_OK)
+@router.get(
+    "/messages",
+    response_model=APIResponse[EmailPaginatedResult[EmailMessageResponse, EmailMessageCounts]],
+    status_code=status.HTTP_200_OK,
+)
 async def list_email_messages(
     db: DbSession,
     current_user: CurrentUser,
@@ -141,33 +155,46 @@ async def list_email_messages(
     email_status: EmailDeliveryStatus | None = Query(None, alias="status"),
     patient_id: int | None = Query(None),
     source_type: EmailSourceType | None = Query(None),
+    message_type: EmailMessageType | None = Query(None),
+    batch_id: str | None = Query(None),
+    campaign_id: int | None = Query(None),
+    recipient_email: str | None = Query(None),
     search: str | None = Query(None),
     start_date: date | None = Query(None),
     end_date: date | None = Query(None),
+    hospital_id: TenantHospitalId = None,
     _: User = Depends(require_permission("email", "read")),
 ):
     """
-    Paginated list of email message logs with filtering.
+    Paginated list of email message logs with filtering and summary counts.
     """
-    hospital_id = current_user.hospital_id
     service = EmailService(db)
     pagination = PaginationParams(page=page, size=size)
-    items, total = await service.repo.list_messages(
+    filter_kwargs = dict(
         hospital_id=hospital_id,
-        pagination=pagination,
         status=email_status.value if email_status else None,
         patient_id=patient_id,
         source_type=source_type.value if source_type else None,
+        message_type=message_type.value if message_type else None,
+        batch_id=batch_id,
+        campaign_id=campaign_id,
+        recipient_email=recipient_email,
         search=search,
         start_date=start_date,
         end_date=end_date,
     )
+    items, total = await service.repo.list_messages(pagination=pagination, **filter_kwargs)
+    counts = await service.repo.get_message_counts(**filter_kwargs)
     pydantic_items = [EmailMessageResponse.model_validate(item) for item in items]
-    result = build_paginated_result(pydantic_items, total, pagination.page, pagination.size)
+    result = build_email_paginated_result(pydantic_items, total, pagination.page, pagination.size, counts)
     return APIResponse(message="Email messages retrieved", data=result)
 
 
-@router.get("/reminders", response_model=APIResponse[PaginatedResult[EmailMessageResponse]], status_code=status.HTTP_200_OK)
+@router.get(
+    "/reminders",
+    response_model=APIResponse[EmailPaginatedResult[EmailMessageResponse, EmailMessageCounts]],
+    status_code=status.HTTP_200_OK,
+)
 async def list_email_reminders(
     db: DbSession,
     current_user: CurrentUser,
@@ -176,6 +203,12 @@ async def list_email_reminders(
     email_status: EmailDeliveryStatus | None = Query(None, alias="status"),
     patient_id: int | None = Query(None),
     source_type: EmailSourceType | None = Query(None),
+    message_type: EmailMessageType | None = Query(None),
+    batch_id: str | None = Query(None),
+    appointment_id: int | None = Query(None),
+    discharge_id: int | None = Query(None),
+    follow_up_date: date | None = Query(None),
+    recipient_email: str | None = Query(None),
     search: str | None = Query(None),
     start_date: date | None = Query(None),
     end_date: date | None = Query(None),
@@ -183,26 +216,37 @@ async def list_email_reminders(
     _: User = Depends(require_permission("email", "read")),
 ):
     """
-    Paginated list of sent email reminders (Appointment & Discharge follow-ups).
+    Paginated list of sent email reminders (Appointment & Discharge follow-ups) with filters and counts.
     """
     service = EmailService(db)
     pagination = PaginationParams(page=page, size=size)
-    items, total = await service.repo.list_reminders(
+    filter_kwargs = dict(
         hospital_id=hospital_id,
-        pagination=pagination,
         status=email_status.value if email_status else None,
         patient_id=patient_id,
         source_type=source_type.value if source_type else None,
+        message_type=message_type.value if message_type else None,
+        batch_id=batch_id,
+        appointment_id=appointment_id,
+        discharge_id=discharge_id,
+        follow_up_date=follow_up_date,
+        recipient_email=recipient_email,
         search=search,
         start_date=start_date,
         end_date=end_date,
     )
+    items, total = await service.repo.list_reminders(pagination=pagination, **filter_kwargs)
+    counts = await service.repo.get_reminder_counts(**filter_kwargs)
     pydantic_items = [EmailMessageResponse.model_validate(item) for item in items]
-    result = build_paginated_result(pydantic_items, total, pagination.page, pagination.size)
+    result = build_email_paginated_result(pydantic_items, total, pagination.page, pagination.size, counts)
     return APIResponse(message="Sent email reminders retrieved", data=result)
 
 
-@router.get("/templates", response_model=APIResponse[PaginatedResult[EmailTemplateResponse]], status_code=status.HTTP_200_OK)
+@router.get(
+    "/templates",
+    response_model=APIResponse[EmailPaginatedResult[EmailTemplateResponse, EmailTemplateCounts]],
+    status_code=status.HTTP_200_OK,
+)
 async def list_email_templates(
     db: DbSession,
     current_user: CurrentUser,
@@ -211,35 +255,7 @@ async def list_email_templates(
     language: str | None = Query(None),
     category: str | None = Query(None),
     is_active: bool | None = Query(None),
-    search: str | None = Query(None),
-    hospital_id: TenantHospitalId = None,
-    _: User = Depends(require_permission("email", "read")),
-):
-    """
-    Paginated list of hospital-scoped and system-wide email templates.
-    """
-    service = EmailService(db)
-    pagination = PaginationParams(page=page, size=size)
-    items, total = await service.repo.list_templates(
-        hospital_id=hospital_id,
-        pagination=pagination,
-        language=language,
-        category=category,
-        is_active=is_active,
-        search=search,
-    )
-    pydantic_items = [EmailTemplateResponse.model_validate(item) for item in items]
-    result = build_paginated_result(pydantic_items, total, pagination.page, pagination.size)
-    return APIResponse(message="Email templates retrieved", data=result)
-
-
-@router.get("/broadcasts", response_model=APIResponse[PaginatedResult[EmailCampaignResponse]], status_code=status.HTTP_200_OK)
-async def list_email_broadcasts(
-    db: DbSession,
-    current_user: CurrentUser,
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=100),
-    campaign_status: EmailCampaignStatus | None = Query(None, alias="status"),
+    scope: str | None = Query(None, pattern="^(hospital|system)$"),
     search: str | None = Query(None),
     start_date: date | None = Query(None),
     end_date: date | None = Query(None),
@@ -247,20 +263,64 @@ async def list_email_broadcasts(
     _: User = Depends(require_permission("email", "read")),
 ):
     """
-    Paginated list of broadcast email campaigns.
+    Paginated list of hospital-scoped and system-wide email templates with filters and counts.
     """
     service = EmailService(db)
     pagination = PaginationParams(page=page, size=size)
-    items, total = await service.repo.list_broadcasts(
+    filter_kwargs = dict(
         hospital_id=hospital_id,
-        pagination=pagination,
-        status=campaign_status.value if campaign_status else None,
+        language=language,
+        category=category,
+        is_active=is_active,
+        scope=scope,
         search=search,
         start_date=start_date,
         end_date=end_date,
     )
+    items, total = await service.repo.list_templates(pagination=pagination, **filter_kwargs)
+    counts = await service.repo.get_template_counts(**filter_kwargs)
+    pydantic_items = [EmailTemplateResponse.model_validate(item) for item in items]
+    result = build_email_paginated_result(pydantic_items, total, pagination.page, pagination.size, counts)
+    return APIResponse(message="Email templates retrieved", data=result)
+
+
+@router.get(
+    "/broadcasts",
+    response_model=APIResponse[EmailPaginatedResult[EmailCampaignResponse, EmailBroadcastCounts]],
+    status_code=status.HTTP_200_OK,
+)
+async def list_email_broadcasts(
+    db: DbSession,
+    current_user: CurrentUser,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    campaign_status: EmailCampaignStatus | None = Query(None, alias="status"),
+    template_id: int | None = Query(None),
+    created_by: int | None = Query(None),
+    search: str | None = Query(None),
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    hospital_id: TenantHospitalId = None,
+    _: User = Depends(require_permission("email", "read")),
+):
+    """
+    Paginated list of broadcast email campaigns with filters and counts.
+    """
+    service = EmailService(db)
+    pagination = PaginationParams(page=page, size=size)
+    filter_kwargs = dict(
+        hospital_id=hospital_id,
+        status=campaign_status.value if campaign_status else None,
+        template_id=template_id,
+        created_by=created_by,
+        search=search,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    items, total = await service.repo.list_broadcasts(pagination=pagination, **filter_kwargs)
+    counts = await service.repo.get_broadcast_counts(**filter_kwargs)
     pydantic_items = [EmailCampaignResponse.model_validate(item) for item in items]
-    result = build_paginated_result(pydantic_items, total, pagination.page, pagination.size)
+    result = build_email_paginated_result(pydantic_items, total, pagination.page, pagination.size, counts)
     return APIResponse(message="Broadcast emails retrieved", data=result)
 
 

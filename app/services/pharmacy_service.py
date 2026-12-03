@@ -2154,39 +2154,90 @@ class PharmacyService:
         if doctor_id is not None and prescription.doctor_id != doctor_id:
             raise ForbiddenException("You do not have permission to access this prescription")
 
+        from datetime import date
+
         patient_name = "Walk-in Patient"
         patient_code = "-"
-        patient_gender = "-"
         patient_dob = "-"
+        patient_age_gender = "-"
+        patient_blood_group = "-"
         patient_phone = "-"
-        patient_allergies = "-"
+        patient_email = "-"
+        patient_address = "-"
+        patient_emergency_contact = "-"
+        patient_status = "-"
         if prescription.patient_id:
             patient = await self.patient_repo.get_by_id(prescription.patient_id)
             if patient:
-                patient_name = f"{patient.first_name} {patient.last_name}".strip()
+                patient_name = f"{patient.first_name} {patient.last_name}".strip() or "Walk-in Patient"
                 patient_code = patient.patient_code or "-"
-                patient_gender = (patient.gender or "-").title()
-                patient_dob = str(patient.dob) if patient.dob else "-"
-                patient_phone = patient.phone or "-"
-                patient_allergies = patient.allergies or "None"
+                gender = (patient.gender or "").strip().title()
+                age_str = None
+                if patient.dob:
+                    patient_dob = patient.dob.strftime("%d %b %Y") if hasattr(patient.dob, "strftime") else str(patient.dob)
+                    today = date.today()
+                    calc_age = today.year - patient.dob.year - ((today.month, today.day) < (patient.dob.month, patient.dob.day))
+                    age_str = f"{calc_age} Yrs"
+                if age_str and gender:
+                    patient_age_gender = f"{age_str} / {gender}"
+                elif age_str:
+                    patient_age_gender = age_str
+                elif gender:
+                    patient_age_gender = gender
+                patient_blood_group = (patient.blood_group or "").strip() or "-"
+                patient_phone = (patient.phone or "").strip() or "-"
+                patient_email = (patient.email or "").strip() or "-"
+                patient_address = (
+                    ", ".join(
+                        str(part).strip()
+                        for part in (
+                            getattr(patient, "address", None),
+                            getattr(patient, "city", None),
+                            getattr(patient, "state", None),
+                            getattr(patient, "pincode", None),
+                        )
+                        if part and str(part).strip()
+                    )
+                    or "-"
+                )
+                ec_name = (getattr(patient, "emergency_contact_name", None) or "").strip()
+                ec_num = (getattr(patient, "emergency_contact_number", None) or "").strip()
+                if ec_name and ec_num:
+                    patient_emergency_contact = f"{ec_name} ({ec_num})"
+                elif ec_name or ec_num:
+                    patient_emergency_contact = ec_name or ec_num
+                patient_status = (getattr(patient, "status", None) or "").strip().title() or "-"
 
         doctor_name = "Attending Doctor"
         doctor_specialization = "-"
         doctor_qualification = "-"
         doctor_license = "-"
-        department_name = "-"
+        department_name = ""
         if prescription.doctor_id:
             from app.repositories.doctor_repository import DoctorRepository
             doctor = await DoctorRepository(self.db).get_by_id(prescription.doctor_id)
             if doctor:
                 doctor_name = f"Dr. {doctor.first_name} {doctor.last_name}".strip()
-                doctor_specialization = doctor.specialization or "-"
-                doctor_qualification = doctor.qualification or "-"
-                doctor_license = doctor.license_number or "-"
+                doctor_specialization = (doctor.specialization or "").strip() or "-"
+                doctor_qualification = (doctor.qualification or "").strip() or "-"
+                doctor_license = (doctor.license_number or "").strip() or "-"
                 if doctor.department_id:
                     dept = await self.db.get(Department, doctor.department_id)
-                    if dept:
-                        department_name = dept.department_name or "-"
+                    if dept and dept.department_name:
+                        department_name = dept.department_name.strip()
+
+        if doctor_specialization != "-" and department_name:
+            doctor_role_line = f"{doctor_specialization.upper()} ({department_name.upper()})"
+        elif doctor_specialization != "-":
+            doctor_role_line = doctor_specialization.upper()
+        elif department_name:
+            doctor_role_line = department_name.upper()
+        else:
+            doctor_role_line = "-"
+
+        doctor_designation = doctor_specialization if doctor_specialization != "-" else (
+            doctor_qualification if doctor_qualification != "-" else "-"
+        )
 
         from jinja2 import Environment, FileSystemLoader
         from app.services.branding_resolver_service import BrandingResolverService
@@ -2194,26 +2245,6 @@ class PharmacyService:
         branding = await BrandingResolverService.resolve_branding(
             self.db, current_user, hospital_id=prescription.hospital_id or hospital_id
         )
-
-        created_str = prescription.created_at.strftime("%Y-%m-%d %H:%M") if prescription.created_at else "-"
-        instructions_text = prescription.instructions or "None specified."
-
-        formatted_items = []
-        for item in prescription.items:
-            med_name = item.medicine.name if (item.medicine and item.medicine.name) else f"Medicine #{item.medicine_id}"
-            dosage = item.dosage or "-"
-            frequency = item.frequency or "-"
-            duration = f"{item.duration_days} days" if item.duration_days else "-"
-            quantity = item.quantity or 1
-            item_instr = item.instructions or "-"
-            formatted_items.append({
-                "med_name": med_name,
-                "dosage": dosage,
-                "frequency": frequency,
-                "duration": duration,
-                "quantity": quantity,
-                "instructions": item_instr,
-            })
 
         env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
         template = env.get_template("prescription_template.html")
@@ -2227,21 +2258,22 @@ class PharmacyService:
             logo_base64=branding.logo_base64,
             is_nabh_accredited=branding.is_nabh_accredited,
             accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
-            prescription_number=prescription.prescription_number,
-            created_str=created_str,
             doctor_name=doctor_name,
+            doctor_role_line=doctor_role_line,
             doctor_qualification=doctor_qualification,
             doctor_specialization=doctor_specialization,
-            department_name=department_name,
             doctor_license=doctor_license,
+            doctor_designation=doctor_designation,
             patient_name=patient_name,
             patient_code=patient_code,
-            patient_gender=patient_gender,
             patient_dob=patient_dob,
+            patient_age_gender=patient_age_gender,
+            patient_blood_group=patient_blood_group,
             patient_phone=patient_phone,
-            patient_allergies=patient_allergies,
-            items=formatted_items,
-            instructions_text=instructions_text,
+            patient_email=patient_email,
+            patient_address=patient_address,
+            patient_emergency_contact=patient_emergency_contact,
+            patient_status=patient_status,
         )
 
         try:

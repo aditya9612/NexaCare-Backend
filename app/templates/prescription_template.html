@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Prescription #{{ prescription_number }}</title>
+  <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Prescription</title>
   <style>
     @page {
       size: A4 portrait;
-      margin: 11mm 12mm 14mm 12mm;
+      margin: 10mm 11mm 15mm 11mm;
     }
 
     * {
@@ -27,317 +27,267 @@
     .header-table {
       width: 100%;
       border-collapse: collapse;
-      border-bottom: 1.5px solid #2563eb;
+      border-bottom: 1px solid #334155;
       margin-bottom: 12px;
     }
 
     .header-left-cell {
-      border: none;
-      padding: 0 10px 8px 0;
       vertical-align: middle;
+      padding: 0 10px 8px 0;
+    }
+
+    .header-left-inner {
+      width: auto;
+      border-collapse: collapse;
     }
 
     .header-logo-cell {
-      border: none;
-      border-right: 1px solid #cbd5e1;
+      vertical-align: middle;
       padding: 0 10px 0 0;
-      vertical-align: middle;
-    }
-
-    .header-info-cell {
-      border: none;
-      padding: 0 0 0 10px;
-      vertical-align: middle;
-    }
-
-    .header-info-cell-nologo {
-      border: none;
-      padding: 0;
-      vertical-align: middle;
     }
 
     .hospital-logo {
       display: block;
-      max-height: 50px;
-      max-width: 125px;
-      height: 50px;
+      max-height: 44px;
+      max-width: 115px;
       width: auto;
+      height: auto;
       object-fit: contain;
     }
 
     .brand-title {
       font-size: 13.5pt;
       font-weight: bold;
-      color: #1e40af;
-      letter-spacing: 0.3px;
+      color: #111111;
       line-height: 1.2;
     }
 
-    .brand-sub {
-      font-size: 8pt;
-      color: #475569;
-      margin-top: 2px;
-      line-height: 1.35;
-    }
-
     .header-right-cell {
-      text-align: right;
       vertical-align: middle;
-      border: none;
+      text-align: right;
       padding: 0 0 8px 0;
     }
 
     .rh-right-inner {
       margin-left: auto;
       border-collapse: collapse;
-      border: none;
     }
 
-    .rh-report-meta-cell {
+    .rh-title-cell {
       vertical-align: middle;
-      text-align: right;
-      padding: 0;
-      border: none;
+      text-align: center;
+      border-left: 1px solid #475569;
+      padding: 2px 12px;
     }
 
-    .report-title {
-      font-size: 12.5pt;
+    .doc-title {
+      font-size: 12pt;
       font-weight: bold;
       color: #111111;
-      text-align: right;
-      text-transform: uppercase;
       letter-spacing: 0.4px;
       line-height: 1.2;
     }
 
-    .meta-info {
-      font-size: 8.2pt;
-      color: #475569;
-      text-align: right;
-      margin-top: 3px;
-      line-height: 1.35;
+    .doc-subtitle {
+      font-size: 8.8pt;
+      color: #334155;
+      margin-top: 2px;
     }
 
     .rh-nabh-cell {
       vertical-align: middle;
       text-align: right;
-      padding: 0 0 0 10px;
-      border: none;
+      padding: 0 0 0 8px;
     }
 
     .accreditation-logo {
       display: inline-block;
       max-height: 44px;
-      max-width: 68px;
-      height: auto;
+      max-width: 64px;
       width: auto;
+      height: auto;
       object-fit: contain;
     }
 
-    /* Doctor & Patient Details Box */
-    .meta-box {
-      border: 1px solid #cbd5e1;
-      background-color: #f8fafc;
-      border-radius: 4px;
-      padding: 8px 10px;
-      margin-bottom: 14px;
-      page-break-inside: avoid;
-      break-inside: avoid;
-    }
-
-    .meta-table {
+    /* Doctor & Hospital Info Two-Column Row */
+    .doc-hosp-table {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
+      margin-bottom: 14px;
       font-size: 9.2pt;
-      line-height: 1.45;
+      line-height: 1.44;
     }
 
-    .meta-col {
+    .doc-col {
       vertical-align: top;
-      border: none;
-      padding: 2px 8px 2px 0;
+      padding: 2px 12px 2px 0;
+      border-right: 1px solid #475569;
       overflow-wrap: break-word;
       word-wrap: break-word;
     }
 
-    .meta-col-right {
+    .hosp-col {
       vertical-align: top;
-      border: none;
-      border-left: 1px solid #e2e8f0;
-      padding: 2px 0 2px 12px;
+      padding: 2px 0 2px 14px;
       overflow-wrap: break-word;
       word-wrap: break-word;
     }
 
-    .meta-heading {
-      font-size: 9.5pt;
+    .doc-name {
       font-weight: bold;
-      color: #111111;
-      text-transform: uppercase;
-      letter-spacing: 0.3px;
-      margin-bottom: 4px;
-      border-bottom: 1px solid #e2e8f0;
-      padding-bottom: 2px;
-    }
-
-    /* Section Headings */
-    .rx-title {
-      font-size: 11pt;
-      font-weight: bold;
-      color: #111111;
-      text-transform: uppercase;
-      letter-spacing: 0.3px;
-      margin: 8px 0 6px 0;
-      page-break-after: avoid;
-      break-after: avoid;
-    }
-
-    .section-heading {
       font-size: 10pt;
-      font-weight: bold;
       color: #111111;
-      text-transform: uppercase;
-      letter-spacing: 0.3px;
-      margin: 12px 0 5px 0;
-      page-break-after: avoid;
-      break-after: avoid;
     }
 
-    /* Prescribed Medications Table */
-    .items-table {
+    /* Bordered Cards */
+    .card-box {
+      border: 1px solid #334155;
+      border-radius: 5px;
+      background-color: #ffffff;
+      padding: 9px 12px;
+      margin-bottom: 14px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .card-heading {
+      font-size: 10.5pt;
+      font-weight: bold;
+      color: #111111;
+      border-bottom: 1px solid #94a3b8;
+      padding-bottom: 4px;
+      margin-bottom: 7px;
+    }
+
+    /* Patient Details Two-Column Table */
+    .patient-table {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      margin-bottom: 14px;
-      font-size: 9pt;
-      line-height: 1.35;
-      page-break-inside: auto;
-      break-inside: auto;
+      font-size: 9.1pt;
+      line-height: 1.48;
     }
 
-    .items-table thead {
-      display: table-header-group;
-    }
-
-    .items-table tr {
-      page-break-inside: avoid;
-      break-inside: avoid;
-    }
-
-    .items-table th {
-      background-color: #ffffff;
-      color: #000000;
-      font-weight: bold;
-      padding: 6px 6px;
-      border: 1px solid #cbd5e1;
-      border-bottom: 1.5px solid #222222;
-      text-align: left;
-      font-size: 8.8pt;
-    }
-
-    .items-table td {
-      padding: 6px 6px;
-      border: 1px solid #cbd5e1;
-      color: #111111;
+    .patient-col-left {
       vertical-align: top;
+      padding: 2px 12px 2px 0;
+      border-right: 1px solid #475569;
       overflow-wrap: break-word;
       word-wrap: break-word;
     }
 
-    .items-table tbody tr:nth-child(even) {
-      background-color: #f8fafc;
+    .patient-col-right {
+      vertical-align: top;
+      padding: 2px 0 2px 14px;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
 
-    .col-center {
-      text-align: center;
-    }
-
-    .med-name {
+    .lbl {
       font-weight: bold;
       color: #111111;
     }
 
-    /* Doctor's Advice Box */
-    .notes-box {
-      background-color: #f8fafc;
-      border: 1px solid #cbd5e1;
-      padding: 8px 10px;
-      border-radius: 4px;
-      font-size: 9.2pt;
-      line-height: 1.4;
-      color: #111111;
-      margin-bottom: 18px;
-      overflow-wrap: break-word;
-      word-wrap: break-word;
+    /* Doctor's Suggestions Blank Writing Area */
+    .suggestions-body {
+      min-height: 260px;
+      height: 260px;
+      padding: 4px 2px;
+      background-color: #ffffff;
+    }
+
+    /* Doctor Signature */
+    .signature-wrap {
+      width: 100%;
+      margin-top: 28px;
+      margin-bottom: 16px;
       page-break-inside: avoid;
       break-inside: avoid;
+    }
+
+    .signature-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .signature-spacer {
+      width: 62%;
+    }
+
+    .signature-cell {
+      width: 38%;
+      text-align: center;
+      vertical-align: bottom;
+    }
+
+    .signature-line {
+      border-top: 1px solid #334155;
+      padding-top: 5px;
+      font-size: 9.2pt;
+      line-height: 1.35;
+      color: #111111;
+    }
+
+    .signature-name {
+      font-weight: bold;
+      color: #111111;
+    }
+
+    .signature-designation {
+      font-size: 8.5pt;
+      color: #334155;
     }
 
     /* Footer */
     .footer {
-      border-top: 1.5pt solid #cbd5e1;
+      border-top: 1.5pt solid #2563eb;
       padding-top: 8px;
-      margin-top: 16px;
+      margin-top: 10px;
       text-align: center;
-      font-size: 8.2pt;
-      color: #475569;
+      font-size: 8.5pt;
+      line-height: 1.45;
       page-break-inside: avoid;
       break-inside: avoid;
     }
 
-    .footer-disclaimer {
-      font-style: italic;
-      color: #64748b;
-      margin-bottom: 3px;
-    }
-
     .footer-wish {
       font-weight: bold;
-      color: #1e293b;
-      font-size: 8.8pt;
+      color: #111111;
+    }
+
+    .footer-disclaimer {
+      font-style: italic;
+      color: #475569;
     }
   </style>
   <script>
-    // Inject @bottom-center page counter only in browser/Playwright; xhtml2pdf ignores <script>
+    // Inject @bottom-right page counter only in browser/Playwright; xhtml2pdf ignores <script>
     document.head.insertAdjacentHTML(
       'beforeend',
-      '<style>@page { @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 8.5pt; color: #444444; font-family: DejaVuSans, NotoSansDevanagari, Arial, sans-serif; } }</style>'
+      '<style>@page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5pt; color: #111111; font-family: DejaVuSans, NotoSansDevanagari, Arial, sans-serif; } }</style>'
     );
   </script>
 </head>
 <body>
 
-  <!-- Header Section -->
+  <!-- Header -->
   <table class="header-table">
     <tr>
       <td class="header-left-cell">
-        <table style="border-collapse: collapse; border: none; width: auto;">
+        <table class="header-left-inner">
           <tr>
             {% if logo_data_uri %}
             <td class="header-logo-cell">
               <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
             </td>
-            <td class="header-info-cell">
             {% elif logo_base64 %}
             <td class="header-logo-cell">
               <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
             </td>
-            <td class="header-info-cell">
-            {% else %}
-            <td class="header-info-cell-nologo">
             {% endif %}
+            <td style="vertical-align: middle;">
               <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
-              <div class="brand-sub">
-                {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
-                {% if hospital_phone or hospital_email or hospital_website %}
-                <div>
-                  {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
-                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
-                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
-                </div>
-                {% endif %}
-              </div>
             </td>
           </tr>
         </table>
@@ -345,12 +295,9 @@
       <td class="header-right-cell">
         <table class="rh-right-inner">
           <tr>
-            <td class="rh-report-meta-cell">
-              <div class="report-title">MEDICAL PRESCRIPTION</div>
-              <div class="meta-info">
-                <div><strong>Rx No:</strong> {{ prescription_number }}</div>
-                <div><strong>Date:</strong> {{ created_str }}</div>
-              </div>
+            <td class="rh-title-cell">
+              <div class="doc-title">PRESCRIPTION</div>
+              <div class="doc-subtitle">Patient Record</div>
             </td>
             {% if is_nabh_accredited and accreditation_logo_data_uri %}
             <td class="rh-nabh-cell">
@@ -363,78 +310,90 @@
     </tr>
   </table>
 
-  <!-- Doctor Details & Patient Details -->
-  <div class="meta-box">
-    <table class="meta-table">
+  <!-- Doctor & Hospital Information -->
+  <table class="doc-hosp-table">
+    <colgroup>
+      <col style="width: 50%;" />
+      <col style="width: 50%;" />
+    </colgroup>
+    <tr>
+      <td class="doc-col" style="width: 50%;">
+        <div class="doc-name">{{ doctor_name }}</div>
+        {% if doctor_role_line and doctor_role_line != '-' %}
+        <div>{{ doctor_role_line }}</div>
+        {% endif %}
+        {% if doctor_qualification and doctor_qualification != '-' %}
+        <div>{{ doctor_qualification }}</div>
+        {% endif %}
+        <div><span class="lbl">Medical Registration No :</span> {{ doctor_license }}</div>
+      </td>
+      <td class="hosp-col" style="width: 50%;">
+        <div><span class="lbl">Hospital :</span> {{ (hospital_name | default('NexaCare Hospital', true)) | upper }}</div>
+        <div><span class="lbl">Address :</span> {{ hospital_address | default('-', true) }}</div>
+        <div><span class="lbl">Phone :</span> {{ hospital_phone | default('-', true) }}</div>
+        <div><span class="lbl">Email :</span> {{ hospital_email | default('-', true) }}</div>
+      </td>
+    </tr>
+  </table>
+
+  <!-- Patient Details -->
+  <div class="card-box">
+    <div class="card-heading">Patient Details</div>
+    <table class="patient-table">
       <colgroup>
         <col style="width: 50%;" />
         <col style="width: 50%;" />
       </colgroup>
       <tr>
-        <td class="meta-col" style="width: 50%;">
-          <div class="meta-heading">Doctor Details</div>
-          <div><strong>{{ doctor_name }}</strong></div>
-          <div>{{ doctor_qualification }} - {{ doctor_specialization }}</div>
-          <div><strong>Department:</strong> {{ department_name }}</div>
-          <div><strong>License No:</strong> {{ doctor_license }}</div>
+        <td class="patient-col-left" style="width: 50%;">
+          <div><span class="lbl">UHID / Patient ID :</span> {{ patient_code }}</div>
+          <div><span class="lbl">Full Name :</span> {{ patient_name }}</div>
+          <div><span class="lbl">Date of Birth :</span> {{ patient_dob }}</div>
+          <div><span class="lbl">Age / Gender :</span> {{ patient_age_gender }}</div>
+          <div><span class="lbl">Blood Group :</span> {{ patient_blood_group }}</div>
         </td>
-        <td class="meta-col-right" style="width: 50%;">
-          <div class="meta-heading">Patient Details</div>
-          <div><strong>Name:</strong> {{ patient_name }} (Code: {{ patient_code }})</div>
-          <div><strong>Gender / DOB:</strong> {{ patient_gender }} / {{ patient_dob }}</div>
-          <div><strong>Phone:</strong> {{ patient_phone }}</div>
-          <div><strong>Known Allergies:</strong> {{ patient_allergies }}</div>
+        <td class="patient-col-right" style="width: 50%;">
+          <div><span class="lbl">Phone :</span> {{ patient_phone }}</div>
+          <div><span class="lbl">Email :</span> {{ patient_email }}</div>
+          <div><span class="lbl">Address :</span> {{ patient_address }}</div>
+          <div><span class="lbl">Emergency Contact :</span> {{ patient_emergency_contact }}</div>
+          <div><span class="lbl">Patient Status :</span> {{ patient_status }}</div>
         </td>
       </tr>
     </table>
   </div>
 
-  <!-- Prescribed Medications -->
-  <div class="rx-title">Rx - Prescribed Medications</div>
-  <table class="items-table">
-    <colgroup>
-      <col style="width: 5%;" />
-      <col style="width: 25%;" />
-      <col style="width: 12%;" />
-      <col style="width: 12%;" />
-      <col style="width: 11%;" />
-      <col style="width: 7%;" />
-      <col style="width: 28%;" />
-    </colgroup>
-    <thead>
-      <tr>
-        <th class="col-center" style="width: 5%; text-align: center;">Sr. No.</th>
-        <th style="width: 25%;">Medicine Name</th>
-        <th class="col-center" style="width: 12%; text-align: center;">Dosage</th>
-        <th class="col-center" style="width: 12%; text-align: center;">Frequency</th>
-        <th class="col-center" style="width: 11%; text-align: center;">Duration</th>
-        <th class="col-center" style="width: 7%; text-align: center;">Qty</th>
-        <th style="width: 28%;">Instructions</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for item in items %}
-      <tr>
-        <td class="col-center">{{ loop.index }}</td>
-        <td class="med-name">{{ item.med_name }}</td>
-        <td class="col-center">{{ item.dosage }}</td>
-        <td class="col-center">{{ item.frequency }}</td>
-        <td class="col-center">{{ item.duration }}</td>
-        <td class="col-center">{{ item.quantity }}</td>
-        <td>{{ item.instructions }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <!-- Doctor's Suggestions -->
+  <div class="card-box">
+    <div class="card-heading">Doctor's Suggestions</div>
+    <div class="suggestions-body"></div>
+  </div>
 
-  <!-- Doctor's Advice / Instructions -->
-  <div class="section-heading">Doctor's Advice / Instructions:</div>
-  <div class="notes-box">{{ instructions_text }}</div>
+  <!-- Doctor Signature -->
+  <div class="signature-wrap">
+    <table class="signature-table">
+      <colgroup>
+        <col style="width: 62%;" />
+        <col style="width: 38%;" />
+      </colgroup>
+      <tr>
+        <td class="signature-spacer" style="width: 62%;"></td>
+        <td class="signature-cell" style="width: 38%;">
+          <div class="signature-line">
+            <div class="signature-name">{{ doctor_name }}</div>
+            {% if doctor_designation and doctor_designation != '-' %}
+            <div class="signature-designation">{{ doctor_designation }}</div>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+    </table>
+  </div>
 
   <!-- Footer -->
   <div class="footer">
-    <div class="footer-disclaimer">Thank you for choosing {{ hospital_name | default('NexaCare AI 360', true) }}. This is a computer-generated prescription and does not require a physical signature.</div>
-    <div class="footer-wish">Wish you good health!</div>
+    <div class="footer-wish">Thank you for choosing {{ hospital_name | default('NexaCare Hospital', true) }}! Wish you good health!</div>
+    <div class="footer-disclaimer">This is a computer-generated prescription and does not require a physical signature.</div>
   </div>
 
 </body>

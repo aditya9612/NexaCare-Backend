@@ -1603,7 +1603,8 @@ class AppointmentService:
         return build_paginated_result(responses, total, page, limit)
 
     async def download_appointment_pdf(self, appointment_id: int, current_user = None) -> bytes:
-        from datetime import date
+        from datetime import date, timedelta, timezone
+        from zoneinfo import ZoneInfo
         from fastapi.concurrency import run_in_threadpool
         from jinja2 import Environment, FileSystemLoader
         from sqlalchemy import select
@@ -1611,6 +1612,7 @@ class AppointmentService:
         from app.models.clinical_record_model import ClinicalRecord
         from app.models.pharmacy_model import Prescription, PrescriptionItem
         from app.core.dependencies import resolve_tenant_id
+        from app.repositories.billing_repository import BillingRepository
         from app.services.branding_resolver_service import BrandingResolverService
         from app.utils.pdf_generator import html_to_pdf
 
@@ -1681,37 +1683,159 @@ class AppointmentService:
             self.db, current_user, hospital_id=appointment.hospital_id or hospital_id
         )
 
-        # Metadata Table formatting
-        p_name = f"{patient.first_name} {patient.last_name}" if patient else "N/A"
-        gender = patient.gender if patient else "N/A"
-        age_str = "N/A"
+        # Patient Details
+        p_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "N/A"
+        gender = (patient.gender or "N/A").title() if (patient and patient.gender) else "N/A"
+        age_str = None
         if patient and patient.dob:
             today = date.today()
             dob = patient.dob
             calc_age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-            age_str = f"{calc_age}"
+            age_str = f"{calc_age} Yrs"
+        if age_str and gender != "N/A":
+            age_gender_str = f"{age_str}, {gender}"
+        elif age_str:
+            age_gender_str = age_str
+        else:
+            age_gender_str = gender
 
-        doc_name = f"Dr. {doctor.first_name} {doctor.last_name}" if doctor else "N/A"
-        dept_name = department.department_name if department else "N/A"
+        patient_code = (patient.patient_code if patient and patient.patient_code else None) or "-"
+        patient_phone = (patient.phone if patient and patient.phone else None) or "-"
+        patient_email = (patient.email if patient and patient.email else None) or "-"
+        patient_address = (
+            ", ".join(
+                str(part).strip()
+                for part in (
+                    getattr(patient, "address", None),
+                    getattr(patient, "city", None),
+                    getattr(patient, "state", None),
+                    getattr(patient, "pincode", None),
+                )
+                if part and str(part).strip()
+            )
+            if patient
+            else ""
+        ) or "-"
 
-        # Clinical Findings
-        symptoms_text = (clinical_record.symptoms if clinical_record else appointment.symptoms) or "No symptoms recorded"
-        diagnosis_text = (clinical_record.diagnosis if clinical_record else None) or "No diagnosis recorded"
-        plan_text = (clinical_record.treatment_plan if clinical_record else None) or "No treatment plan recorded"
-        notes_text = (clinical_record.notes if clinical_record else appointment.notes) or "No additional notes"
+        # Doctor Details
+        doc_name = f"Dr. {doctor.first_name} {doctor.last_name}".strip() if doctor else "N/A"
+        dept_name = department.department_name if department else ""
+        doc_spec = (doctor.specialization or "").strip() if doctor else ""
+        if doc_spec and dept_name and doc_spec.lower() != dept_name.lower():
+            doc_role_line = f"{doc_spec.upper()} ({dept_name.upper()})"
+        elif doc_spec:
+            doc_role_line = doc_spec.upper()
+        elif dept_name:
+            doc_role_line = dept_name.upper()
+        else:
+            doc_role_line = ""
+        doc_qual = (doctor.qualification or "").strip() if doctor else ""
+        doc_license = (doctor.license_number or "").strip() if doctor else ""
+        doctor_contact = ((doctor.phone or doctor.email) if doctor else None) or "-"
 
-        # Prescriptions (Rx) if exists
-        all_rx_items = [item for p in prescriptions for item in (p.items or [])]
-        medicines = [
-            {
-                "medicine_name": item.medicine.name if item.medicine else "N/A",
-                "dosage": item.dosage,
-                "frequency": item.frequency,
-                "duration": f"{item.duration_days} days",
-                "instructions": item.instructions or "-",
+        # Appointment Details
+        appt_date_str = (
+            appointment.appointment_date.strftime("%a, %d %b %Y")
+            if appointment.appointment_date
+            else "-"
+        )
+        appt_time = appointment.appointment_time
+        if isinstance(appt_time, timedelta):
+            appt_time = (datetime.min + appt_time).time()
+        appt_time_str = appt_time.strftime("%I:%M %p").lstrip("0") if appt_time else "-"
+        appt_type = (appointment.appointment_type or "").strip()
+        consult_type = (appointment.consultation_type or "").strip()
+        if appt_type and consult_type and appt_type.lower() != consult_type.lower():
+            appt_type_str = f"{appt_type} ({consult_type})"
+        else:
+            appt_type_str = appt_type or consult_type or "-"
+
+        # Appointment Information & Additional Notes
+        symptoms_text = (
+            (clinical_record.symptoms if clinical_record else None)
+            or appointment.symptoms
+            or "No symptoms recorded"
+        )
+        reason_text = (
+            (appointment.admission_reason or "").strip()
+            or (appointment.symptoms or "").strip()
+            or (clinical_record.symptoms if clinical_record and clinical_record.symptoms else "").strip()
+            or "-"
+        )
+        notes_text = (
+            (clinical_record.notes if clinical_record else None)
+            or appointment.notes
+            or "No additional notes"
+        )
+
+        # Billing & Payment Information (handles multiple payments and excludes refunds)
+        billing = None
+        if appointment.patient_id:
+            billing = await BillingRepository(self.db).get_by_patient_and_appointment(
+                appointment.patient_id, appointment.id
+            )
+
+        ist_tz = ZoneInfo("Asia/Kolkata")
+        if billing is not None:
+            subtotal_val = float(billing.subtotal or 0.0)
+            discount_val = float(billing.discount_amount or 0.0)
+            tax_val = float(billing.gst_amount or 0.0) + float(billing.tax_amount or 0.0)
+            total_val = float(billing.total_amount or 0.0)
+            gst_rate_val = float(billing.gst_rate or 0.0)
+            if gst_rate_val > 0:
+                rate_str = str(int(gst_rate_val)) if gst_rate_val.is_integer() else f"{gst_rate_val:.1f}"
+                tax_label = f"GST @ {rate_str}%"
+            else:
+                tax_label = "GST"
+
+            completed_payments = sorted(
+                [
+                    p
+                    for p in (billing.payments or [])
+                    if not getattr(p, "is_refund", False)
+                    and (getattr(p, "status", "") or "").lower() == "completed"
+                ],
+                key=lambda p: (p.payment_date or datetime.min, p.id or 0),
+            )
+            methods: list[str] = []
+            tx_refs: list[str] = []
+            for pay in completed_payments:
+                m = (pay.payment_method or "").strip()
+                if m and m not in methods:
+                    methods.append(m)
+                ref = (pay.transaction_ref or "").strip()
+                if ref and ref not in tx_refs:
+                    tx_refs.append(ref)
+
+            latest_pay_date_str = "-"
+            if completed_payments and completed_payments[-1].payment_date:
+                p_dt = completed_payments[-1].payment_date
+                if p_dt.tzinfo is None:
+                    p_dt = p_dt.replace(tzinfo=timezone.utc)
+                latest_pay_date_str = p_dt.astimezone(ist_tz).strftime("%a, %d %b %Y, %I:%M %p").replace(" 0", " ")
+
+            payment_ctx = {
+                "consultation_fee": f"{subtotal_val:.2f}",
+                "discount": f"{discount_val:.2f}",
+                "tax_label": tax_label,
+                "tax_amount": f"{tax_val:.2f}",
+                "total_amount": f"{total_val:.2f}",
+                "method": ", ".join(methods) if methods else "-",
+                "transaction_id": ", ".join(tx_refs) if tx_refs else "-",
+                "date": latest_pay_date_str,
             }
-            for item in all_rx_items
-        ]
+        else:
+            fee_val = float(doctor.consultation_fee) if (doctor and doctor.consultation_fee is not None) else 0.0
+            payment_ctx = {
+                "consultation_fee": f"{fee_val:.2f}",
+                "discount": "0.00",
+                "tax_label": "GST",
+                "tax_amount": "0.00",
+                "total_amount": f"{fee_val:.2f}",
+                "method": "-",
+                "transaction_id": "-",
+                "date": "-",
+            }
 
         jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
         template = jinja_env.get_template("appointment_visit_summary_template.html")
@@ -1725,17 +1849,25 @@ class AppointmentService:
             logo_base64=branding_ctx.logo_base64,
             is_nabh_accredited=branding_ctx.is_nabh_accredited,
             accreditation_logo_data_uri=branding_ctx.accreditation_logo_data_uri,
-            appointment_number=appointment.appointment_number,
-            visit_date=str(appointment.appointment_date),
-            patient_name=p_name,
-            gender_age=f"{gender} / {age_str} yrs",
             doctor_name=doc_name,
-            department_name=dept_name,
+            doctor_role_line=doc_role_line,
+            doctor_qualification=doc_qual,
+            doctor_license_number=doc_license,
+            doctor_contact=doctor_contact,
+            patient_name=p_name,
+            age_gender_str=age_gender_str,
+            patient_code=patient_code,
+            patient_phone=patient_phone,
+            patient_email=patient_email,
+            patient_address=patient_address,
+            appointment_number=appointment.appointment_number,
+            appointment_date_str=appt_date_str,
+            appointment_time_str=appt_time_str,
+            appointment_type_str=appt_type_str,
+            reason_for_visit=reason_text,
             symptoms=symptoms_text,
-            diagnosis=diagnosis_text,
-            treatment_plan=plan_text,
             doctor_notes=notes_text,
-            medicines=medicines,
+            payment=payment_ctx,
         )
         return await run_in_threadpool(html_to_pdf, html_content)
 

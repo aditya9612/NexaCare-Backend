@@ -1,6 +1,6 @@
 from typing import Any, Optional, List, Dict
 import math
-from datetime import timedelta
+from datetime import datetime, timedelta
 from sqlalchemy import select, func, inspect
 from app.models.inventory_model import WarehouseStock
 from fastapi import HTTPException
@@ -40,7 +40,7 @@ from app.schemas.inventory_schema import (
     InventorySummaryResponse,
     InventoryPaginatedWithSummaryResponse,
 )
-from app.utils.helpers import generate_code, generate_stock_transaction_number, utc_now
+from app.utils.helpers import generate_code, generate_stock_transaction_number, get_today_ist, utc_now
 from app.utils.pagination import build_paginated_result
 
 
@@ -72,6 +72,94 @@ class InventoryService:
             vendor = await self.vendor_repo.get_by_id(vendor_id)
             if not vendor:
                 raise NotFoundException(f"Vendor with ID {vendor_id} not found")
+
+    async def _notify_pharmacists_safe(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        reference_type: str,
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+    ) -> None:
+        """Dispatch a pharmacist notification defensively without failing inventory operations."""
+        try:
+            from app.services.notification_service import NotificationService
+
+            await NotificationService(self.db).notify_pharmacists(
+                hospital_id=hospital_id,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                priority=priority,
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch pharmacist notification (%s): %s",
+                notification_type,
+                notif_exc,
+            )
+
+    async def _notify_item_stock_and_expiry_alerts(
+        self,
+        item: InventoryItem,
+        hospital_id: int | None,
+        check_stock: bool = True,
+        check_expiry: bool = True,
+    ) -> None:
+        """Send immediate low-stock and expiry alerts for an inventory item when thresholds are breached."""
+        target_hid = hospital_id or getattr(item, "hospital_id", None)
+        if check_stock:
+            curr_qty = item.quantity if item.quantity is not None else 0
+            reorder_lvl = item.reorder_level if item.reorder_level is not None else 10
+            if curr_qty <= reorder_lvl:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Inventory Low Stock Alert",
+                    message=(
+                        f"Inventory item '{item.name}' (SKU: {item.sku or 'N/A'}) is running low on stock. "
+                        f"Current quantity: {curr_qty} (Reorder level: {reorder_lvl})."
+                    ),
+                    notification_type="MEDICINE_SHORTAGE",
+                    reference_type="INVENTORY_ITEM",
+                    reference_id=item.id,
+                    priority="HIGH",
+                )
+
+        if check_expiry and getattr(item, "expiry_date", None):
+            exp_date = item.expiry_date
+            if isinstance(exp_date, datetime):
+                exp_date = exp_date.date()
+            today = get_today_ist()
+            days_left = (exp_date - today).days
+            sku_label = item.sku or "N/A"
+            if days_left < 0:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Inventory Item Expired Alert",
+                    message=f"Inventory item '{item.name}' (SKU: {sku_label}) expired on {exp_date}.",
+                    notification_type="MEDICINE_EXPIRY_ALERT",
+                    reference_type="INVENTORY_ITEM",
+                    reference_id=item.id,
+                    priority="HIGH",
+                )
+            elif days_left <= 30:
+                await self._notify_pharmacists_safe(
+                    hospital_id=target_hid,
+                    title="Inventory Item Expiring Soon",
+                    message=(
+                        f"Inventory item '{item.name}' (SKU: {sku_label}) "
+                        f"expires in {days_left} day(s) on {exp_date}."
+                    ),
+                    notification_type="MEDICINE_EXPIRY_ALERT",
+                    reference_type="INVENTORY_ITEM",
+                    reference_id=item.id,
+                    priority="HIGH",
+                )
 
     async def create_item(self, data: InventoryItemCreate, user_id: int, hospital_id: int | None = None) -> InventoryItemResponse:
         await self._validate_department(data.department_id)
@@ -158,6 +246,23 @@ class InventoryService:
 
         await self._check_reorder_alert(item)
         await self.audit_repo.create("create", "inventory", user_id=user_id, resource_id=str(item.id))
+
+        await self._notify_pharmacists_safe(
+            hospital_id=item_hospital_id,
+            title="New Inventory Item Added",
+            message=f"New inventory item '{item.name}' (SKU: {item.sku or 'N/A'}, Qty: {item.quantity or 0}) added to inventory.",
+            notification_type="INVENTORY_ITEM_ADDED",
+            reference_type="INVENTORY_ITEM",
+            reference_id=item.id,
+            priority="NORMAL",
+        )
+        await self._notify_item_stock_and_expiry_alerts(
+            item,
+            item_hospital_id,
+            check_stock=True,
+            check_expiry=True,
+        )
+
         return InventoryItemResponse.model_validate(item)
 
     async def list_items(
@@ -258,6 +363,17 @@ class InventoryService:
 
         await self._check_reorder_alert(item)
         await self.audit_repo.create("update", "inventory", user_id=user_id, resource_id=str(item.id))
+
+        check_stock = "quantity" in update_data or "reorder_level" in update_data
+        check_expiry = "expiry_date" in update_data
+        if check_stock or check_expiry:
+            await self._notify_item_stock_and_expiry_alerts(
+                item,
+                getattr(item, "hospital_id", None) or hospital_id,
+                check_stock=check_stock,
+                check_expiry=check_expiry,
+            )
+
         return InventoryItemResponse.model_validate(item)
 
     async def delete_item(self, item_id: int, user_id: int, hospital_id: int | None = None) -> None:
@@ -276,6 +392,16 @@ class InventoryService:
             await self.db.flush()
 
         await self.audit_repo.create("delete", "inventory", user_id=user_id, resource_id=str(item.id))
+
+        await self._notify_pharmacists_safe(
+            hospital_id=getattr(item, "hospital_id", None) or hospital_id,
+            title="Inventory Item Removed",
+            message=f"Inventory item '{item.name}' (SKU: {item.sku or 'N/A'}) has been removed from inventory.",
+            notification_type="INVENTORY_ITEM_REMOVED",
+            reference_type="INVENTORY_ITEM",
+            reference_id=item.id,
+            priority="NORMAL",
+        )
 
     async def _check_reorder_alert(self, item: InventoryItem) -> None:
         if item.quantity <= item.reorder_level:
@@ -399,11 +525,18 @@ class InventoryService:
         med = await self.db.scalar(
             select(Medicine).where(Medicine.inventory_item_id == data.item_id, Medicine.is_deleted.is_(False))
         )
-        if med:
-            refreshed_item = await self.item_repo.get_by_id(data.item_id)
-            if refreshed_item:
-                med.stock_quantity = refreshed_item.quantity
-                await self.db.flush()
+        refreshed_item = await self.item_repo.get_by_id(data.item_id)
+        if med and refreshed_item:
+            med.stock_quantity = refreshed_item.quantity
+            await self.db.flush()
+
+        if direction == "OUT" and refreshed_item:
+            await self._notify_item_stock_and_expiry_alerts(
+                refreshed_item,
+                getattr(refreshed_item, "hospital_id", None) or hospital_id,
+                check_stock=True,
+                check_expiry=False,
+            )
 
         transaction = await self.transaction_repo.get_by_id(transaction.id) or transaction
         return self._to_transaction_response(transaction)
@@ -752,6 +885,18 @@ class InventoryService:
                 errors.append({"row": row_idx, "error": str(e)})
 
         await self.db.flush()
+
+        if created > 0:
+            await self._notify_pharmacists_safe(
+                hospital_id=hospital_id,
+                title="Inventory Items Bulk Imported",
+                message=f"{created} inventory item(s) imported into inventory.",
+                notification_type="INVENTORY_ITEM_ADDED",
+                reference_type="INVENTORY_ITEM",
+                reference_id=None,
+                priority="NORMAL",
+            )
+
         return {
             "total_rows": total_rows,
             "created": created,

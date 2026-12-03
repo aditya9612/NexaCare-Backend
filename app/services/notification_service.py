@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -692,21 +692,7 @@ class NotificationService:
         if not result.is_critical:
             return None
 
-        if not order.doctor_id:
-            logger.warning(f"TestOrder {order.id} has no assigned doctor; skipping critical alert.")
-            return None
-
-        doc_res = await self.db.execute(
-            select(Doctor).where(Doctor.id == order.doctor_id, Doctor.is_deleted.is_(False))
-        )
-        doctor = doc_res.scalar_one_or_none()
-        if not doctor or not doctor.user_id:
-            logger.warning(f"Doctor ID {order.doctor_id} has no valid user_id; skipping critical alert.")
-            return None
-
         patient_name = "Unknown Patient"
-        patient_email = None
-        patient_phone = None
         if order.patient_id:
             pat_res = await self.db.execute(
                 select(Patient).where(Patient.id == order.patient_id, Patient.is_deleted.is_(False))
@@ -714,8 +700,6 @@ class NotificationService:
             patient = pat_res.scalar_one_or_none()
             if patient:
                 patient_name = f"{patient.first_name} {patient.last_name}".strip()
-                patient_email = patient.email
-                patient_phone = patient.phone
 
         test_name = "Lab Test"
         if hasattr(order, "lab_test") and order.lab_test:
@@ -731,20 +715,43 @@ class NotificationService:
 
         title = "Critical Lab Result"
         message = f"Critical value detected for {test_name} (Parameter: {result.parameter_name}, Value: {result.result_value}) of Patient {patient_name}."
-        doctor_email = doctor.email
+        hospital_id = getattr(order, "hospital_id", None)
 
-        return await self.dispatch_notification(
-            user_id=doctor.user_id,
+        doctor_notif = None
+        if order.doctor_id:
+            doc_res = await self.db.execute(
+                select(Doctor).where(Doctor.id == order.doctor_id, Doctor.is_deleted.is_(False))
+            )
+            doctor = doc_res.scalar_one_or_none()
+            if doctor and doctor.user_id:
+                doctor_notif = await self.dispatch_notification(
+                    user_id=doctor.user_id,
+                    title=title,
+                    message=message,
+                    notification_type="CRITICAL_VALUE",
+                    reference_type="TEST_RESULT",
+                    reference_id=result.id,
+                    priority="HIGH",
+                    email=doctor.email,
+                    email_subject=f"URGENT: Critical Lab Result - {patient_name}",
+                    phone=doctor.phone,
+                    hospital_id=hospital_id,
+                )
+            else:
+                logger.warning(f"Doctor ID {order.doctor_id} has no valid user_id; skipping doctor critical alert.")
+        else:
+            logger.warning(f"TestOrder {order.id} has no assigned doctor; skipping doctor critical alert.")
+
+        lab_notifs = await self.notify_lab_technicians(
+            hospital_id=hospital_id,
             title=title,
             message=message,
             notification_type="CRITICAL_VALUE",
             reference_type="TEST_RESULT",
             reference_id=result.id,
             priority="HIGH",
-            email=doctor_email,
-            email_subject=f"URGENT: Critical Lab Result - {patient_name}",
-            phone=doctor.phone,
         )
+        return doctor_notif or (lab_notifs[0] if lab_notifs else None)
 
     # --- Feature 2: Lab Pending Test Reminder ---
     async def process_pending_test_reminders(self) -> int:
@@ -760,7 +767,7 @@ class NotificationService:
             .options(selectinload(TestOrder.lab_test))
             .where(
                 TestOrder.is_deleted.is_(False),
-                TestOrder.status.notin_(excluded_statuses),
+                func.lower(TestOrder.status).notin_(excluded_statuses),
                 TestOrder.ordered_at <= threshold_dt,
             )
         )
@@ -770,23 +777,36 @@ class NotificationService:
         if not pending_orders:
             return 0
 
-        tech_stmt = (
-            select(User)
-            .join(Role, User.role_id == Role.id)
-            .where(
-                User.is_active.is_(True),
-                func.lower(Role.name).in_(["lab technician", "lab_technician"]),
-            )
-        )
-        tech_res = await self.db.execute(tech_stmt)
-        lab_techs = tech_res.scalars().all()
-
-        if not lab_techs:
-            logger.warning("No active Lab Technicians found to send pending test reminders.")
-            return 0
-
+        tech_cache: dict[int | None, list[User]] = {}
         created_count = 0
         for order in pending_orders:
+            order_hid = getattr(order, "hospital_id", None)
+            if order_hid not in tech_cache:
+                tech_stmt = (
+                    select(User)
+                    .join(Role, User.role_id == Role.id)
+                    .where(
+                        User.is_active.is_(True),
+                        or_(
+                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            User.role_id == 7,
+                        ),
+                    )
+                )
+                if order_hid is not None:
+                    tech_stmt = tech_stmt.where(
+                        or_(
+                            User.hospital_id == order_hid,
+                            User.hospital_id.is_(None),
+                        )
+                    )
+                tech_res = await self.db.execute(tech_stmt)
+                tech_cache[order_hid] = list({u.id: u for u in tech_res.scalars().all()}.values())
+
+            lab_techs = tech_cache[order_hid]
+            if not lab_techs:
+                continue
+
             patient_name = "Unknown Patient"
             if order.patient_id:
                 pat_res = await self.db.execute(
@@ -810,6 +830,7 @@ class NotificationService:
                     reference_id=order.id,
                     priority="NORMAL",
                     email=tech.email,
+                    hospital_id=tech.hospital_id or order_hid,
                 )
                 if notif:
                     created_count += 1
@@ -1171,7 +1192,7 @@ class NotificationService:
             )
 
         result = await self.db.execute(query)
-        pharmacists = result.scalars().all()
+        pharmacists = list({p.id: p for p in result.scalars().all()}.values())
 
         notifications = []
         for pharm in pharmacists:
@@ -1184,6 +1205,65 @@ class NotificationService:
                 reference_id=reference_id,
                 priority=priority,
                 hospital_id=pharm.hospital_id or hospital_id,
+            )
+            if notif:
+                notifications.append(notif)
+        return notifications
+
+    async def notify_lab_technicians(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str = "LAB_REPORT",
+        reference_type: str = "LAB_REPORT",
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+        exclude_user_ids: set[int] | None = None,
+    ) -> list[Notification]:
+        """Dispatch a notification to all active Lab Technicians in the tenant hospital."""
+        if not self.db:
+            return []
+        from sqlalchemy import or_, func, select
+        from app.models.user_model import User
+        from app.models.role_model import Role
+
+        query = (
+            select(User)
+            .join(User.role)
+            .where(
+                or_(
+                    func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                    User.role_id == 7,
+                ),
+                User.is_active.is_(True),
+            )
+        )
+        if hospital_id is not None:
+            query = query.where(
+                or_(
+                    User.hospital_id == hospital_id,
+                    User.hospital_id.is_(None),
+                )
+            )
+
+        result = await self.db.execute(query)
+        technicians = list({u.id: u for u in result.scalars().all()}.values())
+
+        notifications = []
+        skip_ids = exclude_user_ids or set()
+        for tech in technicians:
+            if tech.id in skip_ids:
+                continue
+            notif = await self.dispatch_notification(
+                user_id=tech.id,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                priority=priority,
+                hospital_id=tech.hospital_id or hospital_id,
             )
             if notif:
                 notifications.append(notif)

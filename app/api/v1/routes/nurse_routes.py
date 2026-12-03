@@ -323,12 +323,12 @@ async def get_medication_log(
 
 @router.get(
     "/medication-logs",
-    response_model=APIResponse[List[NurseMedicationLogDetailResponse]],
+    response_model=APIResponse[NurseMedicationLogsWithSummaryResponse],
     summary="List All Medication Logs",
 )
 @singular_router.get(
     "/medication-logs",
-    response_model=APIResponse[List[NurseMedicationLogDetailResponse]],
+    response_model=APIResponse[NurseMedicationLogsWithSummaryResponse],
     include_in_schema=False,
 )
 async def list_all_medication_logs(
@@ -348,6 +348,7 @@ async def list_all_medication_logs(
         nurse_id=nurse_id,
         status=status,
         hospital_id=hospital_id,
+        include_summary=True,
     )
     return APIResponse(message="Medication logs retrieved successfully", data=logs)
 

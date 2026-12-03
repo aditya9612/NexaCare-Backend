@@ -1121,6 +1121,8 @@ class PatientService:
                 hospital_logo=branding.logo_data_uri or pdf_logo_src,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Patients Report",
                 total_records=len(patients),
             )

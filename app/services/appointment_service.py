@@ -1291,7 +1291,12 @@ class AppointmentService:
         if not appointment.queue_status or appointment.queue_status == "CANCELLED":
             appointment.queue_status = "WAITING"
         await self.db.flush()
-        await self._create_queue_notification(appointment, f"Patient checked in for appointment {appointment.appointment_number}")
+        await self._create_queue_notification(
+            appointment,
+            f"Patient checked in for appointment {appointment.appointment_number}",
+            title="Patient Checked In",
+            notification_type="APPOINTMENT_CHECKED_IN",
+        )
         return appointment
 
     async def check_out(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1330,7 +1335,12 @@ class AppointmentService:
             appointment.queue_status = "COMPLETED"
 
         await self.db.flush()
-        await self._create_queue_notification(appointment, f"Patient checked out for appointment {appointment.appointment_number}")
+        await self._create_queue_notification(
+            appointment,
+            f"Patient checked out for appointment {appointment.appointment_number}",
+            title="Patient Checked Out",
+            notification_type="APPOINTMENT_CHECKED_OUT",
+        )
         return appointment
 
     async def generate_queue_token(self, appointment_id: int, user_id: int, current_user = None) -> Appointment:
@@ -1482,6 +1492,8 @@ class AppointmentService:
             await self._create_queue_notification(
                 appointment,
                 f"Appointment #{appointment.appointment_number} completed (Token {appointment.queue_token or 'N/A'})",
+                title="Appointment Completed",
+                notification_type="APPOINTMENT_COMPLETED",
             )
         except Exception as notif_exc:
             import logging
@@ -1527,12 +1539,20 @@ class AppointmentService:
         await self.db.flush()
         return appointment
 
-    async def _create_queue_notification(self, appointment: Appointment, message: str) -> None:
+    async def _create_queue_notification(
+        self,
+        appointment: Appointment,
+        message: str,
+        title: str = "Appointment Queue Alert",
+        notification_type: str = "QUEUE_ALERT",
+    ) -> None:
         from app.models.doctor_model import Doctor
         from app.models.patient_model import Patient
         from app.services.notification_service import NotificationService
         from sqlalchemy import select
+        import logging
 
+        logger = logging.getLogger(__name__)
         doc_user_id = await self.db.scalar(
             select(Doctor.user_id).where(Doctor.id == appointment.doctor_id)
         )
@@ -1541,41 +1561,38 @@ class AppointmentService:
         )
 
         notif_service = NotificationService(self.db)
-        if doc_user_id:
-            await notif_service.dispatch_notification(
-                user_id=doc_user_id,
-                title="Appointment Queue Alert",
-                message=message,
-                notification_type="QUEUE_ALERT",
-                reference_type="APPOINTMENT",
-                reference_id=appointment.id,
-                priority="NORMAL"
-            )
-
-        if pat_user_id:
-            await notif_service.dispatch_notification(
-                user_id=pat_user_id,
-                title="Appointment Queue Alert",
-                message=message,
-                notification_type="QUEUE_ALERT",
-                reference_type="APPOINTMENT",
-                reference_id=appointment.id,
-                priority="NORMAL"
-            )
+        for target_user_id in (doc_user_id, pat_user_id):
+            if target_user_id:
+                try:
+                    await notif_service.dispatch_notification(
+                        user_id=target_user_id,
+                        title=title,
+                        message=message,
+                        notification_type=notification_type,
+                        reference_type="APPOINTMENT",
+                        reference_id=appointment.id,
+                        priority="NORMAL",
+                    )
+                except Exception as user_notif_err:
+                    logger.warning(
+                        "Failed to dispatch %s notification to user %s: %s",
+                        notification_type,
+                        target_user_id,
+                        user_notif_err,
+                    )
 
         try:
             await notif_service.notify_receptionists(
                 hospital_id=appointment.hospital_id,
-                title="Appointment Queue Alert",
+                title=title,
                 message=message,
-                notification_type="QUEUE_ALERT",
+                notification_type=notification_type,
                 reference_type="APPOINTMENT",
                 reference_id=appointment.id,
                 priority="NORMAL",
             )
         except Exception as recp_notif_err:
-            import logging
-            logging.getLogger(__name__).warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
+            logger.warning("Failed to dispatch receptionist queue alert: %s", recp_notif_err)
 
     async def get_confirmed_visit_list(
         self,
@@ -1628,16 +1645,18 @@ class AppointmentService:
         return build_paginated_result(responses, total, page, limit)
 
     async def download_appointment_pdf(self, appointment_id: int, current_user = None) -> bytes:
-        import io
-        from reportlab.lib.pagesizes import letter
-        from reportlab.lib import colors
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+        from datetime import date, timedelta, timezone
+        from zoneinfo import ZoneInfo
+        from fastapi.concurrency import run_in_threadpool
+        from jinja2 import Environment, FileSystemLoader
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.clinical_record_model import ClinicalRecord
         from app.models.pharmacy_model import Prescription, PrescriptionItem
         from app.core.dependencies import resolve_tenant_id
+        from app.repositories.billing_repository import BillingRepository
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.pdf_generator import html_to_pdf
 
         hospital_id = resolve_tenant_id(current_user)
         appointment = await self.repo.get_by_id(appointment_id, hospital_id=hospital_id)
@@ -1701,201 +1720,198 @@ class AppointmentService:
         pr_res = await self.db.execute(pr_stmt)
         prescriptions = pr_res.scalars().all()
 
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(
-            buffer,
-            pagesize=letter,
-            rightMargin=40,
-            leftMargin=40,
-            topMargin=40,
-            bottomMargin=40
-        )
-        elements = []
-
-        styles = getSampleStyleSheet()
-
-        title_style = ParagraphStyle(
-            'DocTitle',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=20,
-            leading=24,
-            textColor=colors.HexColor('#2C3E50'),
-            spaceAfter=15,
-            alignment=1
-        )
-
-        section_heading = ParagraphStyle(
-            'SectionHeading',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=14,
-            leading=18,
-            textColor=colors.HexColor('#2C3E50'),
-            spaceBefore=15,
-            spaceAfter=8,
-            keepWithNext=True
-        )
-
-        label_style = ParagraphStyle(
-            'LabelStyle',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=10,
-            leading=12,
-            textColor=colors.HexColor('#34495E')
-        )
-
-        value_style = ParagraphStyle(
-            'ValueStyle',
-            parent=styles['Normal'],
-            fontName='Helvetica',
-            fontSize=10,
-            leading=12,
-            textColor=colors.HexColor('#2C3E50')
-        )
-
-        rx_header_style = ParagraphStyle(
-            'RxHeader',
-            parent=label_style,
-            textColor=colors.whitesmoke
-        )
-
-        header_table_style = TableStyle([
-            ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#ECF0F1')),
-            ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('TOPPADDING', (0,0), (-1,-1), 8),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 8),
-            ('LEFTPADDING', (0,0), (-1,-1), 10),
-            ('RIGHTPADDING', (0,0), (-1,-1), 10),
-            ('LINEBELOW', (0,-1), (-1,-1), 2, colors.HexColor('#BDC3C7')),
-        ])
-
         # Header branding via centralized BrandingResolverService
-        from app.services.branding_resolver_service import BrandingResolverService
-        from app.utils.reportlab_branding import create_reportlab_header_flowables, NumberedCanvas
-        branding_ctx = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=appointment.hospital_id or hospital_id)
-        elements.extend(create_reportlab_header_flowables(branding_ctx, "Visit Summary & Consultation Report", meta_info=f"Appointment: {appointment.appointment_number}"))
+        branding_ctx = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=appointment.hospital_id or hospital_id
+        )
 
-        # Metadata Table formatting
-        p_name = f"{patient.first_name} {patient.last_name}" if patient else "N/A"
-        gender = patient.gender if patient else "N/A"
-        age_str = "N/A"
+        # Patient Details
+        p_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "N/A"
+        gender = (patient.gender or "N/A").title() if (patient and patient.gender) else "N/A"
+        age_str = None
         if patient and patient.dob:
             today = date.today()
             dob = patient.dob
             calc_age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-            age_str = f"{calc_age}"
+            age_str = f"{calc_age} Yrs"
+        if age_str and gender != "N/A":
+            age_gender_str = f"{age_str}, {gender}"
+        elif age_str:
+            age_gender_str = age_str
+        else:
+            age_gender_str = gender
 
-        doc_name = f"Dr. {doctor.first_name} {doctor.last_name}" if doctor else "N/A"
-        dept_name = department.department_name if department else "N/A"
+        patient_code = (patient.patient_code if patient and patient.patient_code else None) or "-"
+        patient_phone = (patient.phone if patient and patient.phone else None) or "-"
+        patient_email = (patient.email if patient and patient.email else None) or "-"
+        patient_address = (
+            ", ".join(
+                str(part).strip()
+                for part in (
+                    getattr(patient, "address", None),
+                    getattr(patient, "city", None),
+                    getattr(patient, "state", None),
+                    getattr(patient, "pincode", None),
+                )
+                if part and str(part).strip()
+            )
+            if patient
+            else ""
+        ) or "-"
 
-        meta_data = [
-            [
-                Paragraph("Appointment No:", label_style), Paragraph(appointment.appointment_number, value_style),
-                Paragraph("Visit Date:", label_style), Paragraph(str(appointment.appointment_date), value_style)
-            ],
-            [
-                Paragraph("Patient Name:", label_style), Paragraph(p_name, value_style),
-                Paragraph("Gender / Age:", label_style), Paragraph(f"{gender} / {age_str} yrs", value_style)
-            ],
-            [
-                Paragraph("Doctor:", label_style), Paragraph(doc_name, value_style),
-                Paragraph("Department:", label_style), Paragraph(dept_name, value_style)
-            ]
-        ]
-        meta_table = Table(meta_data, colWidths=[100, 160, 100, 160])
-        meta_table.setStyle(header_table_style)
-        elements.append(meta_table)
-        elements.append(Spacer(1, 15))
+        # Doctor Details
+        doc_name = f"Dr. {doctor.first_name} {doctor.last_name}".strip() if doctor else "N/A"
+        dept_name = department.department_name if department else ""
+        doc_spec = (doctor.specialization or "").strip() if doctor else ""
+        if doc_spec and dept_name and doc_spec.lower() != dept_name.lower():
+            doc_role_line = f"{doc_spec.upper()} ({dept_name.upper()})"
+        elif doc_spec:
+            doc_role_line = doc_spec.upper()
+        elif dept_name:
+            doc_role_line = dept_name.upper()
+        else:
+            doc_role_line = ""
+        doc_qual = (doctor.qualification or "").strip() if doctor else ""
+        doc_license = (doctor.license_number or "").strip() if doctor else ""
+        doctor_contact = ((doctor.phone or doctor.email) if doctor else None) or "-"
 
-        # Clinical Findings
-        elements.append(Paragraph("Clinical Findings", section_heading))
-        findings_data = []
-
-        symptoms_text = clinical_record.symptoms if clinical_record else appointment.symptoms
-        findings_data.append([Paragraph("Symptoms:", label_style), Paragraph(symptoms_text or "No symptoms recorded", value_style)])
-
-        diagnosis_text = clinical_record.diagnosis if clinical_record else None
-        findings_data.append([Paragraph("Diagnosis:", label_style), Paragraph(diagnosis_text or "No diagnosis recorded", value_style)])
-
-        plan_text = clinical_record.treatment_plan if clinical_record else None
-        findings_data.append([Paragraph("Treatment Plan:", label_style), Paragraph(plan_text or "No treatment plan recorded", value_style)])
-
-        notes_text = clinical_record.notes if clinical_record else appointment.notes
-        findings_data.append([Paragraph("Doctor Notes:", label_style), Paragraph(notes_text or "No additional notes", value_style)])
-
-        findings_table = Table(findings_data, colWidths=[100, 420])
-        findings_table.setStyle(TableStyle([
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 6),
-            ('TOPPADDING', (0,0), (-1,-1), 6),
-            ('LINEBELOW', (0,0), (-1,-1), 0.5, colors.HexColor('#BDC3C7')),
-        ]))
-        elements.append(findings_table)
-
-        # Prescriptions (Rx) if exists
-        all_rx_items = [item for p in prescriptions for item in (p.items or [])]
-        if all_rx_items:
-            elements.append(Spacer(1, 15))
-            elements.append(Paragraph("Rx (Prescribed Medicines)", section_heading))
-
-            rx_data = [[
-                Paragraph("<b>Medicine Name</b>", rx_header_style),
-                Paragraph("<b>Dosage</b>", rx_header_style),
-                Paragraph("<b>Frequency</b>", rx_header_style),
-                Paragraph("<b>Duration</b>", rx_header_style),
-                Paragraph("<b>Instructions</b>", rx_header_style)
-            ]]
-
-            for item in all_rx_items:
-                med_name = item.medicine.name if item.medicine else "N/A"
-                rx_data.append([
-                    Paragraph(med_name, value_style),
-                    Paragraph(item.dosage, value_style),
-                    Paragraph(item.frequency, value_style),
-                    Paragraph(f"{item.duration_days} days", value_style),
-                    Paragraph(item.instructions or "-", value_style)
-                ])
-
-            rx_table = Table(rx_data, colWidths=[130, 80, 80, 70, 160])
-            rx_table.setStyle(TableStyle([
-                ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#2C3E50')),
-                ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-                ('BOTTOMPADDING', (0,0), (-1,-1), 6),
-                ('TOPPADDING', (0,0), (-1,-1), 6),
-                ('LEFTPADDING', (0,0), (-1,-1), 6),
-                ('RIGHTPADDING', (0,0), (-1,-1), 6),
-                ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#BDC3C7')),
-            ]))
-            elements.append(rx_table)
-
-        # Signatures
-        elements.append(Spacer(1, 40))
-        sig_data = [
-            [Paragraph("____________________________", value_style), Paragraph("____________________________", value_style)],
-            [Paragraph("Patient Signature", label_style), Paragraph("Doctor's Signature / Seal", label_style)]
-        ]
-        sig_table = Table(sig_data, colWidths=[260, 260])
-        sig_table.setStyle(TableStyle([
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-        ]))
-        elements.append(sig_table)
-
-        # Disclaimer
-        elements.append(Spacer(1, 25))
-        disclaimer = Paragraph(
-            "<i>This is a computer-generated document. For any queries or emergencies, please contact NexaCare Hospital.</i>",
-            ParagraphStyle('Disclaimer', parent=styles['Normal'], fontSize=8, alignment=1, textColor=colors.HexColor('#7F8C8D'))
+        # Appointment Details
+        appt_date_str = (
+            appointment.appointment_date.strftime("%a, %d %b %Y")
+            if appointment.appointment_date
+            else "-"
         )
-        elements.append(disclaimer)
+        appt_time = appointment.appointment_time
+        if isinstance(appt_time, timedelta):
+            appt_time = (datetime.min + appt_time).time()
+        appt_time_str = appt_time.strftime("%I:%M %p").lstrip("0") if appt_time else "-"
+        appt_type = (appointment.appointment_type or "").strip()
+        consult_type = (appointment.consultation_type or "").strip()
+        if appt_type and consult_type and appt_type.lower() != consult_type.lower():
+            appt_type_str = f"{appt_type} ({consult_type})"
+        else:
+            appt_type_str = appt_type or consult_type or "-"
 
-        doc.build(elements, canvasmaker=lambda *args, **kwargs: NumberedCanvas(*args, branding_footer_text=branding_ctx.hospital_name, **kwargs))
-        pdf_bytes = buffer.getvalue()
-        buffer.close()
-        return pdf_bytes
+        # Appointment Information & Additional Notes
+        symptoms_text = (
+            (clinical_record.symptoms if clinical_record else None)
+            or appointment.symptoms
+            or "No symptoms recorded"
+        )
+        reason_text = (
+            (appointment.admission_reason or "").strip()
+            or (appointment.symptoms or "").strip()
+            or (clinical_record.symptoms if clinical_record and clinical_record.symptoms else "").strip()
+            or "-"
+        )
+        notes_text = (
+            (clinical_record.notes if clinical_record else None)
+            or appointment.notes
+            or "No additional notes"
+        )
+
+        # Billing & Payment Information (handles multiple payments and excludes refunds)
+        billing = None
+        if appointment.patient_id:
+            billing = await BillingRepository(self.db).get_by_patient_and_appointment(
+                appointment.patient_id, appointment.id
+            )
+
+        ist_tz = ZoneInfo("Asia/Kolkata")
+        if billing is not None:
+            subtotal_val = float(billing.subtotal or 0.0)
+            discount_val = float(billing.discount_amount or 0.0)
+            tax_val = float(billing.gst_amount or 0.0) + float(billing.tax_amount or 0.0)
+            total_val = float(billing.total_amount or 0.0)
+            gst_rate_val = float(billing.gst_rate or 0.0)
+            if gst_rate_val > 0:
+                rate_str = str(int(gst_rate_val)) if gst_rate_val.is_integer() else f"{gst_rate_val:.1f}"
+                tax_label = f"GST @ {rate_str}%"
+            else:
+                tax_label = "GST"
+
+            completed_payments = sorted(
+                [
+                    p
+                    for p in (billing.payments or [])
+                    if not getattr(p, "is_refund", False)
+                    and (getattr(p, "status", "") or "").lower() == "completed"
+                ],
+                key=lambda p: (p.payment_date or datetime.min, p.id or 0),
+            )
+            methods: list[str] = []
+            tx_refs: list[str] = []
+            for pay in completed_payments:
+                m = (pay.payment_method or "").strip()
+                if m and m not in methods:
+                    methods.append(m)
+                ref = (pay.transaction_ref or "").strip()
+                if ref and ref not in tx_refs:
+                    tx_refs.append(ref)
+
+            latest_pay_date_str = "-"
+            if completed_payments and completed_payments[-1].payment_date:
+                p_dt = completed_payments[-1].payment_date
+                if p_dt.tzinfo is None:
+                    p_dt = p_dt.replace(tzinfo=timezone.utc)
+                latest_pay_date_str = p_dt.astimezone(ist_tz).strftime("%a, %d %b %Y, %I:%M %p").replace(" 0", " ")
+
+            payment_ctx = {
+                "consultation_fee": f"{subtotal_val:.2f}",
+                "discount": f"{discount_val:.2f}",
+                "tax_label": tax_label,
+                "tax_amount": f"{tax_val:.2f}",
+                "total_amount": f"{total_val:.2f}",
+                "method": ", ".join(methods) if methods else "-",
+                "transaction_id": ", ".join(tx_refs) if tx_refs else "-",
+                "date": latest_pay_date_str,
+            }
+        else:
+            fee_val = float(doctor.consultation_fee) if (doctor and doctor.consultation_fee is not None) else 0.0
+            payment_ctx = {
+                "consultation_fee": f"{fee_val:.2f}",
+                "discount": "0.00",
+                "tax_label": "GST",
+                "tax_amount": "0.00",
+                "total_amount": f"{fee_val:.2f}",
+                "method": "-",
+                "transaction_id": "-",
+                "date": "-",
+            }
+
+        jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = jinja_env.get_template("appointment_visit_summary_template.html")
+        html_content = template.render(
+            hospital_name=branding_ctx.hospital_name,
+            hospital_address=branding_ctx.hospital_address,
+            hospital_phone=branding_ctx.hospital_phone,
+            hospital_email=branding_ctx.hospital_email,
+            hospital_website=branding_ctx.hospital_website,
+            logo_data_uri=branding_ctx.logo_data_uri,
+            logo_base64=branding_ctx.logo_base64,
+            is_nabh_accredited=branding_ctx.is_nabh_accredited,
+            accreditation_logo_data_uri=branding_ctx.accreditation_logo_data_uri,
+            doctor_name=doc_name,
+            doctor_role_line=doc_role_line,
+            doctor_qualification=doc_qual,
+            doctor_license_number=doc_license,
+            doctor_contact=doctor_contact,
+            patient_name=p_name,
+            age_gender_str=age_gender_str,
+            patient_code=patient_code,
+            patient_phone=patient_phone,
+            patient_email=patient_email,
+            patient_address=patient_address,
+            appointment_number=appointment.appointment_number,
+            appointment_date_str=appt_date_str,
+            appointment_time_str=appt_time_str,
+            appointment_type_str=appt_type_str,
+            reason_for_visit=reason_text,
+            symptoms=symptoms_text,
+            doctor_notes=notes_text,
+            payment=payment_ctx,
+        )
+        return await run_in_threadpool(html_to_pdf, html_content)
 
     async def search_scheduled_doctors(
         self,

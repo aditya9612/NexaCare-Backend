@@ -144,6 +144,54 @@ class LabService:
             if doctor.department_id != department_id:
                 raise ForbiddenException("Doctors can only create/update lab tests for their own department")
 
+    async def _notify_report_technicians_safe(
+        self,
+        report: LabReport,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        priority: str = "NORMAL",
+        include_report_actors: bool = True,
+    ) -> None:
+        """Notify report technicians and tenant lab team defensively without failing report actions."""
+        try:
+            notif_service = NotificationService(self.db)
+            target_hid = hospital_id if hospital_id is not None else getattr(report, "hospital_id", None)
+            notified_ids: set[int] = set()
+            if include_report_actors:
+                for uid in (getattr(report, "technician_verified_by", None), getattr(report, "generated_by", None)):
+                    if uid and uid not in notified_ids:
+                        notified_ids.add(uid)
+                        await notif_service.dispatch_notification(
+                            user_id=uid,
+                            title=title,
+                            message=message,
+                            notification_type=notification_type,
+                            reference_type="LAB_REPORT",
+                            reference_id=report.id,
+                            priority=priority,
+                            hospital_id=target_hid,
+                        )
+
+            await notif_service.notify_lab_technicians(
+                hospital_id=target_hid,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                reference_type="LAB_REPORT",
+                reference_id=report.id,
+                priority=priority,
+                exclude_user_ids=notified_ids,
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch lab technician report notification (%s): %s",
+                notification_type,
+                exc,
+            )
+
     # --- Lab Test Catalog ---
     async def create_test(self, data: LabTestCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> LabTestResponse:
         from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
@@ -1380,6 +1428,17 @@ class LabService:
 
         report = await self.report_repo.create(report)
         await self.audit_repo.create("create", "lab_report", user_id=current_user.id, resource_id=str(report.id))
+
+        await self._notify_report_technicians_safe(
+            report=report,
+            hospital_id=hospital_id or getattr(order, "hospital_id", None),
+            title="Lab Report Created",
+            message=f"Lab report {report.report_number} has been created (Draft) and is ready for technician verification.",
+            notification_type="LAB_REPORT_CREATED",
+            priority="NORMAL",
+            include_report_actors=False,
+        )
+
         return LabReportResponse.model_validate(report)
 
     async def list_reports(
@@ -1697,6 +1756,16 @@ class LabService:
             except Exception as exc:
                 import logging
                 logging.getLogger(__name__).warning("Failed to dispatch lab report approval notification: %s", exc)
+
+            await self._notify_report_technicians_safe(
+                report=report,
+                hospital_id=hospital_id or (getattr(order, "hospital_id", None) if order else None),
+                title="Lab Report Approved",
+                message=f"Lab report {report.report_number} has been approved by doctor.",
+                notification_type="LAB_REPORT_APPROVED",
+                priority="NORMAL",
+                include_report_actors=True,
+            )
         else:
             report.status = LabReportStatus.REJECTED
             report.doctor_remarks = data.doctor_remarks
@@ -1711,24 +1780,17 @@ class LabService:
         )
 
         if not data.approved:
-            try:
-                if report.technician_verified_by:
-                    from app.services.notification_service import NotificationService
-                    notif_service = NotificationService(self.db)
-                    report_num = report.report_number or f"#{report.id}"
-                    remark_text = data.doctor_remarks or "No specific remarks provided."
-                    await notif_service.dispatch_notification(
-                        user_id=report.technician_verified_by,
-                        title="Lab Report Rejected by Doctor",
-                        message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
-                        notification_type="LAB_REPORT_REJECTED",
-                        reference_type="LAB_REPORT",
-                        reference_id=report.id,
-                        priority="HIGH",
-                    )
-            except Exception as notif_exc:
-                import logging
-                logging.getLogger(__name__).warning("Failed to dispatch lab report rejection notification: %s", notif_exc)
+            report_num = report.report_number or f"#{report.id}"
+            remark_text = data.doctor_remarks or "No specific remarks provided."
+            await self._notify_report_technicians_safe(
+                report=report,
+                hospital_id=hospital_id,
+                title="Lab Report Rejected by Doctor",
+                message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
+                notification_type="LAB_REPORT_REJECTED",
+                priority="HIGH",
+                include_report_actors=True,
+            )
 
         return LabReportResponse.model_validate(report)
 
@@ -1774,24 +1836,18 @@ class LabService:
             details=data.remarks
         )
 
-        try:
-            if report and report.technician_verified_by:
-                from app.services.notification_service import NotificationService
-                notif_service = NotificationService(self.db)
-                report_num = report.report_number or f"#{report.id}"
-                remark_text = data.remarks or "No specific remarks provided."
-                await notif_service.dispatch_notification(
-                    user_id=report.technician_verified_by,
-                    title="Lab Report Rejected by Doctor",
-                    message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
-                    notification_type="LAB_REPORT_REJECTED",
-                    reference_type="LAB_REPORT",
-                    reference_id=report.id,
-                    priority="HIGH",
-                )
-        except Exception as notif_exc:
-            import logging
-            logging.getLogger(__name__).warning("Failed to dispatch lab report rejection notification: %s", notif_exc)
+        if report:
+            report_num = report.report_number or f"#{report.id}"
+            remark_text = data.remarks or "No specific remarks provided."
+            await self._notify_report_technicians_safe(
+                report=report,
+                hospital_id=hospital_id,
+                title="Lab Report Rejected by Doctor",
+                message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
+                notification_type="LAB_REPORT_REJECTED",
+                priority="HIGH",
+                include_report_actors=True,
+            )
 
         return LabReportResponse.model_validate(report)
 

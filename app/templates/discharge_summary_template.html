@@ -528,11 +528,11 @@
     <!-- B. Two-Column Doctor (Left) & Hospital (Right) Information Section -->
     <table class="rh-doc-hosp-table">
         <colgroup>
-            <col style="width: 43%;" />
-            <col style="width: 57%;" />
+            <col style="width: 52%;" />
+            <col style="width: 48%;" />
         </colgroup>
         <tr>
-            <td class="rh-doc-col">
+            <td class="rh-doc-col" style="width: 52%;">
                 {% if _ok(data.doctor.name) %}
                 <div class="rh-doc-name">{{ data.doctor.name }}</div>
                 {% endif %}
@@ -547,7 +547,7 @@
                 <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ data.doctor.license_number }}</div>
                 {% endif %}
             </td>
-            <td class="rh-hosp-col">
+            <td class="rh-hosp-col" style="width: 48%;">
                 {% if _ok(data.hospital.name) %}
                 <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ data.hospital.name }}</span></div>
                 {% endif %}

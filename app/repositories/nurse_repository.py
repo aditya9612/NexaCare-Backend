@@ -72,7 +72,7 @@ class NurseRepository:
         result = await self.db.execute(self._base_query(hospital_id=hospital_id).where(Nurse.id == nurse_id))
         return result.scalar_one_or_none()
 
-    async def get_by_id_with_details(self, nurse_id: int) -> Nurse | None:
+    async def get_by_id_with_details(self, nurse_id: int, hospital_id: int | None = None) -> Nurse | None:
         query = (
             select(Nurse)
             .options(
@@ -81,8 +81,88 @@ class NurseRepository:
             )
             .where(Nurse.id == nurse_id)
         )
+        if hospital_id is not None:
+            query = query.where(Nurse.hospital_id == hospital_id)
         result = await self.db.execute(query)
         return result.scalar_one_or_none()
+
+    async def get_staff_for_nurse(self, nurse: Nurse):
+        from app.models.staff_model import Staff
+
+        user_email = nurse.user.email if getattr(nurse, "user", None) else None
+        match_clauses = []
+        if user_email:
+            match_clauses.append(func.lower(Staff.email) == user_email.strip().lower())
+        if nurse.nurse_code:
+            match_clauses.append(func.lower(Staff.staff_code) == nurse.nurse_code.strip().lower())
+        if not match_clauses:
+            return None
+
+        query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(
+                Staff.is_deleted.is_(False),
+                or_(*match_clauses),
+            )
+        )
+        if nurse.hospital_id is not None:
+            query = query.where(Staff.hospital_id == nurse.hospital_id)
+        result = await self.db.execute(query)
+        return result.scalars().first()
+
+    async def get_by_staff_id_with_details(
+        self, staff_id: int, hospital_id: int | None = None
+    ) -> tuple[Nurse | None, object | None]:
+        from app.models.staff_model import Staff
+
+        staff_query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(Staff.id == staff_id, Staff.is_deleted.is_(False))
+        )
+        if hospital_id is not None:
+            staff_query = staff_query.where(Staff.hospital_id == hospital_id)
+        staff_res = await self.db.execute(staff_query)
+        staff = staff_res.scalar_one_or_none()
+        if not staff:
+            return None, None
+
+        nurse = None
+        if staff.email:
+            q_email = (
+                select(Nurse)
+                .join(User, Nurse.user_id == User.id)
+                .options(
+                    selectinload(Nurse.user).selectinload(User.role),
+                    selectinload(Nurse.department),
+                )
+                .where(func.lower(User.email) == staff.email.strip().lower())
+            )
+            if hospital_id is not None:
+                q_email = q_email.where(Nurse.hospital_id == hospital_id)
+            elif staff.hospital_id is not None:
+                q_email = q_email.where(Nurse.hospital_id == staff.hospital_id)
+            res = await self.db.execute(q_email)
+            nurse = res.scalars().first()
+
+        if not nurse and staff.staff_code:
+            q_code = (
+                select(Nurse)
+                .options(
+                    selectinload(Nurse.user).selectinload(User.role),
+                    selectinload(Nurse.department),
+                )
+                .where(func.lower(Nurse.nurse_code) == staff.staff_code.strip().lower())
+            )
+            if hospital_id is not None:
+                q_code = q_code.where(Nurse.hospital_id == hospital_id)
+            elif staff.hospital_id is not None:
+                q_code = q_code.where(Nurse.hospital_id == staff.hospital_id)
+            res = await self.db.execute(q_code)
+            nurse = res.scalars().first()
+
+        return nurse, staff
 
     async def get_by_license(self, license_number: str) -> Nurse | None:
         result = await self.db.execute(
@@ -657,32 +737,70 @@ class NursePatientAssignmentRepository:
         from app.models.appointment_model import Appointment
         from app.models.discharge_model import Discharge
 
-        # 1. If patient has an active appointment with admission_status "Admitted", they are actively admitted
-        has_active_adm = await self.db.scalar(
-            select(Appointment.id).where(
-                Appointment.patient_id == patient_id,
-                func.lower(Appointment.admission_status) == "admitted",
-            ).limit(1)
+        # 1. Check Patient.status directly
+        discharged_patient = await self.db.scalar(
+            select(Patient.id)
+            .where(
+                Patient.id == patient_id,
+                Patient.is_deleted.is_(False),
+                func.lower(func.trim(Patient.status)) == "discharged",
+            )
+            .limit(1)
         )
-        if has_active_adm:
-            return False
-
-        # 2. Check if patient has any appointment with admission_status == "Discharged"
-        has_discharged_appt = await self.db.scalar(
-            select(Appointment.id).where(
-                Appointment.patient_id == patient_id,
-                func.lower(Appointment.admission_status) == "discharged",
-            ).limit(1)
-        )
-        if has_discharged_appt:
+        if discharged_patient:
             return True
 
-        # 3. Check if patient has a completed discharge record
+        # 2. Check latest active nurse assignment clinical status
+        latest_assign_status = await self.db.scalar(
+            select(NursePatientAssignment.patient_status)
+            .where(
+                NursePatientAssignment.patient_id == patient_id,
+                func.lower(func.trim(NursePatientAssignment.status)) == "active",
+            )
+            .order_by(NursePatientAssignment.id.desc())
+            .limit(1)
+        )
+        if latest_assign_status and latest_assign_status.strip().lower() == "discharged":
+            return True
+
+        # 3. Check latest appointment with an admission_status so stale older "Admitted" rows
+        #    cannot mask a newer discharge while still supporting re-admissions.
+        latest_adm_row = (
+            await self.db.execute(
+                select(Appointment.id, Appointment.admission_status)
+                .where(
+                    Appointment.patient_id == patient_id,
+                    Appointment.admission_status.is_not(None),
+                )
+                .order_by(Appointment.id.desc())
+                .limit(1)
+            )
+        ).first()
+        if latest_adm_row:
+            latest_appt_id, latest_adm_status = latest_adm_row
+            adm_norm = (latest_adm_status or "").strip().lower()
+            if adm_norm == "discharged":
+                return True
+            if adm_norm == "admitted":
+                has_discharge_for_latest = await self.db.scalar(
+                    select(Discharge.id)
+                    .where(
+                        Discharge.patient_id == patient_id,
+                        func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                        Discharge.appointment_id >= latest_appt_id,
+                    )
+                    .limit(1)
+                )
+                return bool(has_discharge_for_latest)
+
+        # 4. Fallback: check if patient has a completed discharge record
         has_discharge_record = await self.db.scalar(
-            select(Discharge.id).where(
+            select(Discharge.id)
+            .where(
                 Discharge.patient_id == patient_id,
-                func.upper(Discharge.discharge_status) == "DISCHARGED",
-            ).limit(1)
+                func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+            )
+            .limit(1)
         )
         if has_discharge_record:
             return True

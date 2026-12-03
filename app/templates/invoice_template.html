@@ -536,11 +536,11 @@
     {% if _has_doctor or _has_hospital_details %}
     <table class="rh-doc-hosp-table">
       <colgroup>
-        <col style="width: 43%;" />
-        <col style="width: 57%;" />
+        <col style="width: 52%;" />
+        <col style="width: 48%;" />
       </colgroup>
       <tr>
-        <td class="rh-doc-col">
+        <td class="rh-doc-col" style="width: 52%;">
           {% if doctor_name %}
           <div class="rh-doc-name">{{ doctor_name }}</div>
           {% endif %}
@@ -554,7 +554,7 @@
           <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ doctor_license_number }}</div>
           {% endif %}
         </td>
-        <td class="rh-hosp-col">
+        <td class="rh-hosp-col" style="width: 48%;">
           {% if _hosp_name %}
           <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ _hosp_name }}</span></div>
           {% endif %}

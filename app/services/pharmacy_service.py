@@ -2047,111 +2047,61 @@ class PharmacyService:
                     if dept:
                         department_name = dept.department_name or "-"
 
+        from jinja2 import Environment, FileSystemLoader
+        from app.services.branding_resolver_service import BrandingResolverService
+
+        branding = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=prescription.hospital_id or hospital_id
+        )
+
         created_str = prescription.created_at.strftime("%Y-%m-%d %H:%M") if prescription.created_at else "-"
         instructions_text = prescription.instructions or "None specified."
 
-        item_rows = ""
-        for idx, item in enumerate(prescription.items, start=1):
+        formatted_items = []
+        for item in prescription.items:
             med_name = item.medicine.name if (item.medicine and item.medicine.name) else f"Medicine #{item.medicine_id}"
             dosage = item.dosage or "-"
             frequency = item.frequency or "-"
             duration = f"{item.duration_days} days" if item.duration_days else "-"
             quantity = item.quantity or 1
             item_instr = item.instructions or "-"
-            item_rows += f"""
-            <tr>
-                <td style="padding: 7px; border: 1px solid #ddd; text-align: center;">{idx}</td>
-                <td style="padding: 7px; border: 1px solid #ddd; font-weight: bold;">{med_name}</td>
-                <td style="padding: 7px; border: 1px solid #ddd; text-align: center;">{dosage}</td>
-                <td style="padding: 7px; border: 1px solid #ddd; text-align: center;">{frequency}</td>
-                <td style="padding: 7px; border: 1px solid #ddd; text-align: center;">{duration}</td>
-                <td style="padding: 7px; border: 1px solid #ddd; text-align: center;">{quantity}</td>
-                <td style="padding: 7px; border: 1px solid #ddd;">{item_instr}</td>
-            </tr>
-            """
+            formatted_items.append({
+                "med_name": med_name,
+                "dosage": dosage,
+                "frequency": frequency,
+                "duration": duration,
+                "quantity": quantity,
+                "instructions": item_instr,
+            })
 
-        html_content = f"""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>Prescription #{prescription.prescription_number}</title>
-    <style>
-        body {{ font-family: Arial, sans-serif; margin: 20px; color: #333; font-size: 10pt; }}
-        h1 {{ color: #2563eb; margin: 0; font-size: 18pt; }}
-        .header {{ width: 100%; border-bottom: 2px solid #2563eb; padding-bottom: 10px; margin-bottom: 15px; }}
-        .meta-table {{ width: 100%; margin-bottom: 15px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 8px; font-size: 9.5pt; }}
-        .items-table {{ width: 100%; border-collapse: collapse; margin-bottom: 15px; font-size: 9.5pt; }}
-        .items-table th {{ background: #2563eb; color: #ffffff; padding: 7px; border: 1px solid #2563eb; text-align: left; }}
-        .section-heading {{ font-size: 10.5pt; font-weight: bold; color: #1e293b; margin-top: 10px; margin-bottom: 5px; }}
-        .notes-box {{ background: #f8fafc; border: 1px solid #e2e8f0; padding: 8px; border-radius: 4px; font-size: 9.5pt; margin-bottom: 20px; }}
-        .rx-title {{ font-size: 12pt; font-weight: bold; color: #2563eb; margin: 8px 0 5px 0; }}
-        .footer {{ border-top: 1px solid #e2e8f0; padding-top: 12px; margin-top: 25px; text-align: center; font-size: 8.5pt; color: #777; }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <table style="width: 100%; border: none;">
-            <tr>
-                <td style="border: none; padding: 0;">
-                    <h1>NEXACARE AI 360</h1>
-                    <p style="margin: 3px 0 0 0; color: #666; font-size: 8.5pt;">NexaCare Hospital | Wing B, Floor 1 | Contact: info@nexacare360.com</p>
-                </td>
-                <td style="text-align: right; vertical-align: middle; border: none; padding: 0;">
-                    <h2 style="margin: 0; color: #1e293b; font-size: 15pt;">MEDICAL PRESCRIPTION</h2>
-                    <p style="margin: 3px 0 0 0; color: #666; font-size: 8.5pt;"><strong>Rx No:</strong> {prescription.prescription_number}</p>
-                    <p style="margin: 2px 0 0 0; color: #666; font-size: 8.5pt;"><strong>Date:</strong> {created_str}</p>
-                </td>
-            </tr>
-        </table>
-    </div>
-
-    <table class="meta-table">
-        <tr>
-            <td style="vertical-align: top; width: 50%; border: none; padding: 4px;">
-                <strong>Doctor Details:</strong><br>
-                {doctor_name}<br>
-                {doctor_qualification} - {doctor_specialization}<br>
-                <strong>Department:</strong> {department_name}<br>
-                <strong>License No:</strong> {doctor_license}
-            </td>
-            <td style="vertical-align: top; width: 50%; border: none; padding: 4px;">
-                <strong>Patient Details:</strong><br>
-                <strong>Name:</strong> {patient_name} (Code: {patient_code})<br>
-                <strong>Gender / DOB:</strong> {patient_gender} / {patient_dob}<br>
-                <strong>Phone:</strong> {patient_phone}<br>
-                <strong>Known Allergies:</strong> {patient_allergies}
-            </td>
-        </tr>
-    </table>
-
-    <div class="rx-title">Rx - Prescribed Medications</div>
-
-    <table class="items-table">
-        <thead>
-            <tr>
-                <th style="text-align: center; width: 30px;">#</th>
-                <th>Medicine Name</th>
-                <th style="text-align: center; width: 70px;">Dosage</th>
-                <th style="text-align: center; width: 70px;">Frequency</th>
-                <th style="text-align: center; width: 60px;">Duration</th>
-                <th style="text-align: center; width: 40px;">Qty</th>
-                <th>Instructions</th>
-            </tr>
-        </thead>
-        <tbody>
-            {item_rows}
-        </tbody>
-    </table>
-
-    <div class="section-heading">Doctor's Advice / Instructions:</div>
-    <div class="notes-box">{instructions_text}</div>
-
-    <div class="footer">
-        <p>Thank you for choosing NexaCare AI 360. This is a computer-generated prescription and does not require a physical signature.</p>
-        <p style="margin-top: 4px; font-weight: bold; color: #2563eb;">Wish you good health!</p>
-    </div>
-</body>
-</html>"""
+        env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = env.get_template("prescription_template.html")
+        html_content = template.render(
+            hospital_name=branding.hospital_name,
+            hospital_address=branding.hospital_address,
+            hospital_phone=branding.hospital_phone,
+            hospital_email=branding.hospital_email,
+            hospital_website=branding.hospital_website,
+            logo_data_uri=branding.logo_data_uri,
+            logo_base64=branding.logo_base64,
+            is_nabh_accredited=branding.is_nabh_accredited,
+            accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
+            prescription_number=prescription.prescription_number,
+            created_str=created_str,
+            doctor_name=doctor_name,
+            doctor_qualification=doctor_qualification,
+            doctor_specialization=doctor_specialization,
+            department_name=department_name,
+            doctor_license=doctor_license,
+            patient_name=patient_name,
+            patient_code=patient_code,
+            patient_gender=patient_gender,
+            patient_dob=patient_dob,
+            patient_phone=patient_phone,
+            patient_allergies=patient_allergies,
+            items=formatted_items,
+            instructions_text=instructions_text,
+        )
 
         try:
             pdf_bytes = html_to_pdf(html_content)
@@ -3481,6 +3431,8 @@ class PharmacyService:
                 hospital_website=branding.hospital_website,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Medicine Inventory Report",
                 total_records=len(medicines),
             )

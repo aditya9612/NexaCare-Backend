@@ -1586,16 +1586,16 @@ class AppointmentService:
         return build_paginated_result(responses, total, page, limit)
 
     async def download_appointment_pdf(self, appointment_id: int, current_user = None) -> bytes:
-        import io
-        from reportlab.lib.pagesizes import letter
-        from reportlab.lib import colors
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+        from datetime import date
+        from fastapi.concurrency import run_in_threadpool
+        from jinja2 import Environment, FileSystemLoader
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.clinical_record_model import ClinicalRecord
         from app.models.pharmacy_model import Prescription, PrescriptionItem
         from app.core.dependencies import resolve_tenant_id
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.pdf_generator import html_to_pdf
 
         hospital_id = resolve_tenant_id(current_user)
         appointment = await self.repo.get_by_id(appointment_id, hospital_id=hospital_id)
@@ -1659,82 +1659,10 @@ class AppointmentService:
         pr_res = await self.db.execute(pr_stmt)
         prescriptions = pr_res.scalars().all()
 
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(
-            buffer,
-            pagesize=letter,
-            rightMargin=40,
-            leftMargin=40,
-            topMargin=40,
-            bottomMargin=40
-        )
-        elements = []
-
-        styles = getSampleStyleSheet()
-
-        title_style = ParagraphStyle(
-            'DocTitle',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=20,
-            leading=24,
-            textColor=colors.HexColor('#2C3E50'),
-            spaceAfter=15,
-            alignment=1
-        )
-
-        section_heading = ParagraphStyle(
-            'SectionHeading',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=14,
-            leading=18,
-            textColor=colors.HexColor('#2C3E50'),
-            spaceBefore=15,
-            spaceAfter=8,
-            keepWithNext=True
-        )
-
-        label_style = ParagraphStyle(
-            'LabelStyle',
-            parent=styles['Normal'],
-            fontName='Helvetica-Bold',
-            fontSize=10,
-            leading=12,
-            textColor=colors.HexColor('#34495E')
-        )
-
-        value_style = ParagraphStyle(
-            'ValueStyle',
-            parent=styles['Normal'],
-            fontName='Helvetica',
-            fontSize=10,
-            leading=12,
-            textColor=colors.HexColor('#2C3E50')
-        )
-
-        rx_header_style = ParagraphStyle(
-            'RxHeader',
-            parent=label_style,
-            textColor=colors.whitesmoke
-        )
-
-        header_table_style = TableStyle([
-            ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#ECF0F1')),
-            ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('TOPPADDING', (0,0), (-1,-1), 8),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 8),
-            ('LEFTPADDING', (0,0), (-1,-1), 10),
-            ('RIGHTPADDING', (0,0), (-1,-1), 10),
-            ('LINEBELOW', (0,-1), (-1,-1), 2, colors.HexColor('#BDC3C7')),
-        ])
-
         # Header branding via centralized BrandingResolverService
-        from app.services.branding_resolver_service import BrandingResolverService
-        from app.utils.reportlab_branding import create_reportlab_header_flowables, NumberedCanvas
-        branding_ctx = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=appointment.hospital_id or hospital_id)
-        elements.extend(create_reportlab_header_flowables(branding_ctx, "Visit Summary & Consultation Report", meta_info=f"Appointment: {appointment.appointment_number}"))
+        branding_ctx = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=appointment.hospital_id or hospital_id
+        )
 
         # Metadata Table formatting
         p_name = f"{patient.first_name} {patient.last_name}" if patient else "N/A"
@@ -1749,111 +1677,50 @@ class AppointmentService:
         doc_name = f"Dr. {doctor.first_name} {doctor.last_name}" if doctor else "N/A"
         dept_name = department.department_name if department else "N/A"
 
-        meta_data = [
-            [
-                Paragraph("Appointment No:", label_style), Paragraph(appointment.appointment_number, value_style),
-                Paragraph("Visit Date:", label_style), Paragraph(str(appointment.appointment_date), value_style)
-            ],
-            [
-                Paragraph("Patient Name:", label_style), Paragraph(p_name, value_style),
-                Paragraph("Gender / Age:", label_style), Paragraph(f"{gender} / {age_str} yrs", value_style)
-            ],
-            [
-                Paragraph("Doctor:", label_style), Paragraph(doc_name, value_style),
-                Paragraph("Department:", label_style), Paragraph(dept_name, value_style)
-            ]
-        ]
-        meta_table = Table(meta_data, colWidths=[100, 160, 100, 160])
-        meta_table.setStyle(header_table_style)
-        elements.append(meta_table)
-        elements.append(Spacer(1, 15))
-
         # Clinical Findings
-        elements.append(Paragraph("Clinical Findings", section_heading))
-        findings_data = []
-
-        symptoms_text = clinical_record.symptoms if clinical_record else appointment.symptoms
-        findings_data.append([Paragraph("Symptoms:", label_style), Paragraph(symptoms_text or "No symptoms recorded", value_style)])
-
-        diagnosis_text = clinical_record.diagnosis if clinical_record else None
-        findings_data.append([Paragraph("Diagnosis:", label_style), Paragraph(diagnosis_text or "No diagnosis recorded", value_style)])
-
-        plan_text = clinical_record.treatment_plan if clinical_record else None
-        findings_data.append([Paragraph("Treatment Plan:", label_style), Paragraph(plan_text or "No treatment plan recorded", value_style)])
-
-        notes_text = clinical_record.notes if clinical_record else appointment.notes
-        findings_data.append([Paragraph("Doctor Notes:", label_style), Paragraph(notes_text or "No additional notes", value_style)])
-
-        findings_table = Table(findings_data, colWidths=[100, 420])
-        findings_table.setStyle(TableStyle([
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 6),
-            ('TOPPADDING', (0,0), (-1,-1), 6),
-            ('LINEBELOW', (0,0), (-1,-1), 0.5, colors.HexColor('#BDC3C7')),
-        ]))
-        elements.append(findings_table)
+        symptoms_text = (clinical_record.symptoms if clinical_record else appointment.symptoms) or "No symptoms recorded"
+        diagnosis_text = (clinical_record.diagnosis if clinical_record else None) or "No diagnosis recorded"
+        plan_text = (clinical_record.treatment_plan if clinical_record else None) or "No treatment plan recorded"
+        notes_text = (clinical_record.notes if clinical_record else appointment.notes) or "No additional notes"
 
         # Prescriptions (Rx) if exists
         all_rx_items = [item for p in prescriptions for item in (p.items or [])]
-        if all_rx_items:
-            elements.append(Spacer(1, 15))
-            elements.append(Paragraph("Rx (Prescribed Medicines)", section_heading))
-
-            rx_data = [[
-                Paragraph("<b>Medicine Name</b>", rx_header_style),
-                Paragraph("<b>Dosage</b>", rx_header_style),
-                Paragraph("<b>Frequency</b>", rx_header_style),
-                Paragraph("<b>Duration</b>", rx_header_style),
-                Paragraph("<b>Instructions</b>", rx_header_style)
-            ]]
-
-            for item in all_rx_items:
-                med_name = item.medicine.name if item.medicine else "N/A"
-                rx_data.append([
-                    Paragraph(med_name, value_style),
-                    Paragraph(item.dosage, value_style),
-                    Paragraph(item.frequency, value_style),
-                    Paragraph(f"{item.duration_days} days", value_style),
-                    Paragraph(item.instructions or "-", value_style)
-                ])
-
-            rx_table = Table(rx_data, colWidths=[130, 80, 80, 70, 160])
-            rx_table.setStyle(TableStyle([
-                ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#2C3E50')),
-                ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-                ('BOTTOMPADDING', (0,0), (-1,-1), 6),
-                ('TOPPADDING', (0,0), (-1,-1), 6),
-                ('LEFTPADDING', (0,0), (-1,-1), 6),
-                ('RIGHTPADDING', (0,0), (-1,-1), 6),
-                ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#BDC3C7')),
-            ]))
-            elements.append(rx_table)
-
-        # Signatures
-        elements.append(Spacer(1, 40))
-        sig_data = [
-            [Paragraph("____________________________", value_style), Paragraph("____________________________", value_style)],
-            [Paragraph("Patient Signature", label_style), Paragraph("Doctor's Signature / Seal", label_style)]
+        medicines = [
+            {
+                "medicine_name": item.medicine.name if item.medicine else "N/A",
+                "dosage": item.dosage,
+                "frequency": item.frequency,
+                "duration": f"{item.duration_days} days",
+                "instructions": item.instructions or "-",
+            }
+            for item in all_rx_items
         ]
-        sig_table = Table(sig_data, colWidths=[260, 260])
-        sig_table.setStyle(TableStyle([
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-        ]))
-        elements.append(sig_table)
 
-        # Disclaimer
-        elements.append(Spacer(1, 25))
-        disclaimer = Paragraph(
-            "<i>This is a computer-generated document. For any queries or emergencies, please contact NexaCare Hospital.</i>",
-            ParagraphStyle('Disclaimer', parent=styles['Normal'], fontSize=8, alignment=1, textColor=colors.HexColor('#7F8C8D'))
+        jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = jinja_env.get_template("appointment_visit_summary_template.html")
+        html_content = template.render(
+            hospital_name=branding_ctx.hospital_name,
+            hospital_address=branding_ctx.hospital_address,
+            hospital_phone=branding_ctx.hospital_phone,
+            hospital_email=branding_ctx.hospital_email,
+            hospital_website=branding_ctx.hospital_website,
+            logo_data_uri=branding_ctx.logo_data_uri,
+            logo_base64=branding_ctx.logo_base64,
+            is_nabh_accredited=branding_ctx.is_nabh_accredited,
+            accreditation_logo_data_uri=branding_ctx.accreditation_logo_data_uri,
+            appointment_number=appointment.appointment_number,
+            visit_date=str(appointment.appointment_date),
+            patient_name=p_name,
+            gender_age=f"{gender} / {age_str} yrs",
+            doctor_name=doc_name,
+            department_name=dept_name,
+            symptoms=symptoms_text,
+            diagnosis=diagnosis_text,
+            treatment_plan=plan_text,
+            doctor_notes=notes_text,
+            medicines=medicines,
         )
-        elements.append(disclaimer)
-
-        doc.build(elements, canvasmaker=lambda *args, **kwargs: NumberedCanvas(*args, branding_footer_text=branding_ctx.hospital_name, **kwargs))
-        pdf_bytes = buffer.getvalue()
-        buffer.close()
-        return pdf_bytes
+        return await run_in_threadpool(html_to_pdf, html_content)
 
     async def search_scheduled_doctors(
         self,

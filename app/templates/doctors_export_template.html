@@ -2,63 +2,303 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Doctors Report</title>
+  <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Doctors Report</title>
   <style>
     @page {
       size: A4 landscape;
-      margin: 15px;
+      margin: 10mm 9mm 13mm 9mm;
+      @bottom-center {
+        content: "Page " counter(page) " of " counter(pages);
+        font-size: 8.5pt;
+        color: #444444;
+        font-family: 'DejaVuSans', 'NotoSansDevanagari', Arial, sans-serif;
+      }
     }
-    body { font-family: 'DejaVuSans', sans-serif; font-size: 7px; line-height: 1.3; color: #333333; }
-    h1 { color: #1e40af; border-bottom: 2px solid #1e40af; padding-bottom: 6px; margin-bottom: 5px; font-size: 14px; }
-    .meta { margin-bottom: 10px; font-size: 9px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 5px; table-layout: fixed; }
-    th, td { border: 0.5px solid #e5e7eb; padding: 3px 5px; text-align: left; overflow: hidden; }
-    th { background: #f3f4f6; font-weight: bold; color: #1e40af; }
-    tr:nth-child(even) { background-color: #fafafa; }
+
+    body {
+      font-family: 'Helvetica Neue', Helvetica, Arial, 'NotoSansDevanagari', 'DejaVuSans', sans-serif;
+      font-size: 7.5pt;
+      line-height: 1.3;
+      color: #111111;
+    }
+
+    /* Header Section */
+    .header-table {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 1.5px solid #2563eb;
+      margin-bottom: 8px;
+    }
+
+    .header-left-cell {
+      border: none;
+      padding: 0 12px 8px 0;
+      vertical-align: middle;
+    }
+
+    .header-logo-cell {
+      border: none;
+      border-right: 1px solid #cbd5e1;
+      padding: 0 12px 0 0;
+      vertical-align: middle;
+    }
+
+    .header-info-cell {
+      border: none;
+      padding: 0 0 0 12px;
+      vertical-align: middle;
+    }
+
+    .header-info-cell-nologo {
+      border: none;
+      padding: 0;
+      vertical-align: middle;
+    }
+
+    .brand-title {
+      font-size: 14pt;
+      font-weight: bold;
+      color: #1e40af;
+      letter-spacing: 0.3px;
+    }
+
+    .brand-sub {
+      font-size: 8pt;
+      color: #475569;
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .hospital-logo {
+      display: block;
+      max-height: 50px;
+      max-width: 130px;
+      height: 50px;
+      width: auto;
+      object-fit: contain;
+    }
+
+    .header-right-cell {
+      text-align: right;
+      vertical-align: middle;
+      border: none;
+      padding: 0 0 8px 0;
+    }
+
+    .report-title {
+      font-size: 13pt;
+      font-weight: bold;
+      color: #111111;
+      text-align: right;
+      letter-spacing: 0.5px;
+    }
+
+    .meta-info {
+      font-size: 8pt;
+      color: #475569;
+      text-align: right;
+      margin-top: 3px;
+    }
+
+    .rh-right-inner {
+      margin-left: auto;
+      border-collapse: collapse;
+      border: none;
+    }
+
+    .rh-report-meta-cell {
+      vertical-align: middle;
+      text-align: right;
+      padding: 0;
+      border: none;
+    }
+
+    .rh-nabh-cell {
+      width: 1px;
+      vertical-align: middle;
+      text-align: right;
+      padding: 0 0 0 10px;
+      border: none;
+    }
+
+    .accreditation-logo {
+      display: inline-block;
+      max-height: 44px;
+      max-width: 68px;
+      height: auto;
+      width: auto;
+      object-fit: contain;
+    }
+
+    /* Table Styles */
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6px;
+      table-layout: fixed;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 4px 5px;
+      text-align: left;
+      vertical-align: top;
+      overflow: hidden;
+    }
+
+    th {
+      background-color: #ffffff;
+      color: #000000;
+      font-weight: bold;
+      font-size: 7.5pt;
+      border-bottom: 1.5px solid #222222;
+    }
+
+    tr:nth-child(even) {
+      background-color: #f8fafc;
+    }
+
     .wrap-col {
       white-space: normal;
-      overflow-wrap: anywhere;
-      word-break: break-word;
       word-wrap: break-word;
+      overflow-wrap: anywhere;
     }
+
     .wrap-email {
       white-space: normal;
+      word-wrap: break-word;
       overflow-wrap: anywhere;
       word-break: break-all;
-      word-wrap: break-word;
     }
+
     .wrap-code {
-      white-space: normal;
-      overflow-wrap: anywhere;
-      word-break: break-all;
-      word-wrap: break-word;
+      white-space: nowrap;
+      font-family: monospace;
+      font-weight: bold;
     }
+
     .nowrap-col {
       white-space: nowrap;
     }
+
     .short-col {
+      text-align: center;
       white-space: nowrap;
-      text-overflow: ellipsis;
+    }
+
+    /* Report Footer */
+    .footer {
+      margin-top: 12px;
+      border-top: 1.5pt solid #cbd5e1;
+      padding-top: 6px;
+      text-align: center;
+      font-size: 7.5pt;
+      color: #475569;
+      background-color: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .footer-thankyou {
+      font-weight: bold;
+      color: #111111;
+      font-size: 8pt;
+      margin-bottom: 2px;
+    }
+
+    .footer-disclaimer {
+      font-style: italic;
+      color: #64748b;
+      margin-bottom: 2px;
+    }
+
+    .footer-contact {
+      color: #1e293b;
+      font-weight: 500;
+      font-size: 7.5pt;
     }
   </style>
 </head>
 <body>
-  {% include "partials/brand_header.html" %}
-  
-  <table>
+
+  <!-- Header Section -->
+  <table class="header-table">
+    <tr>
+      <td class="header-left-cell">
+        <table style="border-collapse: collapse; border: none; width: auto;">
+          <tr>
+            {% if logo_data_uri %}
+            <td class="header-logo-cell">
+              <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
+            </td>
+            <td class="header-info-cell">
+            {% elif logo_base64 %}
+            <td class="header-logo-cell">
+              <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
+            </td>
+            <td class="header-info-cell">
+            {% else %}
+            <td class="header-info-cell-nologo">
+            {% endif %}
+              <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
+              <div class="brand-sub">
+                {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
+                {% if hospital_phone or hospital_email or hospital_website %}
+                <div>
+                  {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
+                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
+                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
+                </div>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+      <td class="header-right-cell">
+        <table class="rh-right-inner">
+          <tr>
+            <td class="rh-report-meta-cell">
+              <div class="report-title">DOCTORS REPORT</div>
+              <div class="meta-info">
+                <strong>Total Records:</strong> {{ doctors|length }} &nbsp;|&nbsp; <strong>Generated At:</strong> {{ generated_at }}
+              </div>
+            </td>
+            {% if is_nabh_accredited and accreditation_logo_data_uri %}
+            <td class="rh-nabh-cell">
+              <img class="accreditation-logo" src="{{ accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+            </td>
+            {% endif %}
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+
+  <!-- Data Table -->
+  <table class="data-table">
     <thead>
       <tr>
         <th class="short-col" style="width: 3%;">Sr. No.</th>
-        <th class="wrap-code" style="width: 10%;">Doctor Code</th>
-        <th class="wrap-col" style="width: 11%;">Full Name</th>
+        <th class="wrap-code" style="width: 12%;">Doctor Code</th>
+        <th class="wrap-col" style="width: 10%;">Full Name</th>
         <th class="short-col" style="width: 5%;">Gender</th>
-        <th class="nowrap-col" style="width: 7%;">DOB</th>
+        <th class="nowrap-col" style="width: 6%;">DOB</th>
         <th class="nowrap-col" style="width: 8%;">Phone</th>
-        <th class="wrap-email" style="width: 14%;">Email</th>
+        <th class="wrap-email" style="width: 13%;">Email</th>
         <th class="wrap-col" style="width: 10%;">Specialization</th>
         <th class="wrap-col" style="width: 10%;">Qualification</th>
         <th class="wrap-col" style="width: 10%;">Department</th>
-        <th class="short-col" style="width: 6%;">Status</th>
+        <th class="short-col" style="width: 7%;">Status</th>
         <th class="nowrap-col" style="width: 6%;">Created At</th>
       </tr>
     </thead>
@@ -87,6 +327,20 @@
       {% endfor %}
     </tbody>
   </table>
-  {% include "partials/brand_footer.html" %}
+
+  <!-- Footer -->
+  <div class="footer">
+    <div class="footer-thankyou">{{ hospital_name | default('NexaCare Hospital', true) }} - Doctor Management Export</div>
+    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical signature.</div>
+    {% if hospital_phone or hospital_email %}
+    <div class="footer-contact">
+      For inquiries:
+      {% if hospital_phone %}Phone: {{ hospital_phone }}{% endif %}
+      {% if hospital_phone and hospital_email %} | {% endif %}
+      {% if hospital_email %}Email: {{ hospital_email }}{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
 </body>
 </html>

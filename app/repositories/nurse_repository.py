@@ -26,7 +26,15 @@ class NurseRepository:
         self.db = db
 
     def _base_query(self, hospital_id: int | None = None):
-        query = select(Nurse).outerjoin(Nurse.department)
+        query = (
+            select(Nurse)
+            .outerjoin(Nurse.department)
+            .outerjoin(Nurse.user)
+            .options(
+                selectinload(Nurse.user).selectinload(User.role),
+                selectinload(Nurse.department),
+            )
+        )
         if hospital_id is not None:
             query = query.where(Nurse.hospital_id == hospital_id)
         return query
@@ -51,7 +59,7 @@ class NurseRepository:
         if skip is not None and limit is not None:
             query = query.offset(skip).limit(limit)
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
     async def count_all(
         self,
@@ -111,6 +119,70 @@ class NurseRepository:
         result = await self.db.execute(query)
         return result.scalars().first()
 
+    async def get_staff_map_for_nurses(self, nurses: list[Nurse]) -> dict[int, object]:
+        """Bulk-resolve Staff records linked to a list of Nurse rows via email or nurse_code."""
+        if not nurses:
+            return {}
+        from app.models.staff_model import Staff
+
+        emails = {
+            n.user.email.strip().lower()
+            for n in nurses
+            if getattr(n, "user", None) and getattr(n.user, "email", None)
+        }
+        codes = {
+            n.nurse_code.strip().lower()
+            for n in nurses
+            if getattr(n, "nurse_code", None)
+        }
+        match_clauses = []
+        if emails:
+            match_clauses.append(func.lower(Staff.email).in_(emails))
+        if codes:
+            match_clauses.append(func.lower(Staff.staff_code).in_(codes))
+        if not match_clauses:
+            return {}
+
+        query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(Staff.is_deleted.is_(False), or_(*match_clauses))
+        )
+        h_ids = {n.hospital_id for n in nurses if n.hospital_id is not None}
+        if len(h_ids) == 1:
+            query = query.where(Staff.hospital_id == next(iter(h_ids)))
+        elif len(h_ids) > 1:
+            query = query.where(Staff.hospital_id.in_(h_ids))
+
+        result = await self.db.execute(query)
+        staff_rows = list(result.scalars().all())
+        by_email: dict[tuple[int | None, str], object] = {}
+        by_code: dict[tuple[int | None, str], object] = {}
+        for st in staff_rows:
+            if st.email:
+                by_email[(st.hospital_id, st.email.strip().lower())] = st
+            if st.staff_code:
+                by_code[(st.hospital_id, st.staff_code.strip().lower())] = st
+
+        staff_map: dict[int, object] = {}
+        for n in nurses:
+            n_email = n.user.email.strip().lower() if getattr(n, "user", None) and n.user.email else None
+            n_code = n.nurse_code.strip().lower() if n.nurse_code else None
+            matched = None
+            if n_email:
+                matched = by_email.get((n.hospital_id, n_email)) or next(
+                    (st for (hid, em), st in by_email.items() if em == n_email and (n.hospital_id is None or hid == n.hospital_id)),
+                    None,
+                )
+            if not matched and n_code:
+                matched = by_code.get((n.hospital_id, n_code)) or next(
+                    (st for (hid, cd), st in by_code.items() if cd == n_code and (n.hospital_id is None or hid == n.hospital_id)),
+                    None,
+                )
+            if matched:
+                staff_map[n.id] = matched
+        return staff_map
+
     async def get_by_staff_id_with_details(
         self, staff_id: int, hospital_id: int | None = None
     ) -> tuple[Nurse | None, object | None]:
@@ -125,7 +197,7 @@ class NurseRepository:
             staff_query = staff_query.where(Staff.hospital_id == hospital_id)
         staff_res = await self.db.execute(staff_query)
         staff = staff_res.scalar_one_or_none()
-        if not staff:
+        if not staff or not hasattr(staff, "staff_code"):
             return None, None
 
         nurse = None
@@ -185,8 +257,11 @@ class NurseRepository:
         return or_(
             func.lower(Nurse.nurse_code).like(pattern),
             func.lower(Nurse.license_number).like(pattern),
-            func.lower(Nurse.shift).like(pattern),
-            func.lower(Department.department_name).like(pattern),
+            func.lower(func.coalesce(Nurse.shift, "")).like(pattern),
+            func.lower(func.coalesce(Department.department_name, "")).like(pattern),
+            func.lower(func.coalesce(User.full_name, "")).like(pattern),
+            func.lower(func.coalesce(User.email, "")).like(pattern),
+            func.lower(func.coalesce(User.phone, "")).like(pattern),
         )
 
     async def search(self, q: str, skip: int | None = 0, limit: int | None = 20, hospital_id: int | None = None) -> list[Nurse]:
@@ -194,13 +269,14 @@ class NurseRepository:
         if skip is not None and limit is not None:
             query = query.offset(skip).limit(limit)
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
     async def count_search(self, q: str, hospital_id: int | None = None) -> int:
         query = (
-            select(func.count())
+            select(func.count(func.distinct(Nurse.id)))
             .select_from(Nurse)
             .outerjoin(Nurse.department)
+            .outerjoin(Nurse.user)
             .where(self._search_filter(q))
         )
         if hospital_id is not None:
@@ -517,7 +593,7 @@ class NurseHandoverNoteRepository:
             .order_by(AuditLog.created_at.asc())
         )
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
 
 def _normalize_blood_group(bg: str | None) -> str | None:

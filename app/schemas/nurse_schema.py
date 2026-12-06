@@ -71,6 +71,7 @@ class NurseResponse(BaseSchema):
 
 
 class NurseDetailResponse(NurseResponse):
+    nurse_id: int | None = None
     hospital_id: int | None = None
     staff_id: int | None = None
     staff_code: str | None = None
@@ -84,12 +85,13 @@ class NurseDetailResponse(NurseResponse):
     date_of_birth: date | None = None
     address: str | None = None
     profile_image: str | None = None
+    deleted_at: datetime | None = None
 
     department: DepartmentResponse | None = None
     role: RoleResponse | None = None
 
 
-NurseListResponse = PaginatedResponse[NurseResponse]
+NurseListResponse = PaginatedResponse[NurseDetailResponse]
 
 
 class NurseShiftCreate(BaseSchema):

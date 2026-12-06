@@ -83,7 +83,7 @@ async def create_nurse(
     return APIResponse(message="Nurse created", data=nurse)
 
 
-@router.get("", response_model=APIResponse[PaginatedResult[NurseResponse]])
+@router.get("", response_model=APIResponse[PaginatedResult[NurseDetailResponse]])
 async def list_nurses(
     db: DbSession,
     current_user: CurrentUser,
@@ -108,7 +108,7 @@ async def list_nurses(
     return APIResponse(message="Nurses retrieved", data=result)
 
 
-@router.get("/search", response_model=APIResponse[PaginatedResult[NurseResponse]])
+@router.get("/search", response_model=APIResponse[PaginatedResult[NurseDetailResponse]])
 async def search_nurses(
     db: DbSession,
     current_user: CurrentUser,
@@ -535,7 +535,7 @@ async def get_nurse(
     return APIResponse(message="Nurse retrieved", data=nurse)
 
 
-@router.put("/{nurse_id}", response_model=APIResponse[NurseResponse])
+@router.put("/{nurse_id}", response_model=APIResponse[NurseDetailResponse])
 async def update_nurse(
     nurse_id: int,
     data: NurseUpdate,

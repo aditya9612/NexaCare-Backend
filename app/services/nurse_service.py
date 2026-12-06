@@ -82,10 +82,21 @@ class NurseService:
                 raise NotFoundException(f"Department with ID {department_id} not found")
 
     async def _get_nurse_or_raise(self, nurse_id: int, hospital_id: int | None = None) -> Nurse:
+        if isinstance(self.repo, NurseRepository):
+            staff_nurse, _ = await self.repo.get_by_staff_id_with_details(nurse_id, hospital_id=hospital_id)
+            if staff_nurse:
+                return staff_nurse
         nurse = await self.repo.get_by_id(nurse_id, hospital_id=hospital_id)
         if not nurse:
             raise NotFoundException("Nurse not found")
         return nurse
+
+    async def _build_detail_list(self, items: list[Nurse]) -> list[NurseDetailResponse]:
+        if isinstance(self.repo, NurseRepository):
+            staff_map = await self.repo.get_staff_map_for_nurses(items)
+        else:
+            staff_map = {}
+        return [self._to_detail_response(n, staff=staff_map.get(n.id)) for n in items]
 
     async def list_nurses(
         self,
@@ -109,9 +120,8 @@ class NurseService:
             hospital_id=hospital_id,
         )
         total = await self.repo.count_all(department_id=department_id, shift=shift, hospital_id=hospital_id)
-        return build_paginated_result(
-            [NurseResponse.model_validate(n) for n in items], total, page, size
-        )
+        detail_items = await self._build_detail_list(items)
+        return build_paginated_result(detail_items, total, page, size)
 
     @staticmethod
     def _to_detail_response(nurse: Nurse, staff: Any | None = None) -> NurseDetailResponse:
@@ -128,7 +138,8 @@ class NurseService:
             status_val = 1 if is_active else 0
 
         return NurseDetailResponse(
-            id=nurse.id,
+            id=staff.id if staff else nurse.id,
+            nurse_id=nurse.id,
             hospital_id=nurse.hospital_id if nurse.hospital_id is not None else (staff.hospital_id if staff else None),
             staff_id=staff.id if staff else None,
             staff_code=staff.staff_code if staff else None,
@@ -139,6 +150,7 @@ class NurseService:
             shift=nurse.shift,
             created_at=nurse.created_at,
             updated_at=nurse.updated_at,
+            deleted_at=getattr(staff, "deleted_at", None),
             full_name=(user.full_name if user and user.full_name else (staff.full_name if staff else "")),
             email=(user.email if user and user.email else (staff.email if staff else "")),
             phone=(user.phone if user and user.phone else (staff.phone if staff else None)),
@@ -154,12 +166,11 @@ class NurseService:
         )
 
     async def get_by_id(self, nurse_id: int, hospital_id: int | None = None) -> NurseDetailResponse:
-        staff = None
-        nurse = await self.repo.get_by_id_with_details(nurse_id, hospital_id=hospital_id)
-        if nurse:
-            staff = await self.repo.get_staff_for_nurse(nurse)
-        else:
-            nurse, staff = await self.repo.get_by_staff_id_with_details(nurse_id, hospital_id=hospital_id)
+        nurse, staff = await self.repo.get_by_staff_id_with_details(nurse_id, hospital_id=hospital_id)
+        if not nurse:
+            nurse = await self.repo.get_by_id_with_details(nurse_id, hospital_id=hospital_id)
+            if nurse:
+                staff = await self.repo.get_staff_for_nurse(nurse)
 
         if not nurse:
             raise NotFoundException("Nurse not found")
@@ -190,7 +201,7 @@ class NurseService:
         await self.audit_repo.create("create", "nurses", user_id=user_id, resource_id=str(nurse.id))
         return NurseResponse.model_validate(nurse)
 
-    async def update(self, nurse_id: int, data: NurseUpdate, user_id: int, hospital_id: int | None = None) -> NurseResponse:
+    async def update(self, nurse_id: int, data: NurseUpdate, user_id: int, hospital_id: int | None = None) -> NurseDetailResponse:
         nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
         if data.license_number and data.license_number != nurse.license_number:
             existing = await self.repo.get_by_license(data.license_number)
@@ -200,8 +211,16 @@ class NurseService:
         for key, value in data.model_dump(exclude_unset=True).items():
             setattr(nurse, key, value)
         nurse = await self.repo.update(nurse)
+
+        staff = await self.repo.get_staff_for_nurse(nurse) if isinstance(self.repo, NurseRepository) else None
+        if staff and data.department_id is not None and staff.department_id != data.department_id:
+            staff.department_id = data.department_id
+            await self.db.flush()
+            staff = await self.repo.get_staff_for_nurse(nurse)
+
         await self.audit_repo.create("update", "nurses", user_id=user_id, resource_id=str(nurse.id))
-        return NurseResponse.model_validate(nurse)
+        detailed = await self.repo.get_by_id_with_details(nurse.id, hospital_id=hospital_id) or nurse
+        return self._to_detail_response(detailed, staff=staff)
 
     async def delete(self, nurse_id: int, user_id: int, hospital_id: int | None = None) -> None:
         nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
@@ -210,17 +229,21 @@ class NurseService:
             user = await self.db.get(User, nurse.user_id)
             if user:
                 user.is_active = False
+        staff = await self.repo.get_staff_for_nurse(nurse) if isinstance(self.repo, NurseRepository) else None
+        if staff:
+            staff.is_deleted = True
+            staff.deleted_at = utc_now()
+            staff.status = 0
         await self.repo.delete(nurse)
-        await self.audit_repo.create("delete", "nurses", user_id=user_id, resource_id=str(nurse_id))
+        await self.audit_repo.create("delete", "nurses", user_id=user_id, resource_id=str(nurse.id))
 
     async def search(self, q: str, page: int = 1, size: int = 20, hospital_id: int | None = None):
         skip = (page - 1) * size if (page is not None and size is not None) else None
         limit = size if size is not None else None
         items = await self.repo.search(q, skip=skip, limit=limit, hospital_id=hospital_id)
         total = await self.repo.count_search(q, hospital_id=hospital_id)
-        return build_paginated_result(
-            [NurseResponse.model_validate(n) for n in items], total, page, size
-        )
+        detail_items = await self._build_detail_list(items)
+        return build_paginated_result(detail_items, total, page, size)
 
     async def list_shifts(
         self,
@@ -233,10 +256,11 @@ class NurseService:
         sort_by: str = "shift_date",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        resolved_nurse_id = nurse.id
         skip = (page - 1) * size
         items = await self.shift_repo.list_by_nurse(
-            nurse_id=nurse_id,
+            nurse_id=resolved_nurse_id,
             skip=skip,
             limit=size,
             start_date=start_date,
@@ -246,7 +270,7 @@ class NurseService:
             sort_order=sort_order,
         )
         total = await self.shift_repo.count_by_nurse(
-            nurse_id=nurse_id,
+            nurse_id=resolved_nurse_id,
             start_date=start_date,
             end_date=end_date,
             shift_name=shift_name,
@@ -259,8 +283,8 @@ class NurseService:
         )
 
     async def get_shift_details(self, nurse_id: int) -> NurseShiftDetailsResponse:
-        await self._get_nurse_or_raise(nurse_id)
-        shift = await self.shift_repo.get_latest_by_nurse(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        shift = await self.shift_repo.get_latest_by_nurse(nurse.id)
         if not shift:
             raise NotFoundException("No shift found for this nurse")
         return NurseShiftDetailsResponse(
@@ -279,7 +303,8 @@ class NurseService:
         from app.models.nurse_model import NurseShift
         from sqlalchemy import select
 
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
 
         # Normalize start_time and end_time to be timezone-naive
         if data.start_time.tzinfo is not None:
@@ -387,7 +412,8 @@ class NurseService:
         from app.models.nurse_model import NurseShift
         from sqlalchemy import select
 
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         shift = await self.shift_repo.get_by_id_for_nurse(shift_id, nurse_id)
         if not shift:
             raise NotFoundException("Shift not found")
@@ -475,6 +501,7 @@ class NurseService:
         from sqlalchemy import select
 
         nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
 
         # 1. Use server-side current IST date and time so UTC-hosted servers return local IST time
         now_ist = get_now_ist()
@@ -629,7 +656,8 @@ class NurseService:
         sort_by: str = "attendance_date",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         skip = (page - 1) * size
         items = await self.attendance_repo.list_by_nurse(
             nurse_id=nurse_id,
@@ -715,6 +743,7 @@ class NurseService:
         from app.models.patient_model import Patient
 
         nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         calling_nurse = await self.repo.get_by_user_id(user_id)
         if calling_nurse and calling_nurse.id != nurse_id:
             raise ForbiddenException("Cannot create handover note on behalf of another nurse")
@@ -739,12 +768,12 @@ class NurseService:
         # Validate patient handovers if provided
         if data.patient_handovers:
             for idx, item in enumerate(data.patient_handovers):
-                if item.incoming_nurse_id == nurse_id:
+                inc = await self._get_nurse_or_raise(
+                    item.incoming_nurse_id, hospital_id=nurse.hospital_id
+                )
+                if inc.id == nurse_id:
                     raise BadRequestException("Incoming nurse cannot be the same as outgoing nurse")
-
-                inc = await self.repo.get_by_id(item.incoming_nurse_id)
-                if not inc:
-                    raise NotFoundException(f"Incoming nurse with ID {item.incoming_nurse_id} not found")
+                item.incoming_nurse_id = inc.id
                 if nurse.hospital_id is not None and inc.hospital_id != nurse.hospital_id:
                     raise ForbiddenException("Cross-tenant incoming nurse assignment is prohibited")
 
@@ -820,7 +849,8 @@ class NurseService:
         sort_by: str = "handover_date",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         skip = (page - 1) * size
         items = await self.handover_repo.list_by_nurse(
             nurse_id=nurse_id,
@@ -858,8 +888,10 @@ class NurseService:
         if not note:
             raise NotFoundException("Handover note not found")
 
-        if nurse_id is not None and note.nurse_id != nurse_id:
-            raise NotFoundException("Handover note not found for this nurse")
+        if nurse_id is not None:
+            resolved_nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
+            if note.nurse_id != resolved_nurse.id:
+                raise NotFoundException("Handover note not found for this nurse")
 
         if hospital_id is not None and note.nurse and note.nurse.hospital_id is not None:
             if note.nurse.hospital_id != hospital_id:
@@ -875,7 +907,8 @@ class NurseService:
         user_id: int,
     ) -> NurseHandoverNoteResponse:
         import json
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         note = await self.handover_repo.get_by_id(note_id, nurse_id)
         if not note:
             raise NotFoundException("Handover note not found")
@@ -926,11 +959,12 @@ class NurseService:
         if not is_admin:
             if not acting_nurse:
                 raise ForbiddenException("Authenticated user is not a registered nurse")
-            if acting_nurse.id != nurse_id:
+            target_nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
+            if acting_nurse.id != target_nurse.id:
                 raise ForbiddenException("Cannot perform action on behalf of another nurse")
         else:
             if acting_nurse is None:
-                acting_nurse = await self.repo.get_by_id(nurse_id, hospital_id=hospital_id)
+                acting_nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=hospital_id)
 
         # 2. Retrieve handover note
         note = await self.handover_repo.get_by_id_scoped(note_id)
@@ -1164,7 +1198,8 @@ class NurseService:
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         skip = (page - 1) * size
         items = await self.assignment_repo.list_patients_by_nurse(
             nurse_id=nurse_id,
@@ -1192,7 +1227,8 @@ class NurseService:
     async def get_assigned_patient_profile(
         self, nurse_id: int, patient_id: int
     ) -> NurseAssignedPatientProfileResponse:
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         patient = await self.assignment_repo.get_patient_by_id(patient_id)
         if not patient:
             raise NotFoundException("Patient not found")
@@ -1254,6 +1290,7 @@ class NurseService:
             raise BadRequestException("Target hospital tenant context is required.")
 
         nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=target_hospital_id)
+        nurse_id = nurse.id
         patient = await self.assignment_repo.get_patient_by_id(patient_id)
         if not patient:
             raise NotFoundException("Patient not found")
@@ -1582,7 +1619,8 @@ class NurseService:
         sort_by: str = "ordered_at",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         patient = await self.assignment_repo.get_patient_by_id(patient_id)
         if not patient:
             raise NotFoundException("Patient not found")
@@ -1649,7 +1687,9 @@ class NurseService:
                 raise NotFoundException("Nurse profile not found for logged-in user")
 
             if nurse_id is not None and nurse_id != calling_nurse.id:
-                raise ForbiddenException("Nurses can only view their own tasks")
+                staff = await self.repo.get_staff_for_nurse(calling_nurse) if isinstance(self.repo, NurseRepository) else None
+                if not staff or staff.id != nurse_id:
+                    raise ForbiddenException("Nurses can only view their own tasks")
             nurse = calling_nurse
         else:
             if nurse_id is None:
@@ -1766,7 +1806,9 @@ class NurseService:
                 raise NotFoundException("Nurse profile not found for logged-in user")
 
             if nurse_id is not None and nurse_id != calling_nurse.id:
-                raise ForbiddenException("Nurses can only view their own tasks")
+                staff = await self.repo.get_staff_for_nurse(calling_nurse) if isinstance(self.repo, NurseRepository) else None
+                if not staff or staff.id != nurse_id:
+                    raise ForbiddenException("Nurses can only view their own tasks")
             nurse = calling_nurse
         else:
             if nurse_id is None:
@@ -1853,7 +1895,8 @@ class NurseService:
     ) -> NurseTaskResponse:
         from app.models.patient_model import Patient
 
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         task = await self.task_repo.get_by_id(task_id, nurse_id)
         if not task:
             raise NotFoundException("Task not found")
@@ -1902,7 +1945,8 @@ class NurseService:
         sort_by: str = "updated_at",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         skip = (page - 1) * size
         rows = await self.assignment_repo.list_patient_statuses_by_nurse(
             nurse_id=nurse_id,
@@ -1948,7 +1992,8 @@ class NurseService:
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ):
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         skip = (page - 1) * size
         items = await self.notification_repo.list_by_nurse(
             nurse_id=nurse_id,
@@ -2716,6 +2761,7 @@ class NurseService:
             if nurse_id is None:
                 raise BadRequestException("Nurse ID is required for non-nurse users to view dashboard")
 
+            scope_hid = hospital_id if role_name != UserRole.SUPER_ADMIN else hospital_id
             query = select(Nurse).options(selectinload(Nurse.user)).where(Nurse.id == nurse_id)
             if role_name != UserRole.SUPER_ADMIN:
                 query = query.where(Nurse.hospital_id == hospital_id)
@@ -2727,6 +2773,8 @@ class NurseService:
                     query_fallback = query_fallback.where(Nurse.hospital_id == hospital_id)
                 res = await self.db.execute(query_fallback)
                 nurse = res.scalar_one_or_none()
+            if not nurse and isinstance(self.repo, NurseRepository):
+                nurse, _ = await self.repo.get_by_staff_id_with_details(nurse_id, hospital_id=scope_hid)
             if not nurse:
                 raise NotFoundException("Nurse not found")
 
@@ -3010,8 +3058,9 @@ class NurseService:
         from app.models.patient_model import Patient
         from app.models.nurse_model import NursePatientAssignment
 
-        await self._get_nurse_or_raise(nurse_id)
-        
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
+
         patient = await self.db.get(Patient, data.patient_id)
         if not patient or patient.is_deleted:
             raise NotFoundException("Patient not found")
@@ -3054,7 +3103,8 @@ class NurseService:
         from app.models.nurse_model import NurseTask
 
         nurse = await self._get_nurse_or_raise(nurse_id)
-        
+        nurse_id = nurse.id
+
         patient = await self.db.get(Patient, data.patient_id)
         if not patient or patient.is_deleted:
             raise NotFoundException("Patient not found")
@@ -3112,7 +3162,8 @@ class NurseService:
         task_id: int,
         current_user = None,
     ) -> NurseTaskResponse:
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         task = await self.task_repo.get_by_id(task_id, nurse_id)
         if not task:
             raise NotFoundException("Nurse task not found")
@@ -3121,7 +3172,8 @@ class NurseService:
     async def delete_task(
         self, nurse_id: int, task_id: int, user_id: int
     ) -> None:
-        await self._get_nurse_or_raise(nurse_id)
+        nurse = await self._get_nurse_or_raise(nurse_id)
+        nurse_id = nurse.id
         task = await self.task_repo.get_by_id(task_id, nurse_id)
         if not task:
             raise NotFoundException("Nurse task not found")

@@ -599,6 +599,7 @@ class InventoryService:
             total_warehouses=total_warehouses,
             total_vendors=total_vendors,
             total_items=stock_summary["total_items"],
+            registered_items=stock_summary["total_items"],
             total_quantity=stock_summary["total_quantity"],
             low_stock_count=stock_summary["low_stock_count"],
             expired_count=stock_summary["expired_count"],

@@ -41,6 +41,14 @@ class VendorService:
 
         vendor_data = data.model_dump()
         vendor_data["hospital_id"] = hospital_id
+        status_val = vendor_data.pop("status", None)
+        explicit_is_active = vendor_data.get("is_active")
+        if explicit_is_active is not None:
+            vendor_data["is_active"] = bool(explicit_is_active)
+        elif status_val is not None:
+            vendor_data["is_active"] = str(status_val).strip().lower() == "active"
+        else:
+            vendor_data["is_active"] = True
         vendor = Vendor(**vendor_data)
         vendor = await self.vendor_repo.create(vendor)
         if user_id is not None:

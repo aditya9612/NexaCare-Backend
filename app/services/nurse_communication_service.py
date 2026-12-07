@@ -326,12 +326,10 @@ class NurseCommunicationService:
             raise NotFoundException("Emergency alert not found")
         return await self._build_alert_response(alert)
 
-    async def update_emergency_alert(
-        self,
-        alert_id: int,
-        data: EmergencyAlertUpdate,
-        user_id: int,
-    ) -> EmergencyAlertResponse:
+    async def _get_pending_emergency_alert(
+        self, alert_id: int, user_id: int, verb: str, pending_verb: str
+    ) -> EmergencyAlert:
+        """Fetch an emergency alert and ensure it is still pending before update or delete."""
         result = await self.db.execute(select(Nurse).where(Nurse.user_id == user_id))
         nurse = result.scalar_one_or_none()
         if nurse:
@@ -343,6 +341,25 @@ class NurseCommunicationService:
 
         if not alert:
             raise NotFoundException("Emergency alert not found")
+
+        status_norm = (alert.status or "").strip().lower()
+        if status_norm == "acknowledged":
+            raise BadRequestException(
+                f"Acknowledged emergency alerts cannot be {verb}; only pending alerts can be {pending_verb}"
+            )
+        if status_norm != "pending":
+            raise BadRequestException(f"Only pending emergency alerts can be {verb}")
+        return alert
+
+    async def update_emergency_alert(
+        self,
+        alert_id: int,
+        data: EmergencyAlertUpdate,
+        user_id: int,
+    ) -> EmergencyAlertResponse:
+        alert = await self._get_pending_emergency_alert(
+            alert_id, user_id, verb="modified", pending_verb="updated"
+        )
 
         if data.appointment_id is not None:
             appt = await self.db.get(Appointment, data.appointment_id)
@@ -487,26 +504,9 @@ class NurseCommunicationService:
         return await self._build_alert_response(alert)
 
     async def delete_emergency_alert(self, alert_id: int, user_id: int) -> None:
-        result = await self.db.execute(select(Nurse).where(Nurse.user_id == user_id))
-        nurse = result.scalar_one_or_none()
-        if nurse:
-            alert = await self.repo.get_emergency_alert_by_id(alert_id, nurse.id)
-            if not alert:
-                alert = await self.repo.get_emergency_alert(alert_id)
-        else:
-            alert = await self.repo.get_emergency_alert(alert_id)
-
-        if not alert:
-            raise NotFoundException("Emergency alert not found")
-
-        status_norm = (alert.status or "").strip().lower()
-        if status_norm == "acknowledged":
-            raise BadRequestException(
-                "Acknowledged emergency alerts cannot be deleted; only pending alerts can be deleted"
-            )
-        if status_norm != "pending":
-            raise BadRequestException("Only pending emergency alerts can be deleted")
-
+        alert = await self._get_pending_emergency_alert(
+            alert_id, user_id, verb="deleted", pending_verb="deleted"
+        )
         await self.repo.delete_emergency_alert(alert)
 
     async def _notify_emergency_channels(self, patient_id: int, message: str, appointment_id: int | None = None) -> None:

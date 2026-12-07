@@ -192,19 +192,42 @@ async def _seed_roles_and_permissions(session: AsyncSession) -> None:
     from app.models.role_model import Role, RolePermission
 
     role_names = list(UserRole.ALL)
-    
-    # Load existing roles
-    existing_roles_res = await session.execute(select(Role))
+    role_archetype_map = {
+        UserRole.DOCTOR: "DOCTOR",
+        UserRole.NURSE: "NURSE",
+        UserRole.RECEPTIONIST: "RECEPTIONIST",
+        UserRole.PHARMACIST: "PHARMACIST",
+        UserRole.LAB_TECHNICIAN: "LAB_TECHNICIAN",
+        UserRole.ACCOUNTANT: "ACCOUNTANT",
+        UserRole.HOSPITAL_ADMIN: "HOSPITAL_ADMIN",
+        UserRole.SUPER_ADMIN: "SUPER_ADMIN",
+        UserRole.PATIENT: "PATIENT",
+    }
+
+    # Load existing global/system roles
+    existing_roles_res = await session.execute(select(Role).where(Role.hospital_id.is_(None)))
     existing_roles = {r.name: r for r in existing_roles_res.scalars().all()}
-    
+
     roles = {}
     for name in role_names:
+        archetype = role_archetype_map.get(name)
         if name not in existing_roles:
-            role_obj = Role(name=name, description=f"{name} role")
+            role_obj = Role(
+                name=name,
+                description=f"{name} role",
+                hospital_id=None,
+                base_role_type=archetype,
+                is_system=True,
+            )
             session.add(role_obj)
             roles[name] = role_obj
         else:
-            roles[name] = existing_roles[name]
+            role_obj = existing_roles[name]
+            if not role_obj.is_system:
+                role_obj.is_system = True
+            if role_obj.base_role_type is None and archetype:
+                role_obj.base_role_type = archetype
+            roles[name] = role_obj
     await session.flush()
 
     resources = [

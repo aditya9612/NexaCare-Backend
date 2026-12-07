@@ -1,7 +1,7 @@
 from typing import List, Optional
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, UploadFile, Query, Form, Request, HTTPException
+from fastapi import APIRouter, Depends, File, Header, UploadFile, Query, Form, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
@@ -27,6 +27,7 @@ from app.schemas.patient_schema import (
     PatientFilterQuery,
     PatientDocumentCreate,
     PatientListResponse,
+    PatientBarcodeScanResponse,
 )
 from app.schemas.clinical_record_schema import ClinicalRecordResponse
 from app.services.patient_service import PatientService
@@ -365,6 +366,22 @@ async def export_patients(
         )
 
 
+@router.get("/barcode/{barcode_number}", response_model=APIResponse[PatientBarcodeScanResponse])
+async def get_patient_by_barcode(
+    barcode_number: str,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    data = await PatientService(db).get_by_barcode(
+        barcode_number,
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+    )
+    return APIResponse(message="Patient barcode scanned successfully", data=data)
+
+
 @router.get("/{patient_id}", response_model=APIResponse[PatientResponse])
 async def get_patient(
     patient_id: int,
@@ -374,6 +391,54 @@ async def get_patient(
 ):
     patient = await PatientService(db).get_by_id(patient_id, current_user=current_user)
     return APIResponse(message="Patient retrieved", data=patient)
+
+
+@router.get("/{patient_id}/barcode/image")
+async def get_patient_barcode_image(
+    patient_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    download: bool = Query(False, description="Set true to download as attachment"),
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    from fastapi.responses import Response
+
+    png_bytes, barcode_val = await PatientService(db).get_barcode_png(
+        patient_id,
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+    )
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f'{disposition}; filename="{barcode_val}.png"'},
+    )
+
+
+@router.get("/{patient_id}/id-card", include_in_schema=False)
+async def get_patient_id_card(
+    patient_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    download: bool = Query(False, description="Set true to download as attachment"),
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    from fastapi.responses import Response
+
+    pdf_bytes, barcode_val = await PatientService(db).generate_patient_id_card_pdf(
+        patient_id,
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+    )
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'{disposition}; filename="patient_id_card_{barcode_val}.pdf"'},
+    )
 
 
 @router.put(

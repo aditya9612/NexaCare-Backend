@@ -199,6 +199,20 @@ async def delete_permission(
     return APIResponse(message="Permission deleted", data=MessageResponse(message="Deleted"))
 
 
+def _resolve_rbac_assign_hospital_id(admin: User) -> int | None:
+    role_name = admin.role.name if admin.role else ""
+    base_type = getattr(admin.role, "base_role_type", None) if admin.role else None
+    is_super = (
+        role_name == UserRole.SUPER_ADMIN
+        or (base_type or "").upper().strip() == "SUPER_ADMIN"
+    )
+    if is_super:
+        return None
+    if admin.hospital_id is None:
+        raise ForbiddenException("Hospital context is required to assign role permissions.")
+    return admin.hospital_id
+
+
 @router.post("/role-permissions", response_model=APIResponse[RolePermissionResponse], status_code=201)
 async def assign_role_permission(
     data: RolePermissionCreate,
@@ -206,7 +220,7 @@ async def assign_role_permission(
     admin: AdminUser,
     _: User = Depends(require_permission("permissions", "assign")),
 ):
-    hospital_id = admin.hospital_id if admin.role and admin.role.name == UserRole.HOSPITAL_ADMIN else None
+    hospital_id = _resolve_rbac_assign_hospital_id(admin)
     rp = await RBACService(db).assign_permission(data, admin.id, hospital_id=hospital_id)
     return APIResponse(message="Permission assigned", data=rp)
 
@@ -228,7 +242,7 @@ async def assign_role_permission_path(
     admin: AdminUser,
     _: User = Depends(require_permission("permissions", "assign")),
 ):
-    hospital_id = admin.hospital_id if admin.role and admin.role.name == UserRole.HOSPITAL_ADMIN else None
+    hospital_id = _resolve_rbac_assign_hospital_id(admin)
     rp = await RBACService(db).assign_permission(data, admin.id, hospital_id=hospital_id)
     return APIResponse(message="Permission assigned to role successfully", data=rp)
 

@@ -204,9 +204,13 @@ class RBACService:
         role = await self.repo.get_role_by_id(data.role_id)
         if not role:
             raise NotFoundException("Role not found")
-        if role.is_system:
-            raise BadRequestException("Cannot assign permissions directly to immutable system roles. Use role overrides instead.")
-        if hospital_id and role.hospital_id != hospital_id:
+        if role.is_system or role.hospital_id is None:
+            if hospital_id is not None:
+                raise BadRequestException(
+                    "Cannot assign permissions directly to global/system roles. "
+                    "Create a hospital custom role via POST /api/v1/roles and assign permissions to it."
+                )
+        elif hospital_id is not None and role.hospital_id != hospital_id:
             raise ForbiddenException("Cannot assign permissions to another hospital's role.")
         perm = await self.repo.get_permission_by_id(data.permission_id)
         if not perm:

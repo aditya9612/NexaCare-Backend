@@ -288,58 +288,138 @@ class PublicService:
             raise
 
     async def quick_book_appointment(self, data: QuickBookingRequest) -> AppointmentResponse:
-        # 1. Lookup or create patient
-        patient = await self.patient_repo.get_by_phone(data.patient_phone)
-        if not patient:
-            parts = data.patient_name.split(maxsplit=1)
-            first_name = parts[0]
-            last_name = parts[1] if len(parts) > 1 else ""
-            patient = Patient(
-                patient_code=generate_mrn(),
-                first_name=first_name,
-                last_name=last_name,
-                phone=data.patient_phone,
-                status="active"
-            )
-            patient = await self.patient_repo.create(patient)
-        else:
-            from app.core.constants import PatientStatus
-            if patient.status == PatientStatus.INACTIVE:
-                raise BadRequestException(
-                    "Cannot create an appointment for an inactive patient. Please activate the patient before booking an appointment."
-                )
-            
-        # 2. Check doctor availability and conflict
+        from app.core.constants import AppointmentType, BookingSource, PatientStatus
+
+        # 1. Validate doctor and resolve hospital tenant
         doctor = await self.doctor_repo.get_by_id(data.doctor_id)
         if not doctor:
             raise NotFoundException("Doctor not found")
         status = (doctor.availability_status or "available").lower().strip()
         if status not in ("available", "busy"):
             raise ConflictException("Doctor is not available for appointments")
-            
-        # 3. Apply Dynamic Appointment Settings and Conflict Rules
+
+        req_hospital_id = data.hospital_id if (data.hospital_id is not None and data.hospital_id > 0) else None
+        if req_hospital_id is not None and doctor.hospital_id is not None and doctor.hospital_id != req_hospital_id:
+            raise BadRequestException("Doctor does not belong to the specified hospital")
+        effective_hospital_id = doctor.hospital_id if doctor.hospital_id is not None else req_hospital_id
+
+        # 2. Resolve department (fallback to doctor's department when omitted or 0)
+        effective_department_id = doctor.department_id
+        if data.department_id is not None and data.department_id > 0:
+            dept_stmt = select(Department).where(Department.department_id == data.department_id)
+            if effective_hospital_id is not None:
+                dept_stmt = dept_stmt.where(Department.hospital_id == effective_hospital_id)
+            dept_obj = (await self.db.execute(dept_stmt)).scalar_one_or_none()
+            if not dept_obj:
+                raise NotFoundException("Department not found")
+            effective_department_id = dept_obj.department_id
+
+        # 3. Convert UTC Z time to IST and validate future date/time
+        from datetime import timezone as _tz, timedelta as _td
+        ist_tz = _tz(_td(hours=5, minutes=30))
+        now_ist = datetime.now(ist_tz)
+        appt_date = data.appointment_date
+        appt_time = data.appointment_time
+        if appt_time is not None and appt_time.tzinfo is not None:
+            appt_dt_ist = datetime.combine(appt_date, appt_time).astimezone(ist_tz)
+            appt_date = appt_dt_ist.date()
+            appt_time = appt_dt_ist.time().replace(tzinfo=None)
+
+        if appt_date < now_ist.date():
+            raise BadRequestException("Cannot book an appointment for a past date")
+        if appt_date == now_ist.date() and appt_time is not None and appt_time.replace(tzinfo=None) < now_ist.time().replace(tzinfo=None):
+            raise BadRequestException("Cannot book an appointment for a past time slot today")
+
+        # 4. Lookup or create patient by patient_name + patient_mobile_number
+        entered_name = (data.patient_name or "").strip()
+        parts = entered_name.split(maxsplit=1)
+        first_name = parts[0]
+        last_name = parts[1] if len(parts) > 1 else ""
+        derived_dob = (
+            date(date.today().year - data.age, 1, 1)
+            if getattr(data, "age", None) and data.age > 0
+            else None
+        )
+
+        existing_by_phone = await self.patient_repo.get_by_phone(
+            data.patient_mobile_number, hospital_id=effective_hospital_id
+        )
+        if existing_by_phone:
+            existing_full_name = f"{existing_by_phone.first_name or ''} {existing_by_phone.last_name or ''}".strip().lower()
+            if existing_full_name == entered_name.lower():
+                patient = existing_by_phone
+            else:
+                patient = Patient(
+                    hospital_id=effective_hospital_id,
+                    patient_code=generate_mrn(),
+                    first_name=first_name,
+                    last_name=last_name,
+                    phone=data.patient_mobile_number,
+                    dob=derived_dob,
+                    guardian_patient_id=existing_by_phone.id,
+                    status="active",
+                )
+                patient = await self.patient_repo.create(patient)
+        else:
+            patient = Patient(
+                hospital_id=effective_hospital_id,
+                patient_code=generate_mrn(),
+                first_name=first_name,
+                last_name=last_name,
+                phone=data.patient_mobile_number,
+                dob=derived_dob,
+                status="active",
+            )
+            patient = await self.patient_repo.create(patient)
+
+        if patient.status == PatientStatus.INACTIVE:
+            raise BadRequestException(
+                "Cannot create an appointment for an inactive patient. Please activate the patient before booking an appointment."
+            )
+
+        # 5. Apply Dynamic Appointment Settings and Conflict Rules
         from app.services.booking_validation_service import BookingValidationService
         validation_service = BookingValidationService(self.db)
-        rules = await validation_service.validate(data.doctor_id, data.date, data.time_slot)
-            
-        # 3. Create appointment
-        token = await self.repo.get_next_token(data.doctor_id, data.date)
-        queue_tok = await self.repo.get_next_queue_token(data.date)
+        await validation_service.validate(data.doctor_id, appt_date, appt_time)
+
+        # 6. Create appointment in shared appointments table
+        token = await self.repo.get_next_token(data.doctor_id, appt_date)
+        queue_tok = await self.repo.get_next_queue_token(appt_date)
+
+        raw_source = data.booking_source.value if data.booking_source else None
+        resolved_source = (
+            raw_source
+            if raw_source in (BookingSource.AI_CHAT.value, BookingSource.AI_VOICE.value)
+            else BookingSource.PATIENT_PORTAL.value
+        )
+
         appointment = Appointment(
+            hospital_id=effective_hospital_id,
             appointment_number=generate_appointment_number(),
             patient_id=patient.id,
             doctor_id=data.doctor_id,
-            department_id=doctor.department_id,
-            appointment_date=data.date,
-            appointment_time=data.time_slot,
+            department_id=effective_department_id,
+            appointment_date=appt_date,
+            appointment_time=appt_time,
+            appointment_type=data.appointment_type or AppointmentType.OPD.value,
+            booking_source=resolved_source,
             symptoms=data.symptoms,
+            notes=data.notes,
+            consultation_type=data.consultation_type,
             token_number=token,
             queue_token=queue_tok,
             queue_status="WAITING",
+            reminder_sent=False,
             appointment_status=AppointmentStatus.PENDING,
         )
         appointment = await self.repo.create(appointment)
-        await self.audit_repo.create("create", "appointments", user_id=None, resource_id=str(appointment.id))
+        await self.audit_repo.create(
+            "create",
+            "appointments",
+            user_id=None,
+            resource_id=str(appointment.id),
+            hospital_id=effective_hospital_id,
+        )
         return AppointmentResponse.model_validate(appointment)
 
     async def analyze_symptoms(self, data: SymptomAnalysisRequest) -> SymptomAnalysisResponse:
@@ -515,6 +595,7 @@ class PublicService:
             token_number=token,
             queue_token=queue_tok,
             queue_status="WAITING",
+            reminder_sent=False,
             appointment_status=AppointmentStatus.PENDING,
         )
         appointment = await self.repo.create(appointment)

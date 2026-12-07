@@ -335,6 +335,9 @@ class PatientService:
 
         patient = Patient(patient_code=generate_mrn(), **patient_data_dict)
         patient = await self.repo.create(patient)
+        if not getattr(patient, "barcode_number", None):
+            from app.utils.barcode_utils import assign_patient_barcode
+            await assign_patient_barcode(self.db, patient)
 
         if consent_file:
             file_path = await save_upload_file(consent_file, settings.UPLOAD_DIR)
@@ -1129,3 +1132,166 @@ class PatientService:
 
             pdf_data = html_to_pdf(html_content)
             return pdf_data, "application/pdf"
+
+    @staticmethod
+    def _compute_age(dob: date | None) -> int | None:
+        if not dob:
+            return None
+        today = date.today()
+        return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+
+    @staticmethod
+    def _is_authorized_for_mobile(current_user) -> bool:
+        if not current_user or not getattr(current_user, "role", None):
+            return False
+        from app.core.constants import UserRole
+
+        role_name = (getattr(current_user.role, "name", None) or "").strip()
+        base_role = (getattr(current_user.role, "base_role_type", None) or "").strip()
+        role_norm = role_name.lower().replace("_", " ")
+        base_norm = base_role.lower().replace("_", " ")
+
+        allowed = {
+            UserRole.SUPER_ADMIN.lower(),
+            UserRole.HOSPITAL_ADMIN.lower(),
+            UserRole.DOCTOR.lower(),
+            UserRole.NURSE.lower(),
+            UserRole.RECEPTIONIST.lower(),
+            UserRole.PATIENT.lower(),
+        }
+        return role_norm in allowed or base_norm in allowed
+
+    async def get_by_barcode(
+        self,
+        barcode_number: str,
+        current_user=None,
+        hospital_id: int | None = None,
+    ):
+        from app.schemas.patient_schema import (
+            PatientBarcodeAdmissionResponse,
+            PatientBarcodeScanResponse,
+        )
+        from app.utils.barcode_utils import normalize_barcode
+
+        normalized = normalize_barcode(barcode_number)
+        resolved_hospital_id = self._resolve_tenant_hospital_id(current_user, hospital_id)
+
+        patient = await self.repo.get_by_barcode(normalized, hospital_id=resolved_hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
+        if allowed_patient_ids is not None and patient.id not in allowed_patient_ids:
+            raise NotFoundException("Patient not found")
+
+        adm_ctx = await self.repo.get_barcode_admission_context(patient)
+        adm_dict = adm_ctx.get("admission")
+        adm_model = PatientBarcodeAdmissionResponse(**adm_dict) if adm_dict else None
+
+        mobile = patient.phone if self._is_authorized_for_mobile(current_user) else None
+        full_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip()
+
+        await self.audit_repo.create(
+            "barcode_scan",
+            "patients",
+            user_id=getattr(current_user, "id", None),
+            resource_id=str(patient.id),
+        )
+
+        return PatientBarcodeScanResponse(
+            patient_id=patient.id,
+            patient_code=patient.patient_code,
+            barcode_number=patient.barcode_number or normalized,
+            patient_name=full_name,
+            age=self._compute_age(patient.dob),
+            gender=patient.gender,
+            mobile_number=mobile,
+            blood_group=patient.blood_group,
+            hospital_id=patient.hospital_id,
+            hospital_name=getattr(patient, "hospital_name", None),
+            registration_date=patient.created_at,
+            patient_status=patient.status,
+            current_admission_status=adm_ctx["current_admission_status"],
+            admission_id=adm_model.admission_id if adm_model else None,
+            admission_number=adm_model.admission_number if adm_model else None,
+            admission_date=adm_model.admission_date if adm_model else None,
+            department=adm_model.department if adm_model else None,
+            floor_name=adm_model.floor_name if adm_model else None,
+            ward_name=adm_model.ward_name if adm_model else None,
+            bed_number=adm_model.bed_number if adm_model else None,
+            assigned_doctor=adm_model.assigned_doctor if adm_model else None,
+            admission_status=adm_model.admission_status if adm_model else None,
+            admission=adm_model,
+        )
+
+    async def get_barcode_png(
+        self,
+        patient_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> tuple[bytes, str]:
+        from app.utils.barcode_utils import assign_patient_barcode, generate_code128_png_bytes
+
+        allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
+        if allowed_patient_ids is not None and patient_id not in allowed_patient_ids:
+            raise NotFoundException("Patient not found")
+
+        resolved_hospital_id = self._resolve_tenant_hospital_id(current_user, hospital_id)
+        patient = await self.repo.get_by_id(patient_id, hospital_id=resolved_hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        barcode_val = await assign_patient_barcode(self.db, patient)
+        png_bytes = generate_code128_png_bytes(barcode_val)
+        return png_bytes, barcode_val
+
+    async def generate_patient_id_card_pdf(
+        self,
+        patient_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> tuple[bytes, str]:
+        from jinja2 import Environment, FileSystemLoader
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.barcode_utils import assign_patient_barcode, generate_code128_data_uri
+        from app.utils.pdf_generator import html_to_pdf
+
+        allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
+        if allowed_patient_ids is not None and patient_id not in allowed_patient_ids:
+            raise NotFoundException("Patient not found")
+
+        resolved_hospital_id = self._resolve_tenant_hospital_id(current_user, hospital_id)
+        patient = await self.repo.get_by_id(patient_id, hospital_id=resolved_hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        barcode_val = await assign_patient_barcode(self.db, patient)
+        barcode_data_uri = generate_code128_data_uri(barcode_val)
+
+        target_branding_hospital_id = resolved_hospital_id or patient.hospital_id
+        branding = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=target_branding_hospital_id
+        )
+
+        age = self._compute_age(patient.dob)
+        age_display = f"{age} yrs" if age is not None else "N/A"
+        reg_date = patient.created_at.strftime("%Y-%m-%d") if patient.created_at else "N/A"
+        patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip()
+
+        env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = env.get_template("patient_id_card_template.html")
+        html_content = template.render(
+            hospital_name=branding.hospital_name or "NexaCare Hospital",
+            hospital_contact=branding.contact_line,
+            hospital_logo=branding.logo_data_uri,
+            patient_name=patient_name,
+            barcode_number=barcode_val,
+            patient_code=patient.patient_code,
+            age_display=age_display,
+            gender_display=patient.gender or "N/A",
+            blood_group_display=patient.blood_group or "N/A",
+            registration_date_display=reg_date,
+            barcode_data_uri=barcode_data_uri,
+        )
+        pdf_bytes = html_to_pdf(html_content)
+        return pdf_bytes, barcode_val

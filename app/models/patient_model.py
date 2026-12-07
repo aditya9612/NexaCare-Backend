@@ -15,6 +15,7 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
         ForeignKey("hospitals.id", ondelete="SET NULL"), nullable=True, index=True
     )
     patient_code: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    barcode_number: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     first_name: Mapped[str] = mapped_column(String(100), index=True)
     last_name: Mapped[str] = mapped_column(String(100), index=True)

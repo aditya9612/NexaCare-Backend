@@ -952,7 +952,9 @@ class PatientService:
             ws.row_dimensions[4].height = 12
 
             # Row 1: Hospital Name
-            ws.cell(row=1, column=1, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital")).font = Font(size=14, bold=True, color="2563EB")
+            c1 = ws.cell(row=1, column=1, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital"))
+            c1.font = Font(size=14, bold=True, color="2563EB")
+            c1.alignment = Alignment(horizontal="left", vertical="center")
 
             # Row 2: Hospital Address + Phone + Email
             sub_info = []
@@ -962,13 +964,22 @@ class PatientService:
                 sub_info.append(f"Phone: {hospital_phone}")
             if hospital_email:
                 sub_info.append(f"Contact: {hospital_email}")
-            ws.cell(row=2, column=1, value=" | ".join(sub_info) if sub_info else "Patient Management System").font = Font(size=9, italic=True, color="475569")
+            c2 = ws.cell(row=2, column=1, value=" | ".join(sub_info) if sub_info else "Patient Management System")
+            c2.font = Font(size=9, italic=True, color="475569")
+            c2.alignment = Alignment(horizontal="left", vertical="center")
 
             # Row 3: Patients Report + Generated timestamp
             gen_time = datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
-            ws.cell(row=3, column=1, value=f"PATIENTS REPORT  |  Total Records: {len(patients)}  |  Generated At: {gen_time}").font = Font(size=10, bold=True, color="1E293B")
+            c3 = ws.cell(row=3, column=1, value=f"PATIENTS REPORT  |  Total Records: {len(patients)}  |  Generated At: {gen_time}")
+            c3.font = Font(size=10, bold=True, color="1E293B")
+            c3.alignment = Alignment(horizontal="left", vertical="center")
 
-            # Embed logo if available (preserve aspect ratio and anchor neatly in top header)
+            # Merge header text across A-M (cols 1-13) so it never overlaps the logo in N-P (cols 14-16)
+            ws.merge_cells("A1:M1")
+            ws.merge_cells("A2:M2")
+            ws.merge_cells("A3:M3")
+
+            # Embed logo if available (preserve aspect ratio and anchor neatly in top-right header area)
             if hospital_logo and os.path.exists(hospital_logo):
                 try:
                     from openpyxl.drawing.image import Image
@@ -983,7 +994,7 @@ class PatientService:
                     else:
                         img.width = 140
                         img.height = 70
-                    ws.add_image(img, "J1")
+                    ws.add_image(img, "N1")
                 except Exception:
                     pass
 
@@ -1054,10 +1065,10 @@ class PatientService:
                     else:
                         max_len = max(max_len, len(val_str))
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
-            ws.column_dimensions["I"].width = 30  # Full Address
-            ws.column_dimensions["H"].width = 25  # Email
-            ws.column_dimensions["J"].width = 22  # Emergency Contact
-            ws.column_dimensions["K"].width = 20  # Diagnosis
+            ws.column_dimensions["J"].width = 25  # Email
+            ws.column_dimensions["K"].width = 30  # Full Address
+            ws.column_dimensions["L"].width = 22  # Emergency Contact
+            ws.column_dimensions["M"].width = 20  # Diagnosis
 
             # Configure print footer
             h_name = hospital_name or "NexaCare Hospital"

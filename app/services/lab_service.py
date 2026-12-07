@@ -514,10 +514,21 @@ class LabService:
                 from app.models.staff_model import Staff
                 from app.models.user_model import User
                 from app.services.notification_service import NotificationService
-                from sqlalchemy import func, select
+                from sqlalchemy import func, or_, select
 
                 test_name = test.test_name if test and test.test_name else "Lab Test"
                 tech_users = []
+                tech_role_filter = or_(
+                    func.lower(Role.name).in_([
+                        "lab technician",
+                        "lab_technician",
+                        "lab-technician",
+                        "labtech",
+                        "lab user",
+                        "lab_user",
+                    ]),
+                    func.upper(Role.base_role_type) == "LAB_TECHNICIAN",
+                )
 
                 if order.department_id is not None:
                     # Strictly target active technicians belonging to the specified department
@@ -528,7 +539,7 @@ class LabService:
                         .where(
                             User.hospital_id == order.hospital_id,
                             User.is_active.is_(True),
-                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            tech_role_filter,
                             Staff.department_id == order.department_id,
                             Staff.hospital_id == order.hospital_id,
                             Staff.status == 1,
@@ -546,7 +557,7 @@ class LabService:
                         .where(
                             User.hospital_id == order.hospital_id,
                             User.is_active.is_(True),
-                            func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                            tech_role_filter,
                             Staff.hospital_id == order.hospital_id,
                             Staff.department_id.is_(None),
                             Staff.status == 1,
@@ -563,7 +574,7 @@ class LabService:
                             .where(
                                 User.hospital_id == order.hospital_id,
                                 User.is_active.is_(True),
-                                func.lower(Role.name).in_(["lab technician", "lab_technician", "lab-technician", "labtech"]),
+                                tech_role_filter,
                             )
                         )
                         fallback_res = await self.db.execute(tech_fallback_stmt)
@@ -1308,6 +1319,8 @@ class LabService:
             "hospital_email": hospital_email,
             "hospital_website": hospital_website,
             "hospital_logo": pdf_logo_src,
+            "is_nabh_accredited": branding.is_nabh_accredited,
+            "accreditation_logo_data_uri": branding.accreditation_logo_data_uri,
             "order_number": order.order_number,
             "report_number": report.report_number,
             "status": report.status,
@@ -1318,6 +1331,9 @@ class LabService:
             "patient_dob": str(patient.dob) if patient and patient.dob else "Unknown",
             "doctor_name": doc_display_name,
             "doctor_code": doctor.doctor_code if doctor else "",
+            "doctor_specialization": (getattr(doctor, "specialization", None) or "").strip() if doctor else "",
+            "doctor_qualification": (getattr(doctor, "qualification", None) or "").strip() if doctor else "",
+            "doctor_license": (getattr(doctor, "license_number", None) or "").strip() if doctor else "",
             "test_name": order.lab_test.test_name if order.lab_test else "Unknown",
             "test_category": order.lab_test.category if order.lab_test else "Unknown",
             "sample_type": order.lab_test.sample_type if order.lab_test else "Blood",
@@ -1664,6 +1680,16 @@ class LabService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch doctor notification on technician verification: %s", exc)
 
+        await self._notify_report_technicians_safe(
+            report=report,
+            hospital_id=hospital_id or getattr(order, "hospital_id", None),
+            title="Lab Report Technician Verified",
+            message=f"Lab report {report.report_number} has been verified by technician and sent for doctor approval.",
+            notification_type="LAB_REPORT_TECHNICIAN_VERIFIED",
+            priority="NORMAL",
+            include_report_actors=True,
+        )
+
         return LabReportResponse.model_validate(report)
 
     async def verify_by_doctor(
@@ -1782,9 +1808,13 @@ class LabService:
         if not data.approved:
             report_num = report.report_number or f"#{report.id}"
             remark_text = data.doctor_remarks or "No specific remarks provided."
+            reject_hid = hospital_id
+            if reject_hid is None and getattr(report, "test_order_id", None):
+                order_for_hid = await self.order_repo.get_by_id(report.test_order_id)
+                reject_hid = getattr(order_for_hid, "hospital_id", None) if order_for_hid else None
             await self._notify_report_technicians_safe(
                 report=report,
-                hospital_id=hospital_id,
+                hospital_id=reject_hid,
                 title="Lab Report Rejected by Doctor",
                 message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
                 notification_type="LAB_REPORT_REJECTED",
@@ -1839,9 +1869,13 @@ class LabService:
         if report:
             report_num = report.report_number or f"#{report.id}"
             remark_text = data.remarks or "No specific remarks provided."
+            reject_hid = hospital_id
+            if reject_hid is None and getattr(report, "test_order_id", None):
+                order_for_hid = await self.order_repo.get_by_id(report.test_order_id)
+                reject_hid = getattr(order_for_hid, "hospital_id", None) if order_for_hid else None
             await self._notify_report_technicians_safe(
                 report=report,
-                hospital_id=hospital_id,
+                hospital_id=reject_hid,
                 title="Lab Report Rejected by Doctor",
                 message=f"Lab report {report_num} was rejected by doctor. Remarks: {remark_text}",
                 notification_type="LAB_REPORT_REJECTED",
@@ -2329,6 +2363,16 @@ class LabService:
             user_id=current_user.id,
             resource_id=str(extraction.id),
             details=f"Approved OCR extraction ID {extraction.id}. Generated {len(created_results)} test_results and Report ID {report.id}."
+        )
+
+        await self._notify_report_technicians_safe(
+            report=report,
+            hospital_id=target_hospital_id or getattr(order, "hospital_id", None),
+            title="Lab Report Created",
+            message=f"Lab report {report.report_number} has been created (Draft) from OCR extraction and is ready for technician verification.",
+            notification_type="LAB_REPORT_CREATED",
+            priority="NORMAL",
+            include_report_actors=False,
         )
 
         return {
@@ -2929,7 +2973,7 @@ class LabService:
             default.DEFAULT_FONT["dejavusans-oblique"] = "DejaVuSans"
             default.DEFAULT_FONT["dejavusans-boldoblique"] = "DejaVuSans"
 
-            env = Environment(loader=FileSystemLoader("app/templates"))
+            env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
             template = env.get_template("lab_orders_export_template.html")
 
             def wrap_unbroken_text(text: str, max_chars: int = 12) -> str:
@@ -2980,6 +3024,8 @@ class LabService:
                 hospital_website=branding.hospital_website,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Lab Orders Report",
                 total_records=len(orders),
             )

@@ -572,7 +572,13 @@ class InventoryService:
             raise NotFoundException("Stock transaction not found")
         return self._to_transaction_response(transaction)
 
-    async def update_transaction(self, transaction_id: int, data: StockTransactionUpdate, user_id: int) -> StockTransactionResponse:
+    async def update_transaction(
+        self,
+        transaction_id: int,
+        data: StockTransactionUpdate,
+        user_id: int,
+        hospital_id: int | None = None,
+    ) -> StockTransactionResponse:
         raise BadRequestException("Stock transactions are immutable and cannot be updated.")
 
     async def delete_stock_transaction(self, transaction_id: int, user_id: int) -> None:
@@ -1032,6 +1038,8 @@ class InventoryService:
                 hospital_website=branding.hospital_website,
                 logo_data_uri=branding.logo_data_uri,
                 logo_base64=branding.logo_base64,
+                is_nabh_accredited=branding.is_nabh_accredited,
+                accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
                 report_title="Inventory Items Report",
                 total_records=len(items),
             )

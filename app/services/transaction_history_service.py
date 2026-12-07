@@ -70,6 +70,25 @@ class TransactionHistoryService:
         )
         tx_history = await self.repo.create(tx_history)
         await self.audit_repo.create("create", "transaction_history", user_id=user_id, resource_id=str(tx_history.id))
+
+        try:
+            from app.services.notification_service import NotificationService
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=hospital_id,
+                title=f"Transaction Recorded ({tx_history.event_type})",
+                message=f"Transaction {tx_history.reference_no} of ₹{tx_history.amount:,.2f} recorded.",
+                notification_type="TRANSACTION_RECORDED",
+                reference_type="TRANSACTION_HISTORY",
+                reference_id=tx_history.id,
+                priority="NORMAL",
+            )
+        except Exception as notif_exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to dispatch transaction history notification to accountants: %s",
+                notif_exc,
+            )
+
         return TransactionHistoryResponse.model_validate(tx_history)
 
     async def create_event(

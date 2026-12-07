@@ -14,6 +14,7 @@ from app.api.v1.routes import (
     expense_routes,
     inventory_routes,
     lab_routes,
+    letterhead_routes,
     nurse_routes,
     patient_routes,
     pharmacy_routes,
@@ -65,6 +66,7 @@ api_router.include_router(nurse_routes.router, prefix="/nurses", tags=["Nurses"]
 api_router.include_router(nurse_routes.singular_router, prefix="/nurse", tags=["Nurses"])
 api_router.include_router(staff_routes.router, prefix="/staff", tags=["Staff"])
 api_router.include_router(pharmacy_routes.router, prefix="/pharmacy", tags=["Pharmacy"])
+api_router.include_router(letterhead_routes.router, prefix="/letterhead", tags=["Pharmacy"])
 api_router.include_router(lab_routes.router, prefix="/lab", tags=["Lab"])
 api_router.include_router(lab_dashboard_routes.router, prefix="/lab/dashboard", tags=["Lab Dashboard"])
 api_router.include_router(billing_routes.router, prefix="/billing", tags=["Billing"]) 

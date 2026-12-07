@@ -1,3 +1,5 @@
+import asyncio
+from datetime import datetime, timezone
 from enum import Enum
 from fastapi import APIRouter, Depends, File, Form, Header, UploadFile, Query, Response, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -554,6 +556,9 @@ async def delete_lab_report(
     )
 
 
+_LAB_REPORT_GEN_LOCKS: dict[int, asyncio.Lock] = {}
+
+
 @router.get("/reports/{report_id}/download")
 async def download_lab_report(
     report_id: int,
@@ -588,21 +593,38 @@ async def download_lab_report(
             return os.path.join("app", p)
         return p
 
-    disk_path = resolve_disk_path(report.report_path)
-    need_generation = False
-    if not disk_path or not report.report_path.endswith(".pdf") or not os.path.exists(disk_path):
-        need_generation = True
-        
-    if need_generation:
-        from app.repositories.lab_repository import TestOrderRepository
-        order = await TestOrderRepository(db).get_by_id(report.test_order_id, hospital_id=hospital_id)
-        if not order:
-            raise NotFoundException("Associated test order not found")
+    def _needs_regeneration(candidate_path: str | None) -> bool:
+        if not candidate_path or not (report.report_path or "").endswith(".pdf"):
+            return True
+        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
+            return True
+        pdf_mtime = os.path.getmtime(candidate_path)
+        template_path = os.path.join("app", "templates", "report_template.html")
+        if os.path.isfile(template_path) and os.path.getmtime(template_path) > pdf_mtime:
+            return True
+        updated_at = getattr(report, "updated_at", None)
+        if isinstance(updated_at, datetime):
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=timezone.utc)
+            if updated_at.timestamp() > pdf_mtime:
+                return True
+        return False
 
-        path = await LabService(db)._generate_report_pdf(report, order)
-        report.report_path = path
-        await LabReportRepository(db).update(report)
-        disk_path = resolve_disk_path(report.report_path)
+    disk_path = resolve_disk_path(report.report_path)
+    if _needs_regeneration(disk_path):
+        lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
+        async with lock:
+            disk_path = resolve_disk_path(report.report_path)
+            if _needs_regeneration(disk_path):
+                from app.repositories.lab_repository import TestOrderRepository
+                order = await TestOrderRepository(db).get_by_id(report.test_order_id, hospital_id=hospital_id)
+                if not order:
+                    raise NotFoundException("Associated test order not found")
+
+                path = await LabService(db)._generate_report_pdf(report, order)
+                report.report_path = path
+                await LabReportRepository(db).update(report)
+                disk_path = resolve_disk_path(report.report_path)
     if not disk_path or not os.path.exists(disk_path):
         raise NotFoundException("Report PDF file not found")
 
@@ -610,6 +632,11 @@ async def download_lab_report(
         disk_path,
         media_type="application/pdf",
         filename=f"lab_report_{report_id}.pdf",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 # --- Analytics ---

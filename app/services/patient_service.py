@@ -168,6 +168,7 @@ class PatientService:
         blood_group: str | None = None,
         gender: str | None = None,
         search: str | None = None,
+        referred_by_id: int | None = None,
         current_user = None,
     ):
         if start_date and end_date and start_date > end_date:
@@ -236,6 +237,7 @@ class PatientService:
             blood_group=blood_group,
             gender=gender,
             search=search,
+            referred_by_id=referred_by_id,
         )
         total = await self.repo.count_all(
             start_date=start_date,
@@ -248,6 +250,7 @@ class PatientService:
             blood_group=blood_group,
             gender=gender,
             search=search,
+            referred_by_id=referred_by_id,
         )
         
         patient_responses = [PatientResponse.model_validate(p) for p in items]
@@ -329,15 +332,26 @@ class PatientService:
             if matched_user:
                 user_match_id = matched_user.id
 
-        patient_data_dict = data.model_dump()
+        from app.services.referrer_service import ReferrerService
+
+        referred_by_id = await ReferrerService(self.db).resolve_for_patient(
+            hospital_id,
+            referred_by_id=data.referred_by_id,
+            referred_by=data.referred_by,
+        )
+
+        patient_data_dict = data.model_dump(exclude={"referred_by", "referred_by_id"})
         patient_data_dict["user_id"] = user_match_id
         patient_data_dict["hospital_id"] = hospital_id
+        patient_data_dict["referred_by_id"] = referred_by_id
 
         patient = Patient(patient_code=generate_mrn(), **patient_data_dict)
         patient = await self.repo.create(patient)
         if not getattr(patient, "barcode_number", None):
             from app.utils.barcode_utils import assign_patient_barcode
             await assign_patient_barcode(self.db, patient)
+        if referred_by_id:
+            await self.db.refresh(patient, attribute_names=["referrer"])
 
         if consent_file:
             file_path = await save_upload_file(consent_file, settings.UPLOAD_DIR)
@@ -377,9 +391,20 @@ class PatientService:
             if existing_email:
                 raise ConflictException("Patient with this email already exists")
 
-        for key, value in data.model_dump(exclude_unset=True).items():
+        payload = data.model_dump(exclude_unset=True, exclude={"referred_by"})
+        if "referred_by_id" in payload or data.referred_by is not None:
+            from app.services.referrer_service import ReferrerService
+
+            payload["referred_by_id"] = await ReferrerService(self.db).resolve_for_patient(
+                target_hospital_id or patient.hospital_id,
+                referred_by_id=payload.get("referred_by_id"),
+                referred_by=data.referred_by,
+            )
+        for key, value in payload.items():
             setattr(patient, key, value)
         patient = await self.repo.update(patient)
+        if patient.referred_by_id:
+            await self.db.refresh(patient, attribute_names=["referrer"])
         await self.audit_repo.create("update", "patients", user_id=user_id, resource_id=str(patient.id))
         return PatientResponse.model_validate(patient)
 

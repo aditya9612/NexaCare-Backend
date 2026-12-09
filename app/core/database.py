@@ -79,6 +79,7 @@ async def init_db():
         lab_model,
         nurse_model,
         patient_model,
+        referrer_model,
         permission_model,
         pharmacy_model,
         refresh_token_model,
@@ -163,6 +164,29 @@ async def init_db():
                     CONSTRAINT fk_lab_share_patient FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE,
                     CONSTRAINT fk_lab_share_user FOREIGN KEY (shared_by) REFERENCES users(id) ON DELETE SET NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
+                """CREATE TABLE IF NOT EXISTS referrers (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    hospital_id INT NOT NULL,
+                    name VARCHAR(255) NOT NULL,
+                    phone VARCHAR(20) NULL,
+                    phone_key VARCHAR(10) NULL,
+                    type VARCHAR(20) NOT NULL DEFAULT 'OTHER',
+                    internal_doctor_id INT NULL,
+                    notes TEXT NULL,
+                    is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+                    deleted_at DATETIME NULL,
+                    created_at DATETIME NULL,
+                    updated_at DATETIME NULL,
+                    UNIQUE KEY uq_referrers_hospital_phone_key (hospital_id, phone_key),
+                    UNIQUE KEY uq_referrers_hospital_doctor (hospital_id, internal_doctor_id),
+                    KEY ix_referrers_hospital_id (hospital_id),
+                    KEY ix_referrers_name (name),
+                    KEY ix_referrers_phone_key (phone_key),
+                    KEY ix_referrers_type (type)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
+                "ALTER TABLE patients ADD COLUMN referred_by_id INT NULL",
+                "ALTER TABLE patients ADD COLUMN referral_notes TEXT NULL",
+                "ALTER TABLE patients ADD INDEX ix_patients_referred_by_id (referred_by_id)",
             ]:
                 try:
                     await session.execute(text(col_stmt))

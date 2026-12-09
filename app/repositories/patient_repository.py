@@ -148,6 +148,174 @@ class PatientRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_barcode(self, barcode_number: str, hospital_id: int | None = None) -> Patient | None:
+        result = await self.db.execute(
+            self._base_query(hospital_id=hospital_id)
+            .options(selectinload(Patient.hospital))
+            .where(func.upper(Patient.barcode_number) == barcode_number.strip().upper())
+        )
+        return result.scalar_one_or_none()
+
+    async def get_barcode_admission_context(self, patient: Patient) -> dict:
+        """
+        Resolve active admission, latest discharge state, and current Floor/Room(Ward)/Bed
+        using existing Appointment, Bed, Room, Floor, Discharge, Department, and Doctor models.
+        """
+        from sqlalchemy import desc
+        from app.core.constants import AdmissionStatus, BedStatus
+        from app.models.bed_allocation_model import Bed, Floor, Room
+        from app.models.discharge_model import Discharge
+
+        appt_base = (
+            select(Appointment)
+            .options(selectinload(Appointment.doctor), selectinload(Appointment.department))
+            .where(Appointment.patient_id == patient.id)
+        )
+        if patient.hospital_id is not None:
+            appt_base = appt_base.where(
+                or_(Appointment.hospital_id == patient.hospital_id, Appointment.hospital_id.is_(None))
+            )
+
+        # 1. Prefer explicitly ADMITTED appointment
+        active_appt_res = await self.db.execute(
+            appt_base.where(
+                func.lower(func.coalesce(Appointment.admission_status, "")) == AdmissionStatus.ADMITTED.lower()
+            )
+            .order_by(desc(Appointment.id))
+            .limit(1)
+        )
+        active_appt = active_appt_res.scalar_one_or_none()
+
+        # 2. Check latest admission/IPD appointment overall
+        latest_adm_res = await self.db.execute(
+            appt_base.where(
+                or_(
+                    Appointment.admission_status.is_not(None),
+                    Appointment.admission_number.is_not(None),
+                    func.upper(func.coalesce(Appointment.appointment_type, "")) == "IPD",
+                )
+            )
+            .order_by(desc(Appointment.id))
+            .limit(1)
+        )
+        latest_adm_appt = latest_adm_res.scalar_one_or_none()
+
+        # 3. Check latest discharge record
+        disc_stmt = (
+            select(Discharge)
+            .options(
+                selectinload(Discharge.doctor),
+                selectinload(Discharge.appointment).selectinload(Appointment.doctor),
+                selectinload(Discharge.appointment).selectinload(Appointment.department),
+            )
+            .where(Discharge.patient_id == patient.id)
+        )
+        if patient.hospital_id is not None:
+            disc_stmt = disc_stmt.where(
+                or_(Discharge.hospital_id == patient.hospital_id, Discharge.hospital_id.is_(None))
+            )
+        latest_discharge = (await self.db.execute(disc_stmt.order_by(desc(Discharge.id)).limit(1))).scalar_one_or_none()
+
+        def _doctor_name(doc) -> str | None:
+            if not doc:
+                return None
+            full = f"{getattr(doc, 'first_name', '') or ''} {getattr(doc, 'last_name', '') or ''}".strip()
+            return f"Dr. {full}" if full else None
+
+        def _dept_name(dept) -> str | None:
+            if not dept:
+                return None
+            return getattr(dept, "department_name", None) or getattr(dept, "name", None)
+
+        # Validate if active_appt was already finalized as DISCHARGED in Discharge table
+        if active_appt and latest_discharge and latest_discharge.appointment_id == active_appt.id:
+            if str(latest_discharge.discharge_status or "").upper() == "DISCHARGED":
+                active_appt = None
+
+        if active_appt:
+            # Query ONLY currently Occupied/Reserved bed assigned to this patient
+            bed_stmt = (
+                select(Bed, Room, Floor)
+                .join(Room, Room.id == Bed.room_id)
+                .join(Floor, Floor.id == Room.floor_id)
+                .where(
+                    Bed.patient_id == patient.id,
+                    Bed.status.in_([BedStatus.OCCUPIED.value, BedStatus.RESERVED.value]),
+                )
+            )
+            if patient.hospital_id is not None:
+                bed_stmt = bed_stmt.where(
+                    or_(Bed.hospital_id == patient.hospital_id, Bed.hospital_id.is_(None))
+                )
+            bed_row = (await self.db.execute(bed_stmt.limit(1))).first()
+            bed, room, floor = bed_row if bed_row else (None, None, None)
+
+            adm_dt = None
+            if bed and bed.admission_date:
+                adm_dt = bed.admission_date
+            elif active_appt.check_in_time:
+                adm_dt = active_appt.check_in_time
+            elif active_appt.appointment_date:
+                adm_dt = active_appt.appointment_date
+
+            return {
+                "current_admission_status": "ADMITTED",
+                "admission": {
+                    "admission_id": active_appt.id,
+                    "admission_number": active_appt.admission_number,
+                    "admission_date": adm_dt,
+                    "department": _dept_name(active_appt.department),
+                    "floor_name": floor.name if floor else None,
+                    "ward_name": room.name if room else None,
+                    "bed_number": bed.name if bed else None,
+                    "assigned_doctor": _doctor_name(active_appt.doctor),
+                    "admission_status": active_appt.admission_status or AdmissionStatus.ADMITTED,
+                },
+            }
+
+        # Check discharged state (either latest admission appointment or matching latest discharge record)
+        is_appt_discharged = bool(
+            latest_adm_appt
+            and str(latest_adm_appt.admission_status or "").strip().lower() == AdmissionStatus.DISCHARGED.lower()
+        )
+        is_disc_discharged = bool(
+            latest_discharge
+            and str(latest_discharge.discharge_status or "").strip().upper() == "DISCHARGED"
+            and (
+                not latest_adm_appt
+                or not latest_discharge.appointment_id
+                or latest_discharge.appointment_id >= latest_adm_appt.id
+            )
+        )
+        if is_appt_discharged or is_disc_discharged:
+            ref_appt = latest_adm_appt or (latest_discharge.appointment if latest_discharge else None)
+            ref_doc = (ref_appt.doctor if ref_appt else None) or (latest_discharge.doctor if latest_discharge else None)
+            ref_dept = ref_appt.department if ref_appt else None
+            adm_dt = (
+                latest_discharge.admission_date
+                if latest_discharge and latest_discharge.admission_date
+                else (ref_appt.appointment_date if ref_appt else None)
+            )
+            return {
+                "current_admission_status": "DISCHARGED",
+                "admission": {
+                    "admission_id": ref_appt.id if ref_appt else (latest_discharge.appointment_id if latest_discharge else None),
+                    "admission_number": ref_appt.admission_number if ref_appt else None,
+                    "admission_date": adm_dt,
+                    "department": _dept_name(ref_dept),
+                    "floor_name": None,
+                    "ward_name": None,
+                    "bed_number": None,
+                    "assigned_doctor": _doctor_name(ref_doc),
+                    "admission_status": "DISCHARGED",
+                },
+            }
+
+        return {
+            "current_admission_status": "NOT_ADMITTED",
+            "admission": None,
+        }
+
     async def get_by_phone(self, phone: str, hospital_id: int | None = None) -> Patient | None:
         from app.utils.phone_utils import indian_mobile_last10
 
@@ -216,6 +384,7 @@ class PatientRepository:
             func.lower(Patient.first_name).like(pattern),
             func.lower(Patient.last_name).like(pattern),
             func.lower(Patient.patient_code).like(pattern),
+            func.lower(func.coalesce(Patient.barcode_number, "")).like(pattern),
             func.lower(cast(Patient.phone, String)).like(pattern),
             func.lower(cast(Patient.email, String)).like(pattern),
             concat_name.like(pattern),
@@ -486,8 +655,11 @@ class PatientRepository:
         }
 
     async def create(self, patient: Patient) -> Patient:
+        from app.utils.barcode_utils import assign_patient_barcode
+
         self.db.add(patient)
         await self.db.flush()
+        await assign_patient_barcode(self.db, patient)
         await self.db.refresh(patient)
         return patient
 

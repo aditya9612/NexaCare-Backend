@@ -494,6 +494,7 @@ class PatientResponseBase(BaseSchema):
     hospital_id: int | None = None
     hospital_name: str | None = None
     patient_code: str
+    barcode_number: str | None = None
     first_name: str
     last_name: str
     gender: str | None
@@ -712,5 +713,43 @@ class PatientListResponse(BaseSchema):
     ipd: int = 0
     opd: int = 0
     today_discharge: int = 0
+
+
+class PatientBarcodeAdmissionResponse(BaseSchema):
+    admission_id: int | None = None
+    admission_number: str | None = None
+    admission_date: datetime | date | None = None
+    department: str | None = None
+    floor_name: str | None = None
+    ward_name: str | None = None
+    bed_number: str | None = None
+    assigned_doctor: str | None = None
+    admission_status: str | None = None
+
+
+class PatientBarcodeScanResponse(BaseSchema):
+    patient_id: int
+    patient_code: str
+    barcode_number: str
+    patient_name: str
+    age: int | None = None
+    gender: str | None = None
+    mobile_number: str | None = None
+    blood_group: str | None = None
+    hospital_id: int | None = None
+    hospital_name: str | None = None
+    registration_date: datetime | None = None
+    patient_status: str
+    current_admission_status: str  # ADMITTED | NOT_ADMITTED | DISCHARGED
+    admission_id: int | None = None
+    admission_number: str | None = None
+    admission_date: datetime | date | None = None
+    department: str | None = None
+    floor_name: str | None = None
+    ward_name: str | None = None
+    bed_number: str | None = None
+    assigned_doctor: str | None = None
+    admission_status: str | None = None
+    admission: PatientBarcodeAdmissionResponse | None = None
 
 

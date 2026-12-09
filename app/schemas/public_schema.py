@@ -1,7 +1,12 @@
 from datetime import date, time
-from typing import List, Optional
-from pydantic import Field, field_validator
+from typing import Any, List, Optional
+from pydantic import Field, field_validator, model_validator
 
+from app.core.constants import BookingSource
+from app.schemas.appointment_schema import (
+    normalize_and_validate_appointment_type,
+    normalize_booking_source_value,
+)
 from app.schemas.common_schema import BaseSchema
 
 
@@ -45,24 +50,94 @@ class PublicDoctorResponse(BaseSchema):
 
 class QuickBookingRequest(BaseSchema):
     patient_name: str
-    patient_phone: str
+    patient_mobile_number: Optional[str] = None
+    age: Optional[int] = Field(None, ge=0, le=150)
     doctor_id: int
-    date: date
-    time_slot: time
+    department_id: Optional[int] = None
+    appointment_date: Optional[date] = None
+    appointment_time: Optional[time] = None
+    appointment_type: Optional[str] = None
+    booking_source: Optional[BookingSource] = Field(
+        default=None,
+        description="Booking channel: admin, staff, doctor, patient_portal, ai_chat, or ai_voice",
+    )
     symptoms: Optional[str] = None
+    notes: Optional[str] = None
+    consultation_type: Optional[str] = None
+    admission_status: Optional[str] = None
+    admission_recommended: Optional[bool] = False
+    admission_reason: Optional[str] = None
+    expected_los: Optional[int] = None
+    recommended_ward: Optional[str] = None
+    hospital_id: Optional[int] = None
+    bed_id: Optional[int] = Field(None, ge=0, description="Accepted for payload compatibility; bed allocation requires staff authentication")
+    triage_level: Optional[int] = Field(None, ge=1, le=5, description="ESI 1 (Resuscitation) to 5 (Non-Urgent)")
+    triage_notes: Optional[str] = None
+    disposition: Optional[str] = None
+    referred_to: Optional[str] = None
+    referral_reason: Optional[str] = None
 
-    @field_validator("date")
+    @model_validator(mode="before")
     @classmethod
-    def validate_date_not_in_past(cls, value: date) -> date:
-        if value < date.today():
-            raise ValueError("Appointment date cannot be in the past")
+    def map_legacy_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            payload = dict(data)
+            if payload.get("appointment_date") is None and payload.get("date") is not None:
+                payload["appointment_date"] = payload["date"]
+            if payload.get("appointment_time") is None and payload.get("time_slot") is not None:
+                payload["appointment_time"] = payload["time_slot"]
+            if payload.get("patient_mobile_number") is None and payload.get("patient_phone") is not None:
+                payload["patient_mobile_number"] = payload["patient_phone"]
+            return payload
+        return data
+
+    @field_validator("appointment_type", mode="before")
+    @classmethod
+    def validate_type(cls, v: Any) -> Any:
+        return normalize_and_validate_appointment_type(v)
+
+    @field_validator("booking_source", mode="before")
+    @classmethod
+    def normalize_booking_source(cls, v: Any) -> Any:
+        return normalize_booking_source_value(v)
+
+    @field_validator("appointment_time", mode="before")
+    @classmethod
+    def parse_appointment_time(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip()
+            if v.endswith("Z") or v.endswith("z"):
+                time_part = v[:-1]
+                try:
+                    parsed_time = time.fromisoformat(time_part)
+                    from datetime import timezone
+                    return parsed_time.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    pass
+        return v
+
+    @field_validator("patient_mobile_number")
+    @classmethod
+    def validate_patient_phone(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and str(value).strip():
+            from app.utils.phone_utils import validate_phone_field
+            return validate_phone_field(value)
         return value
 
-    @field_validator("patient_phone")
-    @classmethod
-    def validate_patient_phone(cls, value: str) -> str:
-        from app.utils.phone_utils import validate_phone_field
-        return validate_phone_field(value)
+    @model_validator(mode="after")
+    def validate_required_booking_inputs(self) -> "QuickBookingRequest":
+        if not self.patient_name or not self.patient_name.strip():
+            raise ValueError("patient_name is required")
+        self.patient_name = self.patient_name.strip()
+        if not self.patient_mobile_number or not str(self.patient_mobile_number).strip():
+            raise ValueError("patient_mobile_number is required")
+        if self.appointment_date is None:
+            raise ValueError("appointment_date is required")
+        if self.appointment_time is None:
+            raise ValueError("appointment_time is required")
+        if self.appointment_date < date.today():
+            raise ValueError("Appointment date cannot be in the past")
+        return self
 
 
 class SymptomAnalysisRequest(BaseSchema):

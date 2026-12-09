@@ -93,7 +93,7 @@ class LoginRequest(EmailOrPhoneRequest):
     password: str | None = None
     otp: str | None = None
     pin: str | None = None
-    require_otp: bool | None = None
+    require_otp: bool | None = True
     login_type: LoginContext | str | None = None
 
     @field_validator("login_type", mode="before")

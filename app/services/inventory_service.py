@@ -599,6 +599,7 @@ class InventoryService:
             total_warehouses=total_warehouses,
             total_vendors=total_vendors,
             total_items=stock_summary["total_items"],
+            registered_items=stock_summary["total_items"],
             total_quantity=stock_summary["total_quantity"],
             low_stock_count=stock_summary["low_stock_count"],
             expired_count=stock_summary["expired_count"],
@@ -911,10 +912,26 @@ class InventoryService:
         }
 
     async def export_items(self, format_type: str, hospital_id: int | None = None, current_user: Any | None = None) -> tuple[BytesIO | bytes, str]:
-        from datetime import date, datetime
+        from datetime import date, datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
         from app.services.branding_resolver_service import BrandingResolverService
         from app.utils.excel_security import sanitize_excel_cell
         from app.utils.excel_branding import apply_excel_hospital_header, style_excel_header_row, auto_fit_columns
+        from app.utils.helpers import get_now_ist
+
+        try:
+            ist_tz = ZoneInfo("Asia/Kolkata")
+        except ZoneInfoNotFoundError:
+            ist_tz = timezone(timedelta(hours=5, minutes=30))
+
+        def format_datetime_ist(dt: Any, default: str = "") -> str:
+            if not dt:
+                return default
+            if isinstance(dt, datetime):
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
+            return str(dt)
 
         branding = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=hospital_id)
         items = await self.item_repo.get_all_active(hospital_id=hospital_id)
@@ -932,6 +949,14 @@ class InventoryService:
             ]
 
             hdr_row = apply_excel_hospital_header(ws, branding, "Inventory Items Export", total_records=len(items))
+            gen_time_ist = get_now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
+            ws.cell(
+                row=3,
+                column=1,
+                value=sanitize_excel_cell(
+                    f"Report: Inventory Items Export | Generated: {gen_time_ist} | Total Records: {len(items)}"
+                ),
+            )
             style_excel_header_row(ws, headers, header_row_idx=hdr_row)
 
             for sr_no, item in enumerate(items, start=1):
@@ -949,8 +974,8 @@ class InventoryService:
                     sanitize_excel_cell(int(item.warehouse_id) if item.warehouse_id is not None else ""),
                     sanitize_excel_cell(int(item.vendor_id) if item.vendor_id is not None else ""),
                     sanitize_excel_cell(int(item.department_id) if item.department_id is not None else ""),
-                    sanitize_excel_cell(item.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(item.created_at, datetime) else str(item.created_at)),
-                    sanitize_excel_cell(item.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(item.updated_at, datetime) else (str(item.updated_at) if item.updated_at else ""))
+                    sanitize_excel_cell(format_datetime_ist(item.created_at, default="")),
+                    sanitize_excel_cell(format_datetime_ist(item.updated_at, default="")),
                 ]
                 ws.append(row)
 
@@ -964,7 +989,6 @@ class InventoryService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default
@@ -991,19 +1015,8 @@ class InventoryService:
                     else:
                         expiry_str = str(item.expiry_date)
 
-                created_str = "-"
-                if item.created_at:
-                    if isinstance(item.created_at, datetime):
-                        created_str = item.created_at.strftime("%Y-%m-%d %H:%M:%S")
-                    else:
-                        created_str = str(item.created_at)
-
-                updated_str = "-"
-                if item.updated_at:
-                    if isinstance(item.updated_at, datetime):
-                        updated_str = item.updated_at.strftime("%Y-%m-%d %H:%M:%S")
-                    else:
-                        updated_str = str(item.updated_at)
+                created_str = format_datetime_ist(item.created_at, default="-")
+                updated_str = format_datetime_ist(item.updated_at, default="-")
 
                 formatted_items.append({
                     "id": item.id,
@@ -1030,7 +1043,7 @@ class InventoryService:
 
             html = template.render(
                 items=formatted_items,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

@@ -64,13 +64,23 @@ async def _execute_voice_call(call_id: int) -> None:
 
 
 async def _process_pending_calls() -> None:
+    from app.services.module_service import ModuleService
     from app.services.voice_service import VoiceService
 
     async with AsyncSessionLocal() as db:
         try:
             service = VoiceService(db)
+            module_service = ModuleService(db)
             pending = await service.repo.list_pending_calls(limit=20)
             for call in pending:
+                if call.hospital_id and not await module_service.is_module_active(call.hospital_id, "VOICE_REMIND"):
+                    logger.warning(
+                        "Pending voice call %s skipped: Hospital %s does not have active VOICE_REMIND module.",
+                        call.id,
+                        call.hospital_id,
+                    )
+                    call.call_status = "CANCELLED_NOT_ENTITLED"
+                    continue
                 await service.start_call_internal(call.id)
             await db.commit()
         except Exception as exc:

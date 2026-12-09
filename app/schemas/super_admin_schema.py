@@ -1,6 +1,15 @@
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from app.schemas.common_schema import BaseSchema
+
+ALLOWED_HOSPITAL_MODULE_STATUSES = frozenset({
+    "TRIAL",
+    "ACTIVE",
+    "INACTIVE",
+    "SUSPENDED",
+    "EXPIRED",
+    "CANCELLED",
+})
 
 class SuperAdminDashboardResponse(BaseSchema):
     total_hospitals: int
@@ -91,10 +100,37 @@ class HospitalModulesResponse(BaseSchema):
 
 
 class HospitalModuleToggleRequest(BaseSchema):
-    module_code: str
+    module_code: str = Field(..., min_length=1)
     is_active: bool
     status: str = "ACTIVE"
 
+    @field_validator("module_code")
+    @classmethod
+    def validate_module_code_nonempty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("module_code cannot be empty")
+        return cleaned
+
+    @field_validator("status")
+    @classmethod
+    def validate_module_status(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if cleaned not in ALLOWED_HOSPITAL_MODULE_STATUSES:
+            allowed = ", ".join(sorted(ALLOWED_HOSPITAL_MODULE_STATUSES))
+            raise ValueError(f"Invalid module status '{value}'. Allowed: {allowed}")
+        return cleaned
+
 
 class HospitalModulesBulkUpdateRequest(BaseSchema):
-    modules: list[HospitalModuleToggleRequest]
+    modules: list[HospitalModuleToggleRequest] = Field(..., min_length=1)
+
+    @field_validator("modules")
+    @classmethod
+    def validate_unique_modules(cls, value: list[HospitalModuleToggleRequest]) -> list[HospitalModuleToggleRequest]:
+        seen: set[str] = set()
+        for item in value:
+            if item.module_code in seen:
+                raise ValueError(f"Duplicate module_code '{item.module_code}' in bulk update payload")
+            seen.add(item.module_code)
+        return value

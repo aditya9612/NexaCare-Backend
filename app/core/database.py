@@ -138,6 +138,31 @@ async def init_db():
                     UNIQUE KEY uq_hospital_module (hospital_id, module_code),
                     KEY ix_hospital_modules_lookup (hospital_id, is_active)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
+                """CREATE TABLE IF NOT EXISTS lab_report_share_logs (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    hospital_id INT NULL,
+                    report_id INT NOT NULL,
+                    patient_id INT NOT NULL,
+                    sharing_method VARCHAR(30) NOT NULL,
+                    recipient_details VARCHAR(255) NOT NULL,
+                    shared_by INT NULL,
+                    shared_at DATETIME NOT NULL,
+                    delivery_status VARCHAR(30) NOT NULL,
+                    failure_reason TEXT NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    KEY ix_lab_report_share_logs_hospital_id (hospital_id),
+                    KEY ix_lab_report_share_logs_report_id (report_id),
+                    KEY ix_lab_report_share_logs_patient_id (patient_id),
+                    KEY ix_lab_report_share_logs_sharing_method (sharing_method),
+                    KEY ix_lab_report_share_logs_shared_by (shared_by),
+                    KEY ix_lab_report_share_logs_shared_at (shared_at),
+                    KEY ix_lab_report_share_logs_delivery_status (delivery_status),
+                    CONSTRAINT fk_lab_share_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE SET NULL,
+                    CONSTRAINT fk_lab_share_report FOREIGN KEY (report_id) REFERENCES lab_reports(id) ON DELETE CASCADE,
+                    CONSTRAINT fk_lab_share_patient FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE,
+                    CONSTRAINT fk_lab_share_user FOREIGN KEY (shared_by) REFERENCES users(id) ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
             ]:
                 try:
                     await session.execute(text(col_stmt))

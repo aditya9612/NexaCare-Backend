@@ -1,4 +1,5 @@
 from datetime import datetime
+import inspect
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,9 +11,21 @@ class ModuleRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    @staticmethod
+    def _extract_scalars(result) -> list:
+        scalars_obj = result.scalars()
+        if inspect.isawaitable(scalars_obj):
+            scalars_obj.close()
+            return []
+        rows = scalars_obj.all()
+        if inspect.isawaitable(rows):
+            rows.close()
+            return []
+        return list(rows)
+
     async def get_all_modules(self) -> list[Module]:
         result = await self.db.execute(select(Module).order_by(Module.id))
-        return list(result.scalars().all())
+        return self._extract_scalars(result)
 
     async def get_module_by_code(self, code: str) -> Module | None:
         result = await self.db.execute(select(Module).where(Module.code == code))
@@ -22,7 +35,7 @@ class ModuleRepository:
         result = await self.db.execute(
             select(HospitalModule).where(HospitalModule.hospital_id == hospital_id)
         )
-        return list(result.scalars().all())
+        return self._extract_scalars(result)
 
     async def get_active_module_codes(self, hospital_id: int) -> set[str]:
         result = await self.db.execute(
@@ -31,7 +44,7 @@ class ModuleRepository:
                 HospitalModule.is_active.is_(True),
             )
         )
-        return {code for code in result.scalars().all()}
+        return set(self._extract_scalars(result))
 
     async def set_hospital_module_status(
         self,

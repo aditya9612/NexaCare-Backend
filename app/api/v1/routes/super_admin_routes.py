@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, status, File, UploadFile
 from app.core.dependencies import CurrentUser, DbSession, bearer_scheme
-from app.core.exceptions import ForbiddenException
+from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
+from app.models.hospital_model import Hospital
 from app.core.constants import UserRole
 from app.schemas.common_schema import APIResponse, MessageResponse
 from app.schemas.hospital_schema import HospitalCreate, HospitalUpdate, HospitalResponse, HospitalStatsResponse
@@ -258,6 +259,13 @@ async def list_modules_catalog(
     return APIResponse(message="Module catalog retrieved successfully", data=catalog)
 
 
+async def _ensure_hospital_exists(db: DbSession, hospital_id: int) -> Hospital:
+    hospital = await db.get(Hospital, hospital_id)
+    if not hospital or getattr(hospital, "is_deleted", False):
+        raise NotFoundException(f"Hospital with ID {hospital_id} not found")
+    return hospital
+
+
 @router.get("/hospitals/{hospital_id}/modules", response_model=APIResponse[HospitalModulesResponse])
 async def get_hospital_modules(
     hospital_id: int,
@@ -267,6 +275,7 @@ async def get_hospital_modules(
     """
     Get all module entitlement statuses for a specific hospital.
     """
+    await _ensure_hospital_exists(db, hospital_id)
     service = ModuleService(db)
     active_codes = await service.get_active_modules(hospital_id)
     hosp_modules = await service.repo.get_hospital_modules(hospital_id)
@@ -304,6 +313,7 @@ async def bulk_update_hospital_modules(
     """
     Bulk update module entitlement statuses for a hospital.
     """
+    await _ensure_hospital_exists(db, hospital_id)
     service = ModuleService(db)
     for mod in payload.modules:
         await service.set_hospital_module_status(
@@ -327,6 +337,11 @@ async def toggle_hospital_module(
     """
     Toggle a single module entitlement status for a hospital.
     """
+    if payload.module_code.strip() != module_code.strip():
+        raise BadRequestException(
+            f"Path module_code '{module_code}' does not match body module_code '{payload.module_code}'"
+        )
+    await _ensure_hospital_exists(db, hospital_id)
     service = ModuleService(db)
     await service.set_hospital_module_status(
         hospital_id=hospital_id,

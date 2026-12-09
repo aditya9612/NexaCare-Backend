@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 
-from app.core.dependencies import CurrentUser, DbSession, resolve_tenant_id
+from app.core.dependencies import CurrentUser, DbSession, require_module, resolve_tenant_id
 from app.core.exceptions import BadRequestException
 from app.repositories.doctor_repository import DoctorRepository
 from app.services.letterhead_service import LetterheadService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_module("PHARMACY"))])
 
 
 @router.get(

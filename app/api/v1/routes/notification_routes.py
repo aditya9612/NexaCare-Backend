@@ -1,9 +1,9 @@
 from typing import Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.core.constants import UserRole
-from app.core.dependencies import CurrentUser, DbSession, resolve_tenant_id
+from app.core.dependencies import CurrentUser, DbSession, require_module, resolve_tenant_id
 from app.schemas.common_schema import APIResponse
 from app.schemas.notification_schema import (
     NotificationResponse,
@@ -16,7 +16,7 @@ from app.services.notification_service import NotificationService
 from app.services.push_notification_service import PushNotificationService
 from app.utils.pagination import PaginatedResult
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_module("NOTIFICATIONS"))])
 
 
 @router.get("", response_model=APIResponse[PaginatedResult[NotificationResponse]])

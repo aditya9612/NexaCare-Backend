@@ -253,7 +253,11 @@ def require_permission(resource: str, action: str) -> Callable:
 
         # 2. Module Entitlement Check for the resource
         from app.services.module_service import ModuleService
-        governing_module = ModuleService.get_module_for_resource(resource)
+        norm_res_for_mod = normalize_resource(resource)
+        governing_module = (
+            ModuleService.get_module_for_resource(norm_res_for_mod)
+            or ModuleService.get_module_for_resource(resource)
+        )
         if governing_module and tenant_id:
             module_service = ModuleService(db)
             if not await module_service.is_module_active(tenant_id, governing_module):

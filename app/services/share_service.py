@@ -144,5 +144,29 @@ class ShareService:
             body=body,
             attachment_path=disk_path
         )
+        from app.services.lab_service import LabService
+        lab_service = LabService(self.db)
+        effective_hosp_id = getattr(order, "hospital_id", None) or getattr(patient, "hospital_id", None)
         if not success:
+            await lab_service.record_report_share_log(
+                report_id=report.id,
+                patient_id=patient.id,
+                hospital_id=effective_hosp_id,
+                sharing_method="Email",
+                recipient_details=recipient_email,
+                shared_by=current_user.id,
+                delivery_status="Failed",
+                failure_reason="SMTP server rejected or could not deliver the email",
+            )
+            await self.db.commit()
             raise BadRequestException("Failed to dispatch report email. Please check SMTP server settings.")
+
+        await lab_service.record_report_share_log(
+            report_id=report.id,
+            patient_id=patient.id,
+            hospital_id=effective_hosp_id,
+            sharing_method="Email",
+            recipient_details=recipient_email,
+            shared_by=current_user.id,
+            delivery_status="Sent",
+        )

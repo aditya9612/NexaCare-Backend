@@ -90,28 +90,52 @@ def html_to_pdf(html_content: str) -> bytes:
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
-    t.join(timeout=5)
+    t.join(timeout=30)
 
     if t.is_alive():
-        logger.warning("Playwright PDF generation timed out after 5s. Falling back to xhtml2pdf.")
+        logger.warning("Playwright PDF generation timed out after 30s. Falling back to xhtml2pdf.")
         exc = TimeoutError("Playwright PDF generation timed out")
+
+    if not exc and pdf_bytes and pdf_bytes.startswith(b"%PDF-"):
+        return pdf_bytes
+
+    if not exc and pdf_bytes:
+        logger.warning("Playwright returned invalid PDF bytes (missing %%PDF- header). Falling back to xhtml2pdf.")
+        exc = ValueError("Playwright returned non-PDF output")
 
     if exc or not pdf_bytes:
         logger.warning("Playwright PDF generation failed: %s. Falling back to xhtml2pdf.", exc)
         try:
             import io
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+            from xhtml2pdf import default as xhtml_default
             from xhtml2pdf import pisa
+
+            font_dir = Path(__file__).resolve().parent.parent / "static" / "fonts"
+            registered = set(pdfmetrics.getRegisteredFontNames())
+            for font_name, filename in (
+                ("DejaVuSans", "DejaVuSans.ttf"),
+                ("NotoSansDevanagari", "NotoSansDevanagari-Regular.ttf"),
+            ):
+                font_file = font_dir / filename
+                if font_file.is_file():
+                    if font_name not in registered:
+                        pdfmetrics.registerFont(TTFont(font_name, str(font_file)))
+                        registered.add(font_name)
+                    xhtml_default.DEFAULT_FONT[font_name.lower()] = font_name
+
             result = io.BytesIO()
             pdf = pisa.pisaDocument(io.StringIO(html_content), result)
-            if not pdf.err:
+            pisa_bytes = result.getvalue()
+            if not pdf.err and pisa_bytes.startswith(b"%PDF-"):
                 logger.info("xhtml2pdf successfully generated PDF fallback.")
-                return result.getvalue()
-            else:
-                logger.error("xhtml2pdf failed with err=%s", pdf.err)
+                return pisa_bytes
+            logger.error("xhtml2pdf failed with err=%s, len=%s", pdf.err, len(pisa_bytes))
         except Exception as pisa_exc:
             logger.error("xhtml2pdf fallback exception: %s", pisa_exc)
         raise Exception(f"PDF generation failed: {exc}") from exc
-    
+
     return pdf_bytes
 
 

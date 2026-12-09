@@ -7,16 +7,16 @@
   <style>
     @page {
       size: letter;
-      margin: 10pt 36pt 38pt 36pt;
+      margin: 12pt 36pt 24pt 36pt;
     }
 
     body {
-      font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      font-family: 'DejaVuSans', 'NotoSansDevanagari', 'Helvetica Neue', Helvetica, Arial, sans-serif;
       font-size: 11pt;
       line-height: 1.4;
       color: #333333;
-      position: relative;
-      padding-bottom: 34pt;
+      margin: 0;
+      padding: 0;
     }
 
     /* Ruby Hall Clinic Reference Header Block (Header-only styling, isolated from body) */
@@ -431,18 +431,17 @@
       color: #000000;
     }
 
-    /* Footer Section - PDF safe anchored */
+    /* Footer Section - Normal-flow PDF safe layout */
     .footer {
-      position: fixed;
-      bottom: 0;
-      left: 0;
-      right: 0;
+      margin-top: 20px;
       border-top: 1.5pt solid #cbd5e1;
-      padding-top: 10px;
+      padding-top: 8px;
       text-align: center;
       font-size: 9.5pt;
       color: #475569;
       background-color: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
 
     .footer-thankyou {
@@ -535,12 +534,9 @@
     <!-- B. Two-Column Doctor (Left) & Hospital (Right) Details -->
     {% if _has_doctor or _has_hospital_details %}
     <table class="rh-doc-hosp-table">
-      <colgroup>
-        <col style="width: 52%;" />
-        <col style="width: 48%;" />
-      </colgroup>
       <tr>
-        <td class="rh-doc-col" style="width: 52%;">
+        <td class="rh-doc-col" style="width: 58%;">
+          {% if _has_doctor %}
           {% if doctor_name %}
           <div class="rh-doc-name">{{ doctor_name }}</div>
           {% endif %}
@@ -553,8 +549,11 @@
           {% if doctor_license_number %}
           <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ doctor_license_number }}</div>
           {% endif %}
+          {% else %}
+          &nbsp;
+          {% endif %}
         </td>
-        <td class="rh-hosp-col" style="width: 48%;">
+        <td class="rh-hosp-col" style="width: 42%;">
           {% if _hosp_name %}
           <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ _hosp_name }}</span></div>
           {% endif %}
@@ -576,16 +575,9 @@
     {% if _has_patient_box %}
     <div class="rh-patient-box">
       <table class="rh-patient-grid">
-        <colgroup>
-          {% if qr_payload and qr_modules %}
-          <col style="width: 48px;" />
-          {% endif %}
-          <col style="width: 56%;" />
-          <col style="width: auto;" />
-        </colgroup>
         <tr>
           {% if qr_payload and qr_modules %}
-          <td class="rh-qr-cell">
+          <td class="rh-qr-cell" style="width: 48px;">
             <svg class="rh-qr-svg" width="40" height="40" viewBox="0 0 21 21" xmlns="http://www.w3.org/2000/svg"
               role="img" aria-label="Patient QR Code">
               <rect width="21" height="21" fill="#ffffff" />
@@ -612,12 +604,8 @@
             </svg>
           </td>
           {% endif %}
-          <td class="rh-pat-main">
+          <td class="rh-pat-main" style="width: {{ '51%' if (qr_payload and qr_modules) else '58%' }};">
             <table class="rh-pat-mid-table">
-              <colgroup>
-                <col style="width: 54%;" />
-                <col style="width: 46%;" />
-              </colgroup>
               {% if patient_header_name or patient_age or patient_gender %}
               <tr>
                 <td colspan="2">
@@ -651,7 +639,7 @@
               {% endif %}
             </table>
           </td>
-          <td class="rh-pat-right">
+          <td class="rh-pat-right" style="width: 42%;">
             {% if patient_full_address %}
             <div><strong>Address :</strong> {{ patient_full_address }}</div>
             {% endif %}
@@ -665,7 +653,7 @@
                 {% endif %}
                 {% if invoice_number %}<div><strong>Invoice No :</strong> <strong>{{ invoice_number }}</strong></div>{%
                 endif %}
-                {% if _inv_date %}<div><strong>Date :</strong> {{ _inv_date }}</div>{% endif %}
+                {% if _inv_date %}<div><strong>Date / Time :</strong> {{ _inv_date }}</div>{% endif %}
                 {% if _inv_status %}<div><strong>Payment Status :</strong> <span
                     class="status-text {{ 'status-paid' if _inv_status == 'Paid' else 'status-unpaid' }}">{{ _inv_status
                     }}</span></div>{% endif %}

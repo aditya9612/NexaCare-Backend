@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from app.schemas.common_schema import BaseSchema
 from app.utils.validators import validate_gst_number
 from app.utils.common_validators import validate_mobile as common_validate_mobile
@@ -16,6 +16,8 @@ class VendorCreate(BaseModel):
     gst_number: Optional[str] = Field(None, max_length=50)
     service_type: Optional[str] = Field(None, max_length=100)
     hospital_id: Optional[int] = None
+    status: Optional[str] = Field("Active", description="Status (Active or Inactive)")
+    is_active: Optional[bool] = Field(None, description="Optional boolean active flag")
 
     @field_validator("vendor_type")
     @classmethod
@@ -110,6 +112,18 @@ class VendorCreate(BaseModel):
     @classmethod
     def validate_gst(cls, value: Optional[str]) -> Optional[str]:
         return validate_gst_number(value)
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: Optional[str]) -> str:
+        if value is None:
+            return "Active"
+        stripped = str(value).strip().lower()
+        if stripped == "active":
+            return "Active"
+        if stripped == "inactive":
+            return "Inactive"
+        raise ValueError("status must be either 'Active' or 'Inactive'")
 
 
 class VendorUpdate(BaseModel):
@@ -233,6 +247,13 @@ class VendorResponse(BaseSchema):
     gst_number: Optional[str] = None
     service_type: Optional[str] = None
     is_active: bool
+    status: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def populate_status(self) -> "VendorResponse":
+        if self.status is None:
+            self.status = "Active" if self.is_active else "Inactive"
+        return self
 

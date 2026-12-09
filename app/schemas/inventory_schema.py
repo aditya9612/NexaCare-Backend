@@ -439,6 +439,7 @@ class InventoryDashboardResponse(BaseSchema):
     total_warehouses: int = 0
     total_vendors: int
     total_items: int
+    registered_items: int = 0
     total_quantity: int
     low_stock_count: int
     expired_count: int

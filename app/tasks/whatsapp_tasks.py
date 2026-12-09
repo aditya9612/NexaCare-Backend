@@ -47,10 +47,25 @@ async def _send_message(message_id: int) -> None:
 
 
 async def _broadcast(campaign_id: int, phone_numbers: list[str]) -> None:
+    from app.models.user_model import User
+    from app.models.whatsapp_model import WhatsAppCampaign
+    from app.services.module_service import ModuleService
     from app.services.whatsapp_service import WhatsAppService
 
     async with AsyncSessionLocal() as db:
         try:
+            campaign = await db.get(WhatsAppCampaign, campaign_id)
+            if campaign and campaign.created_by:
+                creator = await db.get(User, campaign.created_by)
+                if creator and creator.hospital_id:
+                    if not await ModuleService(db).is_module_active(creator.hospital_id, "WHATSAPP"):
+                        logger.warning(
+                            "WhatsApp broadcast %s aborted: Hospital %s does not have active WHATSAPP module.",
+                            campaign_id,
+                            creator.hospital_id,
+                        )
+                        return
+
             await WhatsAppService(db).process_broadcast(campaign_id, phone_numbers)
             await db.commit()
         except Exception as exc:

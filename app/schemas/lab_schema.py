@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import EmailStr, Field, field_validator, model_validator
 
 from app.core.constants import SampleStatus
 from app.schemas.common_schema import BaseSchema
@@ -401,5 +401,73 @@ class LabOcrApproveItemRequest(BaseSchema):
 class LabOcrApproveRequest(BaseSchema):
     report_remarks: str | None = None
     items: list[LabOcrApproveItemRequest] = Field(..., min_length=1, description="List of approved test items to insert into test_results")
+
+
+class LabReportSendEmailRequest(BaseSchema):
+    email: EmailStr | None = Field(
+        None,
+        description="Optional recipient email address. Defaults to the patient's registered email.",
+    )
+    subject: str | None = Field(
+        None,
+        max_length=255,
+        description="Optional custom email subject.",
+    )
+    message: str | None = Field(
+        None,
+        max_length=2000,
+        description="Optional custom message note included in the email body.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def map_legacy_email_alias(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            payload = dict(data)
+            if payload.get("email") is None and payload.get("custom_email") is not None:
+                payload["email"] = payload["custom_email"]
+            for text_key in ("subject", "message"):
+                if isinstance(payload.get(text_key), str):
+                    cleaned = payload[text_key].strip()
+                    payload[text_key] = cleaned or None
+            return payload
+        return data
+
+
+class LabReportSendEmailResponse(BaseSchema):
+    report_id: int
+    report_number: str
+    recipient_email: str
+    attachment_filename: str
+    report_path: str
+    sent: bool = True
+
+
+class LabReportShareHistoryItem(BaseSchema):
+    id: int
+    report_id: int
+    report_number: str | None = None
+    patient_id: int
+    patient_code: str | None = None
+    patient_name: str | None = None
+    sharing_method: str = Field(..., description="Sharing channel: Email or SMS")
+    recipient_details: str
+    shared_by: int | None = None
+    shared_by_name: str | None = None
+    shared_by_email: str | None = None
+    shared_at: datetime
+    delivery_status: str = Field(..., description="Delivery status: Sent, Delivered, or Failed")
+    failure_reason: str | None = None
+
+
+class LabReportShareHistoryResponse(BaseSchema):
+    report_id: int
+    report_number: str | None = None
+    patient_id: int
+    items: list[LabReportShareHistoryItem] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    size: int = 50
+    pages: int = 1
 
 

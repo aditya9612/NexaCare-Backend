@@ -1,5 +1,8 @@
+import asyncio
+import html
 import os
 import math
+from datetime import datetime, timezone
 import aiofiles
 from uuid import uuid4
 from fastapi import UploadFile
@@ -9,12 +12,13 @@ from sqlalchemy import select, func
 
 from app.core.constants import LabOrderStatus, LabReportStatus, SampleStatus, UserRole
 from app.core.exceptions import BadRequestException, NotFoundException, ForbiddenException, ConflictException
-from app.models.lab_model import LabReport, LabTest, Sample, TestOrder, TestResult
+from app.models.lab_model import LabReport, LabReportShareLog, LabTest, Sample, TestOrder, TestResult
 from app.models.staff_model import Staff
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.department_repository import DepartmentRepository
 from app.repositories.lab_repository import (
     LabReportRepository,
+    LabReportShareLogRepository,
     LabTestRepository,
     SampleRepository,
     TestOrderRepository,
@@ -29,6 +33,10 @@ from app.schemas.lab_schema import (
     RejectLabReportRequest,
     LabReportCreate,
     LabReportResponse,
+    LabReportSendEmailRequest,
+    LabReportSendEmailResponse,
+    LabReportShareHistoryItem,
+    LabReportShareHistoryResponse,
     LabTestCreate,
     LabTestResponse,
     LabTestUpdate,
@@ -45,8 +53,10 @@ from app.schemas.lab_schema import (
 )
 
 from app.utils.helpers import generate_lab_order_number, generate_lab_report_number, generate_lab_test_code, generate_sample_code, utc_now
-from app.utils.pagination import build_paginated_result
+from app.utils.pagination import PaginatedResult, build_paginated_result
 from app.utils.pdf_generator import generate_lab_report_html
+
+_LAB_REPORT_GEN_LOCKS: dict[int, asyncio.Lock] = {}
 
 
 class LabService:
@@ -57,6 +67,7 @@ class LabService:
         self.sample_repo = SampleRepository(db)
         self.result_repo = TestResultRepository(db)
         self.report_repo = LabReportRepository(db)
+        self.share_log_repo = LabReportShareLogRepository(db)
         self.audit_repo = AuditRepository(db)
         self.dept_repo = DepartmentRepository(db)
 
@@ -1896,6 +1907,395 @@ class LabService:
 
         await self.report_repo.delete(report)
         await self.audit_repo.create("delete", "lab_report", user_id=current_user.id, resource_id=str(report_id))
+
+    @staticmethod
+    def _resolve_report_disk_path(path_str: str | None) -> str | None:
+        if not path_str:
+            return None
+        p = path_str.replace("\\", "/")
+        if p.startswith("/"):
+            p = p.lstrip("/")
+        if p.startswith("uploads/"):
+            return os.path.join("app", p)
+        return p
+
+    @staticmethod
+    def _report_pdf_needs_regeneration(report: LabReport, candidate_path: str | None) -> bool:
+        if not candidate_path or not (report.report_path or "").endswith(".pdf"):
+            return True
+        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
+            return True
+        pdf_mtime = os.path.getmtime(candidate_path)
+        template_path = os.path.join("app", "templates", "report_template.html")
+        if os.path.isfile(template_path) and os.path.getmtime(template_path) > pdf_mtime:
+            return True
+        updated_at = getattr(report, "updated_at", None)
+        if isinstance(updated_at, datetime):
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=timezone.utc)
+            if updated_at.timestamp() > pdf_mtime:
+                return True
+        return False
+
+    async def ensure_report_pdf(
+        self,
+        report_id: int,
+        current_user,
+        *,
+        action: str = "download",
+        allow_rejected: bool = True,
+    ) -> tuple[LabReport, TestOrder, str, int | None]:
+        """Validate access, regenerate the lab report PDF if missing/stale, and return (report, order, disk_path, hospital_id)."""
+        from app.core.dependencies import resolve_tenant_id
+
+        hospital_id = resolve_tenant_id(current_user)
+        report = await self.report_repo.get_by_id(report_id, hospital_id=hospital_id)
+        if not report:
+            raise NotFoundException("Report file not found")
+
+        await self._validate_lab_report_access(
+            report,
+            current_user,
+            action,
+            hospital_id=hospital_id,
+        )
+
+        if not allow_rejected and report.status == LabReportStatus.REJECTED:
+            raise BadRequestException("Cannot send a rejected lab report via email.")
+
+        order = await self.order_repo.get_by_id(report.test_order_id, hospital_id=hospital_id)
+        if not order:
+            raise NotFoundException("Associated test order not found")
+
+        disk_path = self._resolve_report_disk_path(report.report_path)
+        if self._report_pdf_needs_regeneration(report, disk_path):
+            lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
+            async with lock:
+                disk_path = self._resolve_report_disk_path(report.report_path)
+                if self._report_pdf_needs_regeneration(report, disk_path):
+                    path = await self._generate_report_pdf(report, order)
+                    report.report_path = path
+                    await self.report_repo.update(report)
+                    disk_path = self._resolve_report_disk_path(report.report_path)
+
+        if not disk_path or not os.path.exists(disk_path):
+            raise NotFoundException("Report PDF file not found")
+
+        return report, order, disk_path, hospital_id
+
+    async def send_report_email(
+        self,
+        report_id: int,
+        data: LabReportSendEmailRequest | None,
+        current_user,
+    ) -> LabReportSendEmailResponse:
+        """Ensure the lab report PDF is generated and send it as an email attachment to the patient or provided email."""
+        from app.models.patient_model import Patient
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.email_sender import send_email
+
+        report, order, disk_path, hospital_id = await self.ensure_report_pdf(
+            report_id,
+            current_user,
+            action="email",
+            allow_rejected=False,
+        )
+
+        patient = await self.db.get(Patient, order.patient_id)
+        if not patient:
+            raise NotFoundException("Associated patient record not found")
+
+        explicit_email = str(data.email).strip() if data and data.email else None
+        patient_email = patient.email.strip() if patient.email else None
+        recipient_email = explicit_email or patient_email
+        if not recipient_email:
+            raise BadRequestException(
+                "No email address available for the patient. Please provide an email address."
+            )
+
+        effective_hosp_id = hospital_id or getattr(order, "hospital_id", None) or getattr(patient, "hospital_id", None)
+        branding = await BrandingResolverService.resolve_branding(self.db, hospital_id=effective_hosp_id)
+        hospital_name = branding.hospital_name or "NexaCare Healthcare"
+
+        patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() or "Patient"
+        test_name = order.lab_test.test_name if getattr(order, "lab_test", None) else "Diagnostic Test"
+        custom_subject = data.subject if data and data.subject else None
+        custom_message = data.message if data and data.message else None
+
+        subject = custom_subject or f"Lab Report #{report.report_number} - {test_name}"
+        summary_text = report.summary or report.remarks or "Please find your attached lab report PDF."
+
+        note_html = (
+            f"<p><strong>Note:</strong> {html.escape(custom_message)}</p>"
+            if custom_message
+            else ""
+        )
+        html_body = (
+            f"<h3>Diagnostic Lab Report</h3>"
+            f"<p>Dear {html.escape(patient_name)},</p>"
+            f"<p>Please find attached your lab report <strong>#{html.escape(report.report_number)}</strong> "
+            f"for <strong>{html.escape(test_name)}</strong> (Order #{html.escape(order.order_number)}).</p>"
+            f"<ul>"
+            f"<li><strong>Patient ID:</strong> {html.escape(patient.patient_code or '-')}</li>"
+            f"<li><strong>Summary / Remarks:</strong> {html.escape(summary_text)}</li>"
+            f"</ul>"
+            f"{note_html}"
+            f"<p>Regards,<br/><strong>{html.escape(hospital_name)}</strong></p>"
+        )
+        plain_parts = [
+            f"Dear {patient_name},",
+            f"Please find attached your lab report #{report.report_number} for {test_name} (Order #{order.order_number}).",
+            f"Patient ID: {patient.patient_code or '-'}",
+            f"Summary / Remarks: {summary_text}",
+        ]
+        if custom_message:
+            plain_parts.append(f"Note: {custom_message}")
+        plain_parts.append(f"Regards,\n{hospital_name}")
+        plain_body = "\n\n".join(plain_parts)
+
+        sent = await send_email(
+            to=recipient_email,
+            subject=subject,
+            body=html_body,
+            plain_body=plain_body,
+            attachment_path=disk_path,
+        )
+        if not sent:
+            await self.record_report_share_log(
+                report_id=report.id,
+                patient_id=patient.id,
+                hospital_id=effective_hosp_id,
+                sharing_method="Email",
+                recipient_details=recipient_email,
+                shared_by=current_user.id,
+                delivery_status="Failed",
+                failure_reason="SMTP server rejected or could not deliver the email",
+            )
+            await self.db.commit()
+            raise BadRequestException("Failed to send lab report email. Please check SMTP configuration.")
+
+        await self.record_report_share_log(
+            report_id=report.id,
+            patient_id=patient.id,
+            hospital_id=effective_hosp_id,
+            sharing_method="Email",
+            recipient_details=recipient_email,
+            shared_by=current_user.id,
+            delivery_status="Sent",
+        )
+
+        await self.audit_repo.create(
+            action="REPORT_EMAILED",
+            resource="lab_report",
+            user_id=current_user.id,
+            resource_id=str(report.id),
+            details=f"Sent lab report {report.report_number} to {recipient_email}",
+        )
+
+        return LabReportSendEmailResponse(
+            report_id=report.id,
+            report_number=report.report_number,
+            recipient_email=recipient_email,
+            attachment_filename=os.path.basename(disk_path),
+            report_path=report.report_path or disk_path,
+            sent=True,
+        )
+
+    async def record_report_share_log(
+        self,
+        *,
+        report_id: int,
+        patient_id: int,
+        hospital_id: int | None,
+        sharing_method: str,
+        recipient_details: str,
+        shared_by: int | None,
+        delivery_status: str,
+        failure_reason: str | None = None,
+    ) -> LabReportShareLog:
+        """Persist a lab report sharing history record."""
+        entry = LabReportShareLog(
+            hospital_id=hospital_id,
+            report_id=report_id,
+            patient_id=patient_id,
+            sharing_method=sharing_method,
+            recipient_details=recipient_details,
+            shared_by=shared_by,
+            shared_at=utc_now(),
+            delivery_status=delivery_status,
+            failure_reason=failure_reason,
+        )
+        return await self.share_log_repo.create(entry)
+
+    async def get_report_share_history(
+        self,
+        report_id: int,
+        current_user,
+        *,
+        page: int = 1,
+        size: int = 50,
+    ) -> LabReportShareHistoryResponse:
+        """Return paginated sharing history for a specific lab report."""
+        from app.core.dependencies import resolve_tenant_id
+        from app.models.patient_model import Patient
+
+        hospital_id = resolve_tenant_id(current_user)
+        report = await self.report_repo.get_by_id(report_id, hospital_id=hospital_id)
+        if not report:
+            raise NotFoundException("Lab report not found")
+
+        await self._validate_lab_report_access(
+            report,
+            current_user,
+            "read",
+            hospital_id=hospital_id,
+        )
+
+        order = await self.order_repo.get_by_id(report.test_order_id, hospital_id=hospital_id)
+        if not order:
+            raise NotFoundException("Associated test order not found")
+
+        patient = await self.db.get(Patient, order.patient_id)
+        if not patient:
+            raise NotFoundException("Associated patient record not found")
+
+        role_name = (
+            current_user.role.name.lower().strip()
+            if current_user and current_user.role and current_user.role.name
+            else ""
+        )
+        if role_name == "patient" and patient.user_id != current_user.id:
+            raise ForbiddenException("You can only view sharing history for your own lab reports.")
+
+        skip = (page - 1) * size
+        rows = await self.share_log_repo.list_by_report_id(
+            report.id,
+            hospital_id=hospital_id,
+            skip=skip,
+            limit=size,
+        )
+        total = await self.share_log_repo.count_by_report_id(
+            report.id,
+            hospital_id=hospital_id,
+        )
+        pages = math.ceil(total / size) if size and total else (1 if total == 0 else 0)
+
+        default_patient_code = patient.patient_code
+        default_patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() or None
+
+        items = self._serialize_share_history_items(
+            rows,
+            default_report_number=report.report_number,
+            default_patient_code=default_patient_code,
+            default_patient_name=default_patient_name,
+        )
+
+        return LabReportShareHistoryResponse(
+            report_id=report.id,
+            report_number=report.report_number,
+            patient_id=patient.id,
+            items=items,
+            total=total,
+            page=page,
+            size=size,
+            pages=pages,
+        )
+
+    @staticmethod
+    def _serialize_share_history_items(
+        rows: list[LabReportShareLog],
+        *,
+        default_report_number: str | None = None,
+        default_patient_code: str | None = None,
+        default_patient_name: str | None = None,
+    ) -> list[LabReportShareHistoryItem]:
+        items: list[LabReportShareHistoryItem] = []
+        for row in rows:
+            sharer = getattr(row, "shared_by_user", None)
+            row_patient = getattr(row, "patient", None)
+            row_report = getattr(row, "report", None)
+            row_patient_name = (
+                f"{row_patient.first_name or ''} {row_patient.last_name or ''}".strip()
+                if row_patient
+                else default_patient_name
+            )
+            items.append(
+                LabReportShareHistoryItem(
+                    id=row.id,
+                    report_id=row.report_id,
+                    report_number=(getattr(row_report, "report_number", None) if row_report else None)
+                    or default_report_number,
+                    patient_id=row.patient_id,
+                    patient_code=(getattr(row_patient, "patient_code", None) if row_patient else None)
+                    or default_patient_code,
+                    patient_name=row_patient_name or default_patient_name,
+                    sharing_method=row.sharing_method,
+                    recipient_details=row.recipient_details,
+                    shared_by=row.shared_by,
+                    shared_by_name=getattr(sharer, "full_name", None) if sharer else None,
+                    shared_by_email=getattr(sharer, "email", None) if sharer else None,
+                    shared_at=row.shared_at,
+                    delivery_status=row.delivery_status,
+                    failure_reason=row.failure_reason,
+                )
+            )
+        return items
+
+    async def list_report_share_history(
+        self,
+        current_user,
+        *,
+        page: int = 1,
+        size: int = 50,
+        report_id: int | None = None,
+        patient_id: int | None = None,
+        sharing_method: str | None = None,
+        delivery_status: str | None = None,
+    ) -> PaginatedResult[LabReportShareHistoryItem]:
+        """Return paginated sharing history across lab reports with optional filters."""
+        from app.core.dependencies import resolve_tenant_id
+        from app.models.patient_model import Patient
+
+        hospital_id = resolve_tenant_id(current_user)
+        role_name = (
+            current_user.role.name.lower().strip()
+            if current_user and current_user.role and current_user.role.name
+            else ""
+        )
+
+        patient_ids_scope: list[int] | None = None
+        if role_name == "patient":
+            pat_stmt = select(Patient.id).where(Patient.user_id == current_user.id)
+            if hospital_id is not None:
+                pat_stmt = pat_stmt.where(Patient.hospital_id == hospital_id)
+            owned_ids = list((await self.db.execute(pat_stmt)).scalars().all())
+            if patient_id is not None and patient_id not in owned_ids:
+                raise ForbiddenException("You can only view sharing history for your own lab reports.")
+            if not owned_ids:
+                return build_paginated_result(items=[], total=0, page=page, size=size)
+            patient_ids_scope = owned_ids
+
+        skip = (page - 1) * size
+        rows = await self.share_log_repo.list_all(
+            hospital_id=hospital_id,
+            report_id=report_id,
+            patient_id=patient_id,
+            patient_ids=patient_ids_scope,
+            sharing_method=sharing_method,
+            delivery_status=delivery_status,
+            skip=skip,
+            limit=size,
+        )
+        total = await self.share_log_repo.count_all(
+            hospital_id=hospital_id,
+            report_id=report_id,
+            patient_id=patient_id,
+            patient_ids=patient_ids_scope,
+            sharing_method=sharing_method,
+            delivery_status=delivery_status,
+        )
+        items = self._serialize_share_history_items(rows)
+        return build_paginated_result(items=items, total=total, page=page, size=size)
 
     async def process_report_ocr(self, order_id: int, file: UploadFile, current_user) -> dict:
         import os

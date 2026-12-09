@@ -1,7 +1,5 @@
-import asyncio
-from datetime import datetime, timezone
 from enum import Enum
-from fastapi import APIRouter, Depends, File, Form, Header, UploadFile, Query, Response, HTTPException
+from fastapi import APIRouter, Body, Depends, File, Form, Header, UploadFile, Query, Response, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.dependencies import (
@@ -23,6 +21,10 @@ from app.schemas.lab_schema import (
     RejectLabReportRequest,
     LabReportCreate,
     LabReportResponse,
+    LabReportSendEmailRequest,
+    LabReportSendEmailResponse,
+    LabReportShareHistoryItem,
+    LabReportShareHistoryResponse,
     LabReportListWithCountsResponse,
     LabTestCreate,
     LabTestResponse,
@@ -482,6 +484,31 @@ async def list_lab_reports(
     return APIResponse(message="Lab reports retrieved", data=result)
 
 
+@router.get("/reports/share-history", response_model=APIResponse[PaginatedResult[LabReportShareHistoryItem]])
+async def list_lab_report_share_history(
+    db: DbSession,
+    current_user: CurrentUser,
+    report_id: int | None = Query(None, ge=1, description="Filter by Lab Report ID"),
+    patient_id: int | None = Query(None, ge=1, description="Filter by Patient ID"),
+    sharing_method: str | None = Query(None, description="Filter by sharing method (Email/SMS)"),
+    delivery_status: str | None = Query(None, description="Filter by delivery status (Sent/Delivered/Failed)"),
+    page: int = Query(1, ge=1, description="Page number"),
+    size: int = Query(50, ge=1, le=200, description="Items per page"),
+    _: User = Depends(require_permission("lab", "read")),
+):
+    """List lab report sharing history across reports with optional filters."""
+    result = await LabService(db).list_report_share_history(
+        current_user,
+        page=page,
+        size=size,
+        report_id=report_id,
+        patient_id=patient_id,
+        sharing_method=sharing_method,
+        delivery_status=delivery_status,
+    )
+    return APIResponse(message="Lab report sharing history list retrieved successfully", data=result)
+
+
 @router.get("/reports/{report_id}", response_model=APIResponse[LabReportResponse])
 async def get_lab_report(
     report_id: int,
@@ -556,9 +583,6 @@ async def delete_lab_report(
     )
 
 
-_LAB_REPORT_GEN_LOCKS: dict[int, asyncio.Lock] = {}
-
-
 @router.get("/reports/{report_id}/download")
 async def download_lab_report(
     report_id: int,
@@ -566,67 +590,11 @@ async def download_lab_report(
     current_user: CurrentUser,
     _: User = Depends(require_permission("lab", "export")),
 ):
-    from app.repositories.lab_repository import LabReportRepository
-    from app.core.exceptions import NotFoundException
-    from app.core.dependencies import resolve_tenant_id
-    import os
-    
-    hospital_id = resolve_tenant_id(current_user)
-    report = await LabReportRepository(db).get_by_id(report_id, hospital_id=hospital_id)
-    if not report:
-        raise NotFoundException("Report file not found")
-
-    await LabService(db)._validate_lab_report_access(
-        report,
+    _, _, disk_path, _ = await LabService(db).ensure_report_pdf(
+        report_id,
         current_user,
-        "download",
-        hospital_id=hospital_id,
+        action="download",
     )
-        
-    def resolve_disk_path(path_str: str | None) -> str | None:
-        if not path_str:
-            return None
-        p = path_str.replace("\\", "/")
-        if p.startswith("/"):
-            p = p.lstrip("/")
-        if p.startswith("uploads/"):
-            return os.path.join("app", p)
-        return p
-
-    def _needs_regeneration(candidate_path: str | None) -> bool:
-        if not candidate_path or not (report.report_path or "").endswith(".pdf"):
-            return True
-        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
-            return True
-        pdf_mtime = os.path.getmtime(candidate_path)
-        template_path = os.path.join("app", "templates", "report_template.html")
-        if os.path.isfile(template_path) and os.path.getmtime(template_path) > pdf_mtime:
-            return True
-        updated_at = getattr(report, "updated_at", None)
-        if isinstance(updated_at, datetime):
-            if updated_at.tzinfo is None:
-                updated_at = updated_at.replace(tzinfo=timezone.utc)
-            if updated_at.timestamp() > pdf_mtime:
-                return True
-        return False
-
-    disk_path = resolve_disk_path(report.report_path)
-    if _needs_regeneration(disk_path):
-        lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
-        async with lock:
-            disk_path = resolve_disk_path(report.report_path)
-            if _needs_regeneration(disk_path):
-                from app.repositories.lab_repository import TestOrderRepository
-                order = await TestOrderRepository(db).get_by_id(report.test_order_id, hospital_id=hospital_id)
-                if not order:
-                    raise NotFoundException("Associated test order not found")
-
-                path = await LabService(db)._generate_report_pdf(report, order)
-                report.report_path = path
-                await LabReportRepository(db).update(report)
-                disk_path = resolve_disk_path(report.report_path)
-    if not disk_path or not os.path.exists(disk_path):
-        raise NotFoundException("Report PDF file not found")
 
     return FileResponse(
         disk_path,
@@ -638,6 +606,41 @@ async def download_lab_report(
             "Expires": "0",
         },
     )
+
+
+@router.post("/reports/{report_id}/send-email", response_model=APIResponse[LabReportSendEmailResponse], status_code=200)
+async def send_lab_report_email(
+    report_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    data: LabReportSendEmailRequest | None = Body(default=None),
+    _: User = Depends(require_permission("lab", "share")),
+):
+    """
+    Generate (if needed) the lab report PDF and send it as an email attachment
+    to the patient's email address or the provided recipient email.
+    """
+    result = await LabService(db).send_report_email(report_id, data, current_user)
+    return APIResponse(message="Lab report sent via email successfully", data=result)
+
+
+@router.get("/reports/{report_id}/share-history", response_model=APIResponse[LabReportShareHistoryResponse])
+async def get_lab_report_share_history(
+    report_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    page: int = Query(1, ge=1, description="Page number"),
+    size: int = Query(50, ge=1, le=200, description="Items per page"),
+    _: User = Depends(require_permission("lab", "read")),
+):
+    """View sharing history for a specific lab report."""
+    history = await LabService(db).get_report_share_history(
+        report_id,
+        current_user,
+        page=page,
+        size=size,
+    )
+    return APIResponse(message="Lab report sharing history retrieved successfully", data=history)
 
 # --- Analytics ---
 @router.get("/pending-tests", response_model=APIResponse[PaginatedResult[TestOrderResponse]])

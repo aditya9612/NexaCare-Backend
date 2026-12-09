@@ -133,6 +133,9 @@ class LabReport(Base, TimestampMixin):
 
     test_order: Mapped["TestOrder"] = relationship(back_populates="reports")
     ocr_extraction: Mapped[list["LabOcrExtraction"]] = relationship(back_populates="report")
+    share_logs: Mapped[list["LabReportShareLog"]] = relationship(
+        back_populates="report", cascade="all, delete-orphan"
+    )
 
 
 
@@ -178,5 +181,32 @@ class LabOcrExtractionItem(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(50), default="pending", index=True)  # pending, completed
 
     extraction: Mapped["LabOcrExtraction"] = relationship(back_populates="items")
+
+
+class LabReportShareLog(Base, TimestampMixin):
+    __tablename__ = "lab_report_share_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    hospital_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospitals.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("lab_reports.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    patient_id: Mapped[int] = mapped_column(
+        ForeignKey("patients.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sharing_method: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    recipient_details: Mapped[str] = mapped_column(String(255), nullable=False)
+    shared_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    shared_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    delivery_status: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    report: Mapped["LabReport"] = relationship(back_populates="share_logs")
+    patient = relationship("Patient")
+    shared_by_user = relationship("User", foreign_keys=[shared_by])
 
 

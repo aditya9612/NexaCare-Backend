@@ -569,9 +569,11 @@ async def download_lab_report(
     current_user: CurrentUser,
     _: User = Depends(require_permission("lab", "export")),
 ):
+    from fastapi import HTTPException
     from app.repositories.lab_repository import LabReportRepository
     from app.core.exceptions import NotFoundException
     from app.core.dependencies import resolve_tenant_id
+    from app.core.logger import logger
     import os
     
     hospital_id = resolve_tenant_id(current_user)
@@ -596,10 +598,21 @@ async def download_lab_report(
             return os.path.join("app", p)
         return p
 
+    def _is_valid_pdf_file(candidate_path: str | None) -> bool:
+        if not candidate_path or not candidate_path.lower().endswith(".pdf"):
+            return False
+        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) < 5:
+            return False
+        try:
+            with open(candidate_path, "rb") as f:
+                return f.read(5) == b"%PDF-"
+        except OSError:
+            return False
+
     def _needs_regeneration(candidate_path: str | None) -> bool:
-        if not candidate_path or not (report.report_path or "").endswith(".pdf"):
+        if not candidate_path or not (report.report_path or "").lower().endswith(".pdf"):
             return True
-        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
+        if not _is_valid_pdf_file(candidate_path):
             return True
         pdf_mtime = os.path.getmtime(candidate_path)
         template_path = os.path.join("app", "templates", "report_template.html")
@@ -624,12 +637,38 @@ async def download_lab_report(
                 if not order:
                     raise NotFoundException("Associated test order not found")
 
-                path = await LabService(db)._generate_report_pdf(report, order)
+                try:
+                    path = await LabService(db)._generate_report_pdf(report, order)
+                except Exception as exc:
+                    logger.error("Failed to generate lab report PDF for report_id=%s: %s", report_id, exc)
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Unable to generate lab report PDF. Please try again later.",
+                    ) from exc
+
+                candidate_disk_path = resolve_disk_path(path)
+                if not _is_valid_pdf_file(candidate_disk_path):
+                    logger.error(
+                        "Generated lab report file is not a valid PDF for report_id=%s (path=%s)",
+                        report_id,
+                        path,
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Generated lab report file is not a valid PDF.",
+                    )
+
                 report.report_path = path
                 await LabReportRepository(db).update(report)
-                disk_path = resolve_disk_path(report.report_path)
+                disk_path = candidate_disk_path
     if not disk_path or not os.path.exists(disk_path):
         raise NotFoundException("Report PDF file not found")
+    if not _is_valid_pdf_file(disk_path):
+        logger.error("Refusing to serve invalid PDF file for report_id=%s (path=%s)", report_id, disk_path)
+        raise HTTPException(
+            status_code=500,
+            detail="Lab report PDF file is invalid or corrupted.",
+        )
 
     return FileResponse(
         disk_path,

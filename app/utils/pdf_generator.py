@@ -107,6 +107,7 @@ def html_to_pdf(html_content: str) -> bytes:
         logger.warning("Playwright PDF generation failed: %s. Falling back to xhtml2pdf.", exc)
         try:
             import io
+            import re
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default as xhtml_default
@@ -125,8 +126,14 @@ def html_to_pdf(html_content: str) -> bytes:
                         registered.add(font_name)
                     xhtml_default.DEFAULT_FONT[font_name.lower()] = font_name
 
+            # xhtml2pdf crashes with TypeError on CSS3 @page margin-box at-rules (e.g. @bottom-right)
+            pisa_html = re.sub(
+                r"@(?:top|bottom)-(?:left|center|right)(?:-corner)?\s*\{[^}]*\}",
+                "",
+                html_content,
+            )
             result = io.BytesIO()
-            pdf = pisa.pisaDocument(io.StringIO(html_content), result)
+            pdf = pisa.pisaDocument(io.StringIO(pisa_html), result)
             pisa_bytes = result.getvalue()
             if not pdf.err and pisa_bytes.startswith(b"%PDF-"):
                 logger.info("xhtml2pdf successfully generated PDF fallback.")
@@ -388,17 +395,20 @@ async def generate_lab_report_html(report_number: str, data: dict) -> str:
     folder_name = "lab_reports"
     output_dir = _ensure_output_dir(folder_name)
 
-    # Try to generate a real PDF, fall back to HTML if it fails
+    # Generate a real PDF and strictly validate %PDF- signature (never save HTML as PDF)
     try:
         pdf_bytes = await run_in_threadpool(html_to_pdf, html)
-        file_path = output_dir / f"{report_number}.pdf"
-        file_path.write_bytes(pdf_bytes)
-        logger.info("Report PDF generated: %s", file_path)
     except Exception as exc:
-        logger.warning("PDF conversion failed (%s), falling back to HTML", exc)
-        file_path = output_dir / f"{report_number}.html"
-        file_path.write_text(html, encoding="utf-8")
-        logger.info("Report HTML generated: %s", file_path)
+        logger.error("Lab report PDF conversion failed for %s: %s", report_number, exc)
+        raise
+
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes).startswith(b"%PDF-"):
+        logger.error("Lab report PDF conversion returned non-PDF bytes for %s", report_number)
+        raise ValueError(f"Generated lab report for {report_number} is not a valid PDF")
+
+    file_path = output_dir / f"{report_number}.pdf"
+    file_path.write_bytes(bytes(pdf_bytes))
+    logger.info("Report PDF generated: %s", file_path)
 
     # Return web-relative path with forward slashes (strip leading 'app' prefix)
     relative = str(file_path).replace("\\", "/")

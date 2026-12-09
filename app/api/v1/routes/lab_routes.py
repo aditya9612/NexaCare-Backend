@@ -330,9 +330,12 @@ async def collect_sample(
 async def list_samples(
     db: DbSession,
     current_user: CurrentUser,
-    page: int = 1,
-    size: int = 20,
-    status: str | None = None,
+    page: int = Query(1, ge=1, description="Page number"),
+    size: int = Query(20, ge=1, le=100, description="Page size"),
+    status: str | None = Query(
+        None,
+        description="Filter by sample status: 'pending' (or 'collect' / 'pending_collection'), 'collected', or 'rejected'",
+    ),
     _: User = Depends(require_permission("lab", "read")),
 ):
     result = await LabService(db).list_samples(page=page, size=size, status=status, current_user=current_user)

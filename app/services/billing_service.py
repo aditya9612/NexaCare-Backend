@@ -896,7 +896,7 @@ class BillingService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch bill cancelled notification: %s", exc)
 
-        return self._to_billing_response(billing)
+        return self._to_response(billing)
 
     async def delete(self, billing_id: int, user_id: int, current_user = None, hospital_id: int | None = None) -> None:
         from app.core.dependencies import resolve_tenant_id

@@ -378,6 +378,24 @@ class SampleRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    def _apply_filters(
+        self,
+        query,
+        status: str | None = None,
+        department_id: int | None = None,
+        hospital_id: int | None = None,
+    ):
+        query = query.join(TestOrder, Sample.test_order_id == TestOrder.id).where(
+            TestOrder.is_deleted.is_(False)
+        )
+        if hospital_id is not None:
+            query = query.where(TestOrder.hospital_id == hospital_id)
+        if status:
+            query = query.where(func.lower(Sample.status) == status.strip().lower())
+        if department_id:
+            query = query.where(TestOrder.department_id == department_id)
+        return query
+
     async def list_all(
         self,
         skip: int = 0,
@@ -386,13 +404,12 @@ class SampleRepository:
         department_id: int | None = None,
         hospital_id: int | None = None,
     ) -> list[Sample]:
-        query = select(Sample).join(TestOrder, Sample.test_order_id == TestOrder.id)
-        if hospital_id is not None:
-            query = query.where(TestOrder.hospital_id == hospital_id)
-        if status:
-            query = query.where(Sample.status == status)
-        if department_id:
-            query = query.where(TestOrder.department_id == department_id)
+        query = self._apply_filters(
+            select(Sample),
+            status=status,
+            department_id=department_id,
+            hospital_id=hospital_id,
+        )
         result = await self.db.execute(query.order_by(Sample.created_at.desc()).offset(skip).limit(limit))
         return list(result.scalars().all())
 
@@ -402,13 +419,12 @@ class SampleRepository:
         department_id: int | None = None,
         hospital_id: int | None = None,
     ) -> int:
-        query = select(func.count()).select_from(Sample).join(TestOrder, Sample.test_order_id == TestOrder.id)
-        if hospital_id is not None:
-            query = query.where(TestOrder.hospital_id == hospital_id)
-        if status:
-            query = query.where(Sample.status == status)
-        if department_id:
-            query = query.where(TestOrder.department_id == department_id)
+        query = self._apply_filters(
+            select(func.count()).select_from(Sample),
+            status=status,
+            department_id=department_id,
+            hospital_id=hospital_id,
+        )
         return (await self.db.scalar(query)) or 0
 
     async def get_by_id(self, sample_id: int, hospital_id: int | None = None) -> Sample | None:

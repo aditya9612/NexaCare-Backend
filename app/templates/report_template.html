@@ -26,65 +26,146 @@
       background: #ffffff;
     }
 
-    /* Header & Letterhead */
-    .header-table {
+    /* Hospital Branding Header — Matching Discharge Summary */
+    .rh-brand-table {
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 12px;
-      padding-bottom: 10px;
-      border-bottom: 2.5px solid #1e40af;
+      table-layout: fixed;
+      margin-bottom: 6px;
+      border-bottom: 1px solid #d1d5db;
+    }
+
+    .rh-brand-left {
+      vertical-align: middle;
+      padding: 0 10px 4px 0;
+    }
+
+    .rh-brand-inner {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .rh-logo-cell {
+      width: 1px;
+      vertical-align: middle;
+      padding: 0 10px 0 0;
     }
 
     .hospital-logo {
-      max-height: 54px;
-      max-width: 110px;
+      display: block;
+      max-height: 46px;
+      max-width: 112px;
       height: auto;
       width: auto;
       object-fit: contain;
-      vertical-align: middle;
-      display: block;
     }
 
-    .hospital-name {
-      font-size: 12.5pt;
-      font-weight: 800;
-      color: #1e3a8a;
-      letter-spacing: 0.2px;
-      text-transform: uppercase;
+    .hospital-info-cell {
+      vertical-align: middle;
+      padding: 0;
+    }
+
+    .hospital-info-cell h1 {
+      font-size: 14.5pt;
+      font-weight: bold;
+      color: #111111;
+      line-height: 1.15;
       margin: 0;
-      line-height: 1.2;
-      white-space: nowrap;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
 
-    .hospital-sub {
-      font-size: 8pt;
-      color: #64748b;
-      margin-top: 3px;
-      line-height: 1.35;
-    }
-
-    .report-meta-box {
-      text-align: right;
+    .rh-brand-right {
+      width: 120px;
       vertical-align: middle;
-      width: 28%;
-      white-space: nowrap;
+      text-align: right;
+      padding: 0 0 4px 0;
     }
 
-    .report-title-badge {
-      display: block;
-      font-size: 12.5pt;
+    .accreditation-logo {
+      display: inline-block;
+      max-height: 48px;
+      max-width: 72px;
+      height: auto;
+      width: auto;
+      object-fit: contain;
+    }
+
+    /* Two-Column Doctor (Left) & Hospital (Right) Details */
+    .rh-doc-hosp-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin-bottom: 6px;
+      font-size: 9pt;
+      line-height: 1.32;
+      color: #111111;
+    }
+
+    .rh-doc-col {
+      vertical-align: top;
+      padding: 0 12px 0 0;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
+    }
+
+    .rh-hosp-col {
+      vertical-align: top;
+      padding: 0;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
+    }
+
+    .rh-doc-name {
+      font-weight: bold;
+      font-size: 9.8pt;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .rh-doc-role {
+      font-weight: normal;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .rh-doc-qual {
+      font-weight: normal;
+      color: #111111;
+    }
+
+    .rh-doc-reg {
+      margin-top: 2px;
+      color: #111111;
+    }
+
+    .rh-hosp-row-gap {
+      margin-top: 2px;
+    }
+
+    .doc-main-title-bar {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 4px 0 8px 0;
+      border-top: 1.5px solid #1e40af;
+      border-bottom: 1.5px solid #1e40af;
+      padding: 4px 0;
+    }
+
+    .doc-main-title {
+      font-size: 11.5pt;
       font-weight: 700;
-      color: #1e40af;
       letter-spacing: 0.5px;
       text-transform: uppercase;
-      margin-bottom: 3px;
-      white-space: nowrap;
+      color: #1e40af;
+      padding: 4px 0;
     }
 
-    .meta-line {
-      font-size: 8.5pt;
+    .report-meta-inline {
+      text-align: right;
+      font-size: 8.2pt;
       color: #334155;
-      margin: 2px 0;
+      padding: 4px 0;
     }
 
     .status-badge {
@@ -312,40 +393,83 @@
 </head>
 <body>
 
-  <!-- Header / Letterhead -->
-  <table class="header-table">
+  <!-- A. Top Brand Header (Matching Discharge Summary) -->
+  <table class="rh-brand-table">
     <tr>
-      <td style="vertical-align: middle;">
-        <table style="border: none; border-collapse: collapse; margin: 0; padding: 0;">
+      <td class="rh-brand-left">
+        <table class="rh-brand-inner">
           <tr>
             {% if hospital_logo %}
-            <td style="border: none; padding: 0 12px 0 0; vertical-align: middle;">
-              <img src="{{ hospital_logo }}" class="hospital-logo" alt="Hospital Logo">
+            <td class="rh-logo-cell">
+              <img class="hospital-logo" src="{{ hospital_logo }}" alt="Hospital Logo" />
             </td>
             {% endif %}
-            <td style="border: none; padding: 0; vertical-align: middle;">
-              {% if hospital_name %}
-              <div class="hospital-name">{{ hospital_name }}</div>
-              {% endif %}
-              <div class="hospital-sub">
-                {% if hospital_address %}{{ hospital_address }}<br>{% endif %}
-                {% if hospital_phone %}<span>Phone: {{ hospital_phone }}</span>{% endif %}
-                {% if hospital_phone and hospital_email %} | {% endif %}
-                {% if hospital_email %}<span>Email: {{ hospital_email }}</span>{% endif %}
-                {% if hospital_website %}<br><span>Web: {{ hospital_website }}</span>{% endif %}
-              </div>
+            <td class="hospital-info-cell">
+              {% if hospital_name %}<h1>{{ hospital_name }}</h1>{% endif %}
             </td>
           </tr>
         </table>
       </td>
-      <td class="report-meta-box">
-        <div class="report-title-badge">Diagnostic Report</div>
-        <div class="meta-line"><strong>Report No:</strong> {{ report_number }}</div>
-        <div class="meta-line"><strong>Order No:</strong> {{ order_number }}</div>
-        <div class="meta-line"><strong>Date:</strong> {{ generated_at }}</div>
-        <div class="meta-line" style="margin-top: 4px;">
-          <span class="status-badge status-{{ (status or 'draft') | lower }}">{{ (status or 'draft') | upper }}</span>
+      <td class="rh-brand-right">
+        {% if is_nabh_accredited and accreditation_logo_data_uri %}
+        <img class="accreditation-logo" src="{{ accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  <!-- B. Two-Column Doctor (Left) & Hospital (Right) Information Section -->
+  <table class="rh-doc-hosp-table">
+    <colgroup>
+      <col style="width: 52%;" />
+      <col style="width: 48%;" />
+    </colgroup>
+    <tr>
+      <td class="rh-doc-col" style="width: 52%;">
+        {% if doctor_name %}
+        <div class="rh-doc-name">{{ doctor_name }}</div>
+        {% endif %}
+        {% if doctor_specialization %}
+        <div class="rh-doc-role">{{ doctor_specialization }}</div>
+        {% endif %}
+        {% if doctor_qualification %}
+        <div class="rh-doc-qual">{{ doctor_qualification }}</div>
+        {% endif %}
+        {% if doctor_license %}
+        <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ doctor_license }}</div>
+        {% elif doctor_code %}
+        <div class="rh-doc-reg"><strong>Doctor Code :</strong> {{ doctor_code }}</div>
+        {% endif %}
+      </td>
+      <td class="rh-hosp-col" style="width: 48%;">
+        {% if hospital_name %}
+        <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ hospital_name }}</span></div>
+        {% endif %}
+        {% if hospital_address %}
+        <div><strong>Address :</strong> {{ hospital_address }}</div>
+        {% endif %}
+        {% if hospital_phone %}
+        <div class="rh-hosp-row-gap"><strong>Phone :</strong> {{ hospital_phone }}</div>
+        {% endif %}
+        {% if hospital_email or hospital_website %}
+        <div class="rh-hosp-row-gap">
+          {%- if hospital_email -%}<strong>Email :</strong> {{ hospital_email }}{%- endif -%}
+          {%- if hospital_website -%}{%- if hospital_email %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{ hospital_website }}{%- endif -%}
         </div>
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  <!-- Diagnostic Report Title & Meta Bar -->
+  <table class="doc-main-title-bar">
+    <tr>
+      <td class="doc-main-title">DIAGNOSTIC REPORT</td>
+      <td class="report-meta-inline">
+        <strong>Report No:</strong> {{ report_number }} &nbsp;|&nbsp;
+        <strong>Order No:</strong> {{ order_number }} &nbsp;|&nbsp;
+        <strong>Date:</strong> {{ generated_at }} &nbsp;|&nbsp;
+        <span class="status-badge status-{{ (status or 'draft') | lower }}">{{ (status or 'draft') | upper }}</span>
       </td>
     </tr>
   </table>

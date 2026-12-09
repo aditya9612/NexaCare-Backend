@@ -8,7 +8,7 @@ from app.models.doctor_model import Doctor, DoctorSchedule
 from app.models.doctor_medical_record_model import DoctorMedicalRecord, PatientDiagnosis, TreatmentNote
 from app.models.inventory_model import InventoryItem, ReorderAlert, StockTransaction, Warehouse
 from app.models.vendor_model import Vendor
-from app.models.lab_model import LabReport, LabTest, Sample, TestOrder, TestResult
+from app.models.lab_model import LabReport, LabReportShareLog, LabTest, Sample, TestOrder, TestResult
 from app.models.nurse_model import (
     Nurse,
     NurseAttendance,
@@ -143,6 +143,7 @@ __all__ = [
     "Sample",
     "TestResult",
     "LabReport",
+    "LabReportShareLog",
     "InventoryItem",
     "StockTransaction",
     "Vendor",

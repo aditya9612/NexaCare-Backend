@@ -138,6 +138,31 @@ async def init_db():
                     UNIQUE KEY uq_hospital_module (hospital_id, module_code),
                     KEY ix_hospital_modules_lookup (hospital_id, is_active)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
+                """CREATE TABLE IF NOT EXISTS lab_report_share_logs (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    hospital_id INT NULL,
+                    report_id INT NOT NULL,
+                    patient_id INT NOT NULL,
+                    sharing_method VARCHAR(30) NOT NULL,
+                    recipient_details VARCHAR(255) NOT NULL,
+                    shared_by INT NULL,
+                    shared_at DATETIME NOT NULL,
+                    delivery_status VARCHAR(30) NOT NULL,
+                    failure_reason TEXT NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    KEY ix_lab_report_share_logs_hospital_id (hospital_id),
+                    KEY ix_lab_report_share_logs_report_id (report_id),
+                    KEY ix_lab_report_share_logs_patient_id (patient_id),
+                    KEY ix_lab_report_share_logs_sharing_method (sharing_method),
+                    KEY ix_lab_report_share_logs_shared_by (shared_by),
+                    KEY ix_lab_report_share_logs_shared_at (shared_at),
+                    KEY ix_lab_report_share_logs_delivery_status (delivery_status),
+                    CONSTRAINT fk_lab_share_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE SET NULL,
+                    CONSTRAINT fk_lab_share_report FOREIGN KEY (report_id) REFERENCES lab_reports(id) ON DELETE CASCADE,
+                    CONSTRAINT fk_lab_share_patient FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE,
+                    CONSTRAINT fk_lab_share_user FOREIGN KEY (shared_by) REFERENCES users(id) ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""",
             ]:
                 try:
                     await session.execute(text(col_stmt))
@@ -192,19 +217,42 @@ async def _seed_roles_and_permissions(session: AsyncSession) -> None:
     from app.models.role_model import Role, RolePermission
 
     role_names = list(UserRole.ALL)
-    
-    # Load existing roles
-    existing_roles_res = await session.execute(select(Role))
+    role_archetype_map = {
+        UserRole.DOCTOR: "DOCTOR",
+        UserRole.NURSE: "NURSE",
+        UserRole.RECEPTIONIST: "RECEPTIONIST",
+        UserRole.PHARMACIST: "PHARMACIST",
+        UserRole.LAB_TECHNICIAN: "LAB_TECHNICIAN",
+        UserRole.ACCOUNTANT: "ACCOUNTANT",
+        UserRole.HOSPITAL_ADMIN: "HOSPITAL_ADMIN",
+        UserRole.SUPER_ADMIN: "SUPER_ADMIN",
+        UserRole.PATIENT: "PATIENT",
+    }
+
+    # Load existing global/system roles
+    existing_roles_res = await session.execute(select(Role).where(Role.hospital_id.is_(None)))
     existing_roles = {r.name: r for r in existing_roles_res.scalars().all()}
-    
+
     roles = {}
     for name in role_names:
+        archetype = role_archetype_map.get(name)
         if name not in existing_roles:
-            role_obj = Role(name=name, description=f"{name} role")
+            role_obj = Role(
+                name=name,
+                description=f"{name} role",
+                hospital_id=None,
+                base_role_type=archetype,
+                is_system=True,
+            )
             session.add(role_obj)
             roles[name] = role_obj
         else:
-            roles[name] = existing_roles[name]
+            role_obj = existing_roles[name]
+            if not role_obj.is_system:
+                role_obj.is_system = True
+            if role_obj.base_role_type is None and archetype:
+                role_obj.base_role_type = archetype
+            roles[name] = role_obj
     await session.flush()
 
     resources = [

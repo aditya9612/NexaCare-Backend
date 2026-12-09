@@ -73,7 +73,7 @@
       display: block;
       max-height: 50px;
       max-width: 130px;
-      height: 50px;
+      height: auto;
       width: auto;
       object-fit: contain;
     }
@@ -250,7 +250,7 @@
             <td class="header-info-cell">
             {% elif hospital_logo %}
             <td class="header-logo-cell">
-              <img src="{{ hospital_logo }}" class="hospital-logo" alt="Logo" height="50" />
+              <img src="{{ hospital_logo }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
             {% else %}

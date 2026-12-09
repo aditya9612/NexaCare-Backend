@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.constants import LabOrderStatus
-from app.models.lab_model import LabReport, LabTest, Sample, TestOrder, TestResult
+from app.models.lab_model import LabReport, LabReportShareLog, LabTest, Sample, TestOrder, TestResult
 from app.utils.helpers import utc_now
 
 
@@ -691,3 +691,119 @@ class LabReportRepository:
         query = query.order_by(LabReport.created_at.desc()).limit(limit)
         result = await self.db.execute(query)
         return list(result.scalars().all())
+
+
+class LabReportShareLogRepository:
+    """Persistence and tenant-scoped lookup for lab report sharing history."""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def create(self, log_entry: LabReportShareLog) -> LabReportShareLog:
+        self.db.add(log_entry)
+        await self.db.flush()
+        await self.db.refresh(log_entry)
+        return log_entry
+
+    @staticmethod
+    def _apply_filters(
+        query,
+        *,
+        hospital_id: int | None = None,
+        report_id: int | None = None,
+        patient_id: int | None = None,
+        patient_ids: list[int] | None = None,
+        sharing_method: str | None = None,
+        delivery_status: str | None = None,
+    ):
+        if hospital_id is not None:
+            query = query.where(LabReportShareLog.hospital_id == hospital_id)
+        if report_id is not None:
+            query = query.where(LabReportShareLog.report_id == report_id)
+        if patient_id is not None:
+            query = query.where(LabReportShareLog.patient_id == patient_id)
+        if patient_ids is not None:
+            query = query.where(LabReportShareLog.patient_id.in_(patient_ids))
+        if sharing_method:
+            query = query.where(func.lower(LabReportShareLog.sharing_method) == sharing_method.strip().lower())
+        if delivery_status:
+            query = query.where(func.lower(LabReportShareLog.delivery_status) == delivery_status.strip().lower())
+        return query
+
+    async def list_all(
+        self,
+        *,
+        hospital_id: int | None = None,
+        report_id: int | None = None,
+        patient_id: int | None = None,
+        patient_ids: list[int] | None = None,
+        sharing_method: str | None = None,
+        delivery_status: str | None = None,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> list[LabReportShareLog]:
+        query = select(LabReportShareLog).options(
+            selectinload(LabReportShareLog.shared_by_user),
+            selectinload(LabReportShareLog.patient),
+            selectinload(LabReportShareLog.report),
+        )
+        query = self._apply_filters(
+            query,
+            hospital_id=hospital_id,
+            report_id=report_id,
+            patient_id=patient_id,
+            patient_ids=patient_ids,
+            sharing_method=sharing_method,
+            delivery_status=delivery_status,
+        )
+        query = query.order_by(LabReportShareLog.shared_at.desc(), LabReportShareLog.id.desc())
+        result = await self.db.execute(query.offset(skip).limit(limit))
+        return list(result.scalars().all())
+
+    async def count_all(
+        self,
+        *,
+        hospital_id: int | None = None,
+        report_id: int | None = None,
+        patient_id: int | None = None,
+        patient_ids: list[int] | None = None,
+        sharing_method: str | None = None,
+        delivery_status: str | None = None,
+    ) -> int:
+        query = select(func.count()).select_from(LabReportShareLog)
+        query = self._apply_filters(
+            query,
+            hospital_id=hospital_id,
+            report_id=report_id,
+            patient_id=patient_id,
+            patient_ids=patient_ids,
+            sharing_method=sharing_method,
+            delivery_status=delivery_status,
+        )
+        return (await self.db.scalar(query)) or 0
+
+    async def list_by_report_id(
+        self,
+        report_id: int,
+        *,
+        hospital_id: int | None = None,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> list[LabReportShareLog]:
+        return await self.list_all(
+            hospital_id=hospital_id,
+            report_id=report_id,
+            skip=skip,
+            limit=limit,
+        )
+
+    async def count_by_report_id(
+        self,
+        report_id: int,
+        *,
+        hospital_id: int | None = None,
+    ) -> int:
+        return await self.count_all(
+            hospital_id=hospital_id,
+            report_id=report_id,
+        )

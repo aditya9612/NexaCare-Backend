@@ -317,6 +317,7 @@ class AuthService:
                         await self.db.flush()
 
                 if patient is None:
+                    from app.utils.barcode_utils import assign_patient_barcode
                     from app.utils.helpers import generate_mrn
                     parts = (user.full_name or "Patient User").split(maxsplit=1)
                     first_name = parts[0]
@@ -333,6 +334,7 @@ class AuthService:
                     )
                     self.db.add(patient)
                     await self.db.flush()
+                    await assign_patient_barcode(self.db, patient)
             return patient.is_deleted
         elif user.role.name in {
             UserRole.RECEPTIONIST,
@@ -542,9 +544,9 @@ class AuthService:
 
                 is_super_admin = bool(user.role and user.role.name == UserRole.SUPER_ADMIN)
 
-                # If user has not configured a PIN or explicitly requested OTP: issue short-lived challenge
+                # Unless explicit require_otp=False (with PIN configured), issue short-lived OTP challenge
                 # SUPER_ADMIN has full system access and directly logs in with password without OTP challenge
-                if not is_super_admin and (not user.hashed_pin or data.require_otp):
+                if not is_super_admin and (not user.hashed_pin or data.require_otp is not False):
                     if not user.is_active:
                         raise UnauthorizedException("Account not activated. Please verify OTP.")
 
@@ -560,7 +562,7 @@ class AuthService:
                         masked_email=masked,
                         message=f"OTP sent to your registered email {masked}",
                         require_otp=True,
-                        is_pin_set=False,
+                        is_pin_set=bool(user.hashed_pin),
                     )
             else:
                 raise UnauthorizedException("Invalid credentials")

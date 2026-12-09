@@ -79,6 +79,7 @@ RESOURCE_MODULE_MAP: dict[str, str] = {
     "lab_reports": "LABORATORY",
     "inventory": "INVENTORY",
     "vendors": "INVENTORY",
+    "vendor": "INVENTORY",
     "beds": "BED_MGMT",
     "bed_allocation": "BED_MGMT",
     "icu": "ICU_TELEMETRY",
@@ -92,6 +93,7 @@ RESOURCE_MODULE_MAP: dict[str, str] = {
     "permissions": "SETTINGS",
     "admin": "SETTINGS",
     "notifications": "NOTIFICATIONS",
+    "email": "NOTIFICATIONS",
     "voice_reminder": "VOICE_REMIND",
     "voice_assistant": "VOICE_ASSISTANT",
     "ai": "AI_ASSISTANT",
@@ -152,8 +154,10 @@ class ModuleService:
         # Fallback Tier 3: Database
         db_mods = await self.repo.get_active_module_codes(hospital_id)
         if not db_mods:
-            # If no rows exist yet for this hospital, safely grandfather foundational modules
-            db_mods = set(FOUNDATIONAL_MODULES)
+            # Grandfather foundational modules ONLY when the hospital has zero explicit module rows
+            existing_rows = await self.repo.get_hospital_modules(hospital_id)
+            if not existing_rows:
+                db_mods = set(FOUNDATIONAL_MODULES)
 
         # Update L1
         _l1_module_cache[hospital_id] = L1ModuleCacheEntry(db_mods, current_version)
@@ -195,6 +199,22 @@ class ModuleService:
                 f"Cannot activate module '{target_module_code}': Missing required prerequisites: {', '.join(missing)}"
             )
 
+    def validate_deactivation(self, target_module_code: str, currently_active: set[str]) -> None:
+        """
+        Ensures no currently active module depends on target_module_code before deactivation.
+        Raises BadRequestException if active dependent modules exist.
+        """
+        active_dependents = [
+            mod
+            for mod in sorted(currently_active)
+            if mod != target_module_code and target_module_code in PREREQUISITES.get(mod, [])
+        ]
+        if active_dependents:
+            raise BadRequestException(
+                f"Cannot deactivate module '{target_module_code}': "
+                f"Required by active dependent module(s): {', '.join(active_dependents)}"
+            )
+
     async def set_hospital_module_status(
         self,
         hospital_id: int,
@@ -209,9 +229,11 @@ class ModuleService:
         if module_code not in ALL_MODULES:
             raise BadRequestException(f"Invalid module code: '{module_code}'")
 
+        active_now = await self.get_active_modules(hospital_id)
         if is_active:
-            active_now = await self.get_active_modules(hospital_id)
             self.validate_prerequisites(module_code, active_now)
+        else:
+            self.validate_deactivation(module_code, active_now)
 
         await self.repo.set_hospital_module_status(
             hospital_id=hospital_id,

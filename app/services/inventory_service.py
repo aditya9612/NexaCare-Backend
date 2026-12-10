@@ -930,7 +930,7 @@ class InventoryService:
             if isinstance(dt, datetime):
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
+                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %I:%M:%S %p")
             return str(dt)
 
         branding = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=hospital_id)
@@ -949,7 +949,7 @@ class InventoryService:
             ]
 
             hdr_row = apply_excel_hospital_header(ws, branding, "Inventory Items Export", total_records=len(items))
-            gen_time_ist = get_now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
+            gen_time_ist = get_now_ist().strftime("%Y-%m-%d %I:%M:%S %p IST")
             ws.cell(
                 row=3,
                 column=1,
@@ -1043,7 +1043,7 @@ class InventoryService:
 
             html = template.render(
                 items=formatted_items,
-                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=get_now_ist().strftime("%Y-%m-%d %I:%M:%S %p"),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

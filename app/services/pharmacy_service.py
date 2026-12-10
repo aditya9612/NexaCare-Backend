@@ -1572,8 +1572,6 @@ class PharmacyService:
                     notes=f"Walk-in sale for invoice {invoice.invoice_number}",
                     performed_by=user_id
                 )
-                # Legacy mirror sync
-                await self.medicine_repo.update_stock(item.medicine_id, -item.quantity)
 
         if prescription:
             prescription.status = "completed"

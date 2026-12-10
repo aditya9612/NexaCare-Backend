@@ -809,49 +809,72 @@ class LabService:
             raise ConflictException("Sample has already been collected for this test order")
 
         user_id = current_user.id
+        sample_status = data.status or SampleStatus.COLLECTED
         sample = Sample(
             test_order_id=data.test_order_id,
             sample_code=generate_sample_code(),
             sample_type=data.sample_type,
-            collected_at=utc_now(),
+            collected_at=utc_now() if sample_status == SampleStatus.COLLECTED else None,
             collection_date=data.collection_date,
             collected_by=user_id,
-            status=SampleStatus.COLLECTED,
+            status=sample_status,
             volume=data.volume,
             vial_condition=data.vial_condition,
             notes=data.notes,
         )
         sample = await self.sample_repo.create(sample)
-        order.status = LabOrderStatus.SAMPLE_COLLECTED
-        await self.order_repo.update(order)
+        if sample_status == SampleStatus.COLLECTED:
+            order.status = LabOrderStatus.SAMPLE_COLLECTED
+            await self.order_repo.update(order)
         await self.audit_repo.create("create", "lab_sample", user_id=user_id, resource_id=str(sample.id))
 
-        try:
-            if order.patient_id:
-                from app.models.patient_model import Patient
-                patient = await self.db.get(Patient, order.patient_id)
-                if patient and not getattr(patient, "is_deleted", False) and patient.user_id:
-                    from app.services.notification_service import NotificationService
-                    await NotificationService(self.db).dispatch_notification(
-                        user_id=patient.user_id,
-                        title="Sample Collected",
-                        message=f"Your sample for lab order {order.order_number} has been collected.",
-                        notification_type="PATIENT_SAMPLE_COLLECTED",
-                        reference_type="TEST_ORDER",
-                        reference_id=order.id,
-                        priority="NORMAL",
-                    )
-        except Exception as notif_exc:
-            import logging
-            logging.getLogger(__name__).warning(
-                "Failed to dispatch patient sample collected notification: %s",
-                notif_exc,
-            )
+        if sample_status == SampleStatus.COLLECTED:
+            try:
+                if order.patient_id:
+                    from app.models.patient_model import Patient
+                    patient = await self.db.get(Patient, order.patient_id)
+                    if patient and not getattr(patient, "is_deleted", False) and patient.user_id:
+                        from app.services.notification_service import NotificationService
+                        await NotificationService(self.db).dispatch_notification(
+                            user_id=patient.user_id,
+                            title="Sample Collected",
+                            message=f"Your sample for lab order {order.order_number} has been collected.",
+                            notification_type="PATIENT_SAMPLE_COLLECTED",
+                            reference_type="TEST_ORDER",
+                            reference_id=order.id,
+                            priority="NORMAL",
+                        )
+            except Exception as notif_exc:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Failed to dispatch patient sample collected notification: %s",
+                    notif_exc,
+                )
+        elif sample_status == SampleStatus.REJECTED:
+            await self._notify_sample_rejected_safely(sample)
 
         return SampleResponse.model_validate(sample)
 
     async def list_samples(self, page: int = 1, size: int = 20, status: str | None = None, current_user=None):
         skip = (page - 1) * size
+
+        normalized_status: str | None = None
+        if status is not None:
+            clean = status.strip().lower()
+            if clean:
+                status_map = {
+                    "pending": SampleStatus.PENDING,
+                    "collect": SampleStatus.PENDING,
+                    "pending_collection": SampleStatus.PENDING,
+                    "pending collection": SampleStatus.PENDING,
+                    "collected": SampleStatus.COLLECTED,
+                    "rejected": SampleStatus.REJECTED,
+                }
+                if clean not in status_map:
+                    raise BadRequestException(
+                        f"Invalid sample status '{status}'. Allowed values: pending, collect, collected, rejected."
+                    )
+                normalized_status = status_map[clean]
 
         department_id = None
         role_name = current_user.role.name.lower() if current_user and current_user.role else ""
@@ -865,13 +888,13 @@ class LabService:
         items = await self.sample_repo.list_all(
             skip=skip,
             limit=size,
-            status=status,
+            status=normalized_status,
             department_id=department_id,
             hospital_id=hospital_id,
         )
 
         total = await self.sample_repo.count_all(
-            status=status,
+            status=normalized_status,
             department_id=department_id,
             hospital_id=hospital_id,
         )

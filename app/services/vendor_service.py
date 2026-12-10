@@ -405,8 +405,8 @@ class VendorService:
                     sanitize_excel_cell(v.gst_number or ""),
                     sanitize_excel_cell(v.service_type or ""),
                     sanitize_excel_cell("Active" if v.is_active else "Inactive"),
-                    sanitize_excel_cell(v.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v.created_at, datetime) else str(v.created_at)),
-                    sanitize_excel_cell(v.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v.updated_at, datetime) else str(v.updated_at))
+                    sanitize_excel_cell(format_datetime_ist_12h(v.created_at, assume_utc_if_naive=True, empty="") if isinstance(v.created_at, datetime) else str(v.created_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(v.updated_at, assume_utc_if_naive=True, empty="") if isinstance(v.updated_at, datetime) else str(v.updated_at))
                 ]
                 ws.append(row)
 
@@ -420,7 +420,7 @@ class VendorService:
         elif clean_format == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
+            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default
@@ -468,13 +468,13 @@ class VendorService:
                     "gst_number": wrap_val(v.gst_number, 12),
                     "service_type": wrap_val(v.service_type, 12),
                     "is_active": v.is_active,
-                    "created_at": v.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v.created_at, datetime) else str(v.created_at),
-                    "updated_at": v.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v.updated_at, datetime) else str(v.updated_at)
+                    "created_at": format_datetime_ist_12h(v.created_at, assume_utc_if_naive=True, empty="") if isinstance(v.created_at, datetime) else str(v.created_at),
+                    "updated_at": format_datetime_ist_12h(v.updated_at, assume_utc_if_naive=True, empty="") if isinstance(v.updated_at, datetime) else str(v.updated_at)
                 })
 
             html_content = template.render(
                 vendors=formatted_vendors,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

@@ -332,9 +332,12 @@ async def collect_sample(
 async def list_samples(
     db: DbSession,
     current_user: CurrentUser,
-    page: int = 1,
-    size: int = 20,
-    status: str | None = None,
+    page: int = Query(1, ge=1, description="Page number"),
+    size: int = Query(20, ge=1, le=100, description="Page size"),
+    status: str | None = Query(
+        None,
+        description="Filter by sample status: 'pending' (or 'collect' / 'pending_collection'), 'collected', or 'rejected'",
+    ),
     _: User = Depends(require_permission("lab", "read")),
 ):
     result = await LabService(db).list_samples(page=page, size=size, status=status, current_user=current_user)
@@ -590,11 +593,45 @@ async def download_lab_report(
     current_user: CurrentUser,
     _: User = Depends(require_permission("lab", "export")),
 ):
-    _, _, disk_path, _ = await LabService(db).ensure_report_pdf(
-        report_id,
-        current_user,
-        action="download",
-    )
+    from fastapi import HTTPException
+    from app.core.exceptions import ForbiddenException, NotFoundException
+    from app.core.logger import logger
+    import os
+
+    def _is_valid_pdf_file(candidate_path: str | None) -> bool:
+        if not candidate_path or not candidate_path.lower().endswith(".pdf"):
+            return False
+        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) < 5:
+            return False
+        try:
+            with open(candidate_path, "rb") as f:
+                return f.read(5) == b"%PDF-"
+        except OSError:
+            return False
+
+    try:
+        _, _, disk_path, _ = await LabService(db).ensure_report_pdf(
+            report_id,
+            current_user,
+            action="download",
+        )
+    except (NotFoundException, ForbiddenException, HTTPException):
+        raise
+    except Exception as exc:
+        logger.error("Failed to prepare lab report PDF for report_id=%s: %s", report_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to generate lab report PDF. Please try again later.",
+        ) from exc
+
+    if not disk_path or not os.path.exists(disk_path):
+        raise NotFoundException("Report PDF file not found")
+    if not _is_valid_pdf_file(disk_path):
+        logger.error("Refusing to serve invalid PDF file for report_id=%s (path=%s)", report_id, disk_path)
+        raise HTTPException(
+            status_code=500,
+            detail="Lab report PDF file is invalid or corrupted.",
+        )
 
     return FileResponse(
         disk_path,

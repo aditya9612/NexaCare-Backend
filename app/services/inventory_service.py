@@ -917,21 +917,10 @@ class InventoryService:
         from app.services.branding_resolver_service import BrandingResolverService
         from app.utils.excel_security import sanitize_excel_cell
         from app.utils.excel_branding import apply_excel_hospital_header, style_excel_header_row, auto_fit_columns
-        from app.utils.helpers import get_now_ist
-
-        try:
-            ist_tz = ZoneInfo("Asia/Kolkata")
-        except ZoneInfoNotFoundError:
-            ist_tz = timezone(timedelta(hours=5, minutes=30))
+        from app.utils.helpers import format_datetime_ist_12h
 
         def format_datetime_ist(dt: Any, default: str = "") -> str:
-            if not dt:
-                return default
-            if isinstance(dt, datetime):
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
-            return str(dt)
+            return format_datetime_ist_12h(dt, assume_utc_if_naive=True, empty=default)
 
         branding = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=hospital_id)
         items = await self.item_repo.get_all_active(hospital_id=hospital_id)
@@ -949,14 +938,6 @@ class InventoryService:
             ]
 
             hdr_row = apply_excel_hospital_header(ws, branding, "Inventory Items Export", total_records=len(items))
-            gen_time_ist = get_now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
-            ws.cell(
-                row=3,
-                column=1,
-                value=sanitize_excel_cell(
-                    f"Report: Inventory Items Export | Generated: {gen_time_ist} | Total Records: {len(items)}"
-                ),
-            )
             style_excel_header_row(ws, headers, header_row_idx=hdr_row)
 
             for sr_no, item in enumerate(items, start=1):
@@ -1043,7 +1024,7 @@ class InventoryService:
 
             html = template.render(
                 items=formatted_items,
-                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

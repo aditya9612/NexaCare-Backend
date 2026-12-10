@@ -317,10 +317,62 @@ async def export_excel(
         media_type = "application/octet-stream"
         filename = f"{report_type}_report_{export.id}{ext}"
 
-    return FileResponse(
-        disk_path,
+    if ext not in (".pdf", ".xlsx"):
+        return FileResponse(
+            disk_path,
+            media_type=media_type,
+            filename=filename,
+        )
+
+    from fastapi.responses import Response
+    from io import BytesIO
+    from app.utils.helpers import format_datetime_ist_12h, utc_now
+
+    downloaded_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+    with open(disk_path, "rb") as stored_file:
+        raw_bytes = stored_file.read()
+
+    if ext == ".pdf":
+        import pypdf
+        from reportlab.pdfgen import canvas
+
+        reader = pypdf.PdfReader(BytesIO(raw_bytes))
+        writer = pypdf.PdfWriter()
+        for idx, page in enumerate(reader.pages):
+            if idx == len(reader.pages) - 1:
+                w = float(page.mediabox.width)
+                overlay_buf = BytesIO()
+                c = canvas.Canvas(overlay_buf, pagesize=(w, float(page.mediabox.height)))
+                c.setFont("Helvetica", 8)
+                c.drawRightString(w - 24, 14, f"Downloaded At: {downloaded_at}")
+                c.save()
+                overlay_buf.seek(0)
+                overlay_page = pypdf.PdfReader(overlay_buf).pages[0]
+                page.merge_page(overlay_page)
+            writer.add_page(page)
+        out_buf = BytesIO()
+        writer.write(out_buf)
+        content = out_buf.getvalue()
+    else:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(BytesIO(raw_bytes))
+        ws = wb.active
+        ws.append([])
+        ws.append(["Downloaded At", downloaded_at])
+        out_buf = BytesIO()
+        wb.save(out_buf)
+        content = out_buf.getvalue()
+
+    return Response(
+        content=content,
         media_type=media_type,
-        filename=filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 
@@ -440,8 +492,60 @@ async def download_export(
         media_type = "application/octet-stream"
         filename = f"{export.report_type}_report_{export.id}{ext}"
 
-    return FileResponse(
-        disk_path,
+    if ext not in (".pdf", ".xlsx"):
+        return FileResponse(
+            disk_path,
+            media_type=media_type,
+            filename=filename,
+        )
+
+    from fastapi.responses import Response
+    from io import BytesIO
+    from app.utils.helpers import format_datetime_ist_12h, utc_now
+
+    downloaded_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+    with open(disk_path, "rb") as stored_file:
+        raw_bytes = stored_file.read()
+
+    if ext == ".pdf":
+        import pypdf
+        from reportlab.pdfgen import canvas
+
+        reader = pypdf.PdfReader(BytesIO(raw_bytes))
+        writer = pypdf.PdfWriter()
+        for idx, page in enumerate(reader.pages):
+            if idx == len(reader.pages) - 1:
+                w = float(page.mediabox.width)
+                overlay_buf = BytesIO()
+                c = canvas.Canvas(overlay_buf, pagesize=(w, float(page.mediabox.height)))
+                c.setFont("Helvetica", 8)
+                c.drawRightString(w - 24, 14, f"Downloaded At: {downloaded_at}")
+                c.save()
+                overlay_buf.seek(0)
+                overlay_page = pypdf.PdfReader(overlay_buf).pages[0]
+                page.merge_page(overlay_page)
+            writer.add_page(page)
+        out_buf = BytesIO()
+        writer.write(out_buf)
+        content = out_buf.getvalue()
+    else:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(BytesIO(raw_bytes))
+        ws = wb.active
+        ws.append([])
+        ws.append(["Downloaded At", downloaded_at])
+        out_buf = BytesIO()
+        wb.save(out_buf)
+        content = out_buf.getvalue()
+
+    return Response(
+        content=content,
         media_type=media_type,
-        filename=filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )

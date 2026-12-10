@@ -274,9 +274,11 @@ class ReportService:
             main_rows = [summary]
             summary = {}
             
+        from app.utils.helpers import utc_now
+
         return ExportPayload(
             title=title,
-            generated_at=datetime.now(),
+            generated_at=utc_now(),
             filters=filters or {},
             summary=summary,
             main_table_title=main_table_title,

@@ -596,7 +596,7 @@
             <!-- 7. Footer -->
             <div class="gp-footer-wrap">
                 <div class="gp-footer-meta">
-                    {% if _ok(data.hospital.name) %}{{ data.hospital.name }} &bull; {% endif %}Patient Discharge &amp; Security Clearance System &nbsp;|&nbsp; Issued: {{ data.gate_pass.issued_at_str }}
+                    {% if _ok(data.hospital.name) %}{{ data.hospital.name }} &bull; {% endif %}Patient Discharge &amp; Security Clearance System &nbsp;|&nbsp; Issued: {{ data.gate_pass.issued_at_str }}{% if data.gate_pass.downloaded_at %} &nbsp;|&nbsp; Downloaded At: {{ data.gate_pass.downloaded_at }}{% endif %}
                 </div>
                 <div class="card-carry-footer">CONFIDENTIAL MEDICAL RECORD &bull; VALID FOR SINGLE EXIT ONLY</div>
             </div>

@@ -318,7 +318,7 @@
         <td class="short-col">{{ item.status|capitalize }}</td>
         <td class="nowrap-col">
           {% if item.created_at and item.created_at != '-' %}
-            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ')[1] }}
+            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ', 1)[1] if ' ' in item.created_at else '' }}
           {% else %}
             -
           {% endif %}

@@ -14,6 +14,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.pdfmetrics import registerFontFamily
 from app.schemas.report_schema import ExportPayload
 from app.core.report_config import HOSPITAL_BRANDING_NAME, REPORT_THEME, DEFAULT_DATE_FORMAT, DEFAULT_DATETIME_FORMAT, DEFAULT_PAGE_SIZE, DEFAULT_MARGINS
+from app.utils.helpers import format_datetime_ist_12h
 
 class ReportExportService:
 
@@ -151,7 +152,7 @@ class ReportExportService:
         if isinstance(val, float):
             return f"{val:.2f}"
         if isinstance(val, datetime):
-            return val.strftime(DEFAULT_DATETIME_FORMAT)
+            return format_datetime_ist_12h(val, assume_utc_if_naive=True)
         if isinstance(val, date):
             return val.strftime(DEFAULT_DATE_FORMAT)
         s = str(val).strip()
@@ -168,7 +169,7 @@ class ReportExportService:
         if isinstance(val, float):
             return f"{val:.2f}"
         if isinstance(val, datetime):
-            return val.strftime(DEFAULT_DATETIME_FORMAT)
+            return format_datetime_ist_12h(val, assume_utc_if_naive=True)
         if isinstance(val, date):
             return val.strftime(DEFAULT_DATE_FORMAT)
         return str(val)
@@ -300,7 +301,7 @@ class ReportExportService:
             canvas.saveState()
             canvas.setFont(REPORT_THEME['font_name_regular'], REPORT_THEME['footer_font_size'])
             footer_hosp = payload.hospital_name or HOSPITAL_BRANDING_NAME
-            footer_text = f"{footer_hosp} | Generated: {payload.generated_at.strftime(DEFAULT_DATETIME_FORMAT)} | Page {doc.page}"
+            footer_text = f"{footer_hosp} | Generated: {format_datetime_ist_12h(payload.generated_at, assume_utc_if_naive=True)} | Page {doc.page}"
             canvas.drawCentredString(DEFAULT_PAGE_SIZE[0] / 2.0, REPORT_THEME['footer_height'], footer_text)
             canvas.restoreState()
         return footer

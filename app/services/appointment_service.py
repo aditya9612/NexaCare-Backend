@@ -1851,10 +1851,11 @@ class AppointmentService:
 
             latest_pay_date_str = "-"
             if completed_payments and completed_payments[-1].payment_date:
-                p_dt = completed_payments[-1].payment_date
-                if p_dt.tzinfo is None:
-                    p_dt = p_dt.replace(tzinfo=timezone.utc)
-                latest_pay_date_str = p_dt.astimezone(ist_tz).strftime("%a, %d %b %Y, %I:%M %p").replace(" 0", " ")
+                from app.utils.helpers import format_datetime_ist_12h
+                latest_pay_date_str = format_datetime_ist_12h(
+                    completed_payments[-1].payment_date,
+                    assume_utc_if_naive=True,
+                )
 
             payment_ctx = {
                 "consultation_fee": f"{subtotal_val:.2f}",
@@ -1879,6 +1880,7 @@ class AppointmentService:
                 "date": "-",
             }
 
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
         jinja_env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
         template = jinja_env.get_template("appointment_visit_summary_template.html")
         html_content = template.render(
@@ -1910,6 +1912,7 @@ class AppointmentService:
             symptoms=symptoms_text,
             doctor_notes=notes_text,
             payment=payment_ctx,
+            downloaded_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
         )
         return await run_in_threadpool(html_to_pdf, html_content)
 
@@ -2479,7 +2482,7 @@ class AppointmentService:
         import os
         from app.core.exceptions import BadRequestException, ForbiddenException
         from app.core.dependencies import resolve_tenant_id
-        from app.utils.helpers import utc_now
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
 
         # 1. Access Control
         role_name = ""
@@ -2572,7 +2575,7 @@ class AppointmentService:
             ws.cell(row=2, column=1, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Appointment Management System")).font = Font(size=9, italic=True, color="475569")
 
             # Row 3: Report Title & Timestamp
-            gen_time = utc_now().strftime("%Y-%m-%d %H:%M:%S")
+            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
             scope_desc = ""
             if appointment_date:
                 scope_desc = f" | Date: {appointment_date}"
@@ -2655,8 +2658,8 @@ class AppointmentService:
                     a.appointment_status or "Pending",
                     a.queue_status or "",
                     a.admission_status or ("Admit Recommended" if a.admission_recommended else ""),
-                    a.check_in_time.strftime("%Y-%m-%d %H:%M:%S") if a.check_in_time else "",
-                    a.check_out_time.strftime("%Y-%m-%d %H:%M:%S") if a.check_out_time else "",
+                    format_datetime_ist_12h(a.check_in_time, assume_utc_if_naive=True, empty=""),
+                    format_datetime_ist_12h(a.check_out_time, assume_utc_if_naive=True, empty=""),
                     a.notes or "",
                 ]
 
@@ -2739,8 +2742,8 @@ class AppointmentService:
                     "queue_status": a.queue_status or "",
                     "admission_status": a.admission_status or "",
                     "admission_recommended": bool(a.admission_recommended),
-                    "check_in_time": a.check_in_time.strftime("%H:%M") if a.check_in_time else "",
-                    "check_out_time": a.check_out_time.strftime("%H:%M") if a.check_out_time else "",
+                    "check_in_time": format_datetime_ist_12h(a.check_in_time, assume_utc_if_naive=True, empty=""),
+                    "check_out_time": format_datetime_ist_12h(a.check_out_time, assume_utc_if_naive=True, empty=""),
                 })
 
             html_content = template.render(
@@ -2753,7 +2756,7 @@ class AppointmentService:
                 logo_base64=branding_ctx.logo_base64,
                 appointments=formatted_appts,
                 date_range_label=date_range_label,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
             )
 
             pdf_bytes = html_to_pdf(html_content)

@@ -920,17 +920,10 @@ class PatientService:
                 return phone_clean
             return "-"
 
-        from datetime import timezone, timedelta
-        ist_tz = timezone(timedelta(hours=5, minutes=30))
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
 
         def format_datetime_ist(dt) -> str:
-            if not dt:
-                return ""
-            if isinstance(dt, datetime):
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt.astimezone(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
-            return str(dt)
+            return format_datetime_ist_12h(dt, assume_utc_if_naive=True, empty="")
 
         nurse_id = None
         if current_user and current_user.role and current_user.role.name.lower() == "nurse":
@@ -997,7 +990,7 @@ class PatientService:
             c2.alignment = Alignment(horizontal="left", vertical="center")
 
             # Row 3: Patients Report + Generated timestamp
-            gen_time = datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S")
+            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
             c3 = ws.cell(row=3, column=1, value=f"PATIENTS REPORT  |  Total Records: {len(patients)}  |  Generated At: {gen_time}")
             c3.font = Font(size=10, bold=True, color="1E293B")
             c3.alignment = Alignment(horizontal="left", vertical="center")
@@ -1151,7 +1144,7 @@ class PatientService:
 
             html_content = template.render(
                 patients=formatted_patients,
-                generated_at=datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=hospital_name,
                 hospital_address=hospital_address,
                 hospital_phone=hospital_phone,
@@ -1314,20 +1307,91 @@ class PatientService:
         reg_date = patient.created_at.strftime("%Y-%m-%d") if patient.created_at else "N/A"
         patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip()
 
+        from html import escape
+        from jinja2 import TemplateNotFound
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
+
+        downloaded_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+        hospital_name_val = branding.hospital_name or "NexaCare Hospital"
+        gender_val = patient.gender or "N/A"
+        blood_group_val = patient.blood_group or "N/A"
+
         env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
-        template = env.get_template("patient_id_card_template.html")
-        html_content = template.render(
-            hospital_name=branding.hospital_name or "NexaCare Hospital",
-            hospital_contact=branding.contact_line,
-            hospital_logo=branding.logo_data_uri,
-            patient_name=patient_name,
-            barcode_number=barcode_val,
-            patient_code=patient.patient_code,
-            age_display=age_display,
-            gender_display=patient.gender or "N/A",
-            blood_group_display=patient.blood_group or "N/A",
-            registration_date_display=reg_date,
-            barcode_data_uri=barcode_data_uri,
-        )
+        try:
+            template = env.get_template("patient_id_card_template.html")
+            html_content = template.render(
+                hospital_name=hospital_name_val,
+                hospital_contact=branding.contact_line,
+                hospital_logo=branding.logo_data_uri,
+                patient_name=patient_name,
+                barcode_number=barcode_val,
+                patient_code=patient.patient_code,
+                age_display=age_display,
+                gender_display=gender_val,
+                blood_group_display=blood_group_val,
+                registration_date_display=reg_date,
+                barcode_data_uri=barcode_data_uri,
+                downloaded_at=downloaded_at,
+            )
+        except TemplateNotFound:
+            logo_html = (
+                f'<img src="{escape(branding.logo_data_uri)}" alt="Logo" style="max-height:42px;max-width:110px;object-fit:contain;">'
+                if branding.logo_data_uri
+                else ""
+            )
+            barcode_html = (
+                f'<img src="{escape(barcode_data_uri)}" alt="Barcode" style="max-height:48px;max-width:220px;">'
+                if barcode_data_uri
+                else ""
+            )
+            html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  @page {{ size: A5 landscape; margin: 14mm; }}
+  body {{ font-family: Arial, Helvetica, sans-serif; color: #1e293b; margin: 0; font-size: 10pt; }}
+  .card {{ border: 1.5px solid #1d4ed8; border-radius: 8px; padding: 14px 18px; }}
+  .hdr {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 10px; }}
+  .hosp {{ font-size: 13pt; font-weight: bold; color: #1e3a8a; }}
+  .contact {{ font-size: 8.5pt; color: #475569; margin-top: 2px; }}
+  table.meta {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
+  table.meta td {{ padding: 4px 6px; vertical-align: top; }}
+  .lbl {{ color: #64748b; font-size: 8.5pt; }}
+  .val {{ font-weight: bold; color: #0f172a; }}
+  .ftr {{ border-top: 1px solid #e2e8f0; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 8.5pt; color: #475569; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="hdr">
+      <div>
+        <div class="hosp">{escape(hospital_name_val)}</div>
+        <div class="contact">{escape(branding.contact_line or "")}</div>
+      </div>
+      <div>{logo_html}</div>
+    </div>
+    <table class="meta">
+      <tr>
+        <td><span class="lbl">Patient Name:</span> <span class="val">{escape(patient_name or "N/A")}</span></td>
+        <td><span class="lbl">Patient Code:</span> <span class="val">{escape(patient.patient_code or "N/A")}</span></td>
+      </tr>
+      <tr>
+        <td><span class="lbl">Age / Gender:</span> <span class="val">{escape(age_display)} / {escape(gender_val)}</span></td>
+        <td><span class="lbl">Blood Group:</span> <span class="val">{escape(blood_group_val)}</span></td>
+      </tr>
+      <tr>
+        <td><span class="lbl">Registration Date:</span> <span class="val">{escape(reg_date)}</span></td>
+        <td><span class="lbl">Barcode:</span> <span class="val">{escape(barcode_val or "")}</span></td>
+      </tr>
+    </table>
+    <div style="text-align:center;margin:6px 0;">{barcode_html}</div>
+    <div class="ftr">
+      <span>Patient ID Card</span>
+      <span>Downloaded At: {escape(downloaded_at)}</span>
+    </div>
+  </div>
+</body>
+</html>"""
         pdf_bytes = html_to_pdf(html_content)
         return pdf_bytes, barcode_val

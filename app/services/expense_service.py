@@ -1151,7 +1151,7 @@ class ExpenseService:
         from app.models.expense_model import ExpenseCategory
         from sqlalchemy import select, func, or_
         from sqlalchemy.orm import selectinload
-        from app.utils.helpers import utc_now
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
 
         # Resolve pharmacy category ID
         cat_stmt = select(ExpenseCategory.id, ExpenseCategory.name).where(
@@ -1286,8 +1286,8 @@ class ExpenseService:
                     sanitize_excel_cell(exp.description or ""),
                     sanitize_excel_cell(exp.expense_date.strftime("%Y-%m-%d") if isinstance(exp.expense_date, (date, datetime)) else str(exp.expense_date)),
                     sanitize_excel_cell(exp.status),
-                    sanitize_excel_cell(exp.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(exp.created_at, datetime) else str(exp.created_at)),
-                    sanitize_excel_cell(exp.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(exp.updated_at, datetime) else str(exp.updated_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(exp.created_at, assume_utc_if_naive=True, empty="") if isinstance(exp.created_at, datetime) else str(exp.created_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(exp.updated_at, assume_utc_if_naive=True, empty="") if isinstance(exp.updated_at, datetime) else str(exp.updated_at)),
                     sanitize_excel_cell(exp.source)
                 ]
                 ws.append(row)
@@ -1302,7 +1302,7 @@ class ExpenseService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
+            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default
@@ -1326,8 +1326,8 @@ class ExpenseService:
                 vendor_name = exp.vendor.name if exp.vendor else "-"
                 
                 exp_date_str = exp.expense_date.strftime("%Y-%m-%d") if isinstance(exp.expense_date, (date, datetime)) else str(exp.expense_date)
-                created_str = exp.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(exp.created_at, datetime) else str(exp.created_at)
-                updated_str = exp.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(exp.updated_at, datetime) else str(exp.updated_at)
+                created_str = format_datetime_ist_12h(exp.created_at, assume_utc_if_naive=True, empty="") if isinstance(exp.created_at, datetime) else str(exp.created_at)
+                updated_str = format_datetime_ist_12h(exp.updated_at, assume_utc_if_naive=True, empty="") if isinstance(exp.updated_at, datetime) else str(exp.updated_at)
                 
                 formatted_expenses.append({
                     "id": exp.id,
@@ -1346,7 +1346,7 @@ class ExpenseService:
                 
             html = template.render(
                 expenses=formatted_expenses,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

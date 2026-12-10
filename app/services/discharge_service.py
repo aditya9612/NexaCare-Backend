@@ -39,6 +39,7 @@ from app.services.room_tariff_service import RoomTariffService
 from app.utils.helpers import (
     generate_discharge_number,
     generate_gate_pass_number,
+    format_datetime_ist_12h,
     utc_now,
 )
 
@@ -1681,22 +1682,25 @@ class DischargeService:
                 approving_doctor_name = u_name if u_name.lower().startswith("dr") else f"Dr. {u_name}"
 
         def _fmt_dt(dt_val) -> str:
-            return dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else "N/A"
+            return format_datetime_ist_12h(dt_val, assume_utc_if_naive=True, empty="N/A")
 
         adm_date_str = _fmt_dt(discharge.admission_date)
         dis_date_str = _fmt_dt(discharge.discharge_date)
-        issued_date_str = (discharge.doctor_approved_at or utc_now()).strftime("%d-%b-%Y %I:%M %p")
+        issued_date_str = format_datetime_ist_12h(
+            discharge.doctor_approved_at or utc_now(),
+            assume_utc_if_naive=True,
+        )
 
         def _clearance_row(stage: str, cleared_flag: bool, ok_label: str, dt_val, notes_val: str | None, fallback_ok_dt: str, fallback_ok_notes: str) -> dict:
             if cleared_flag:
                 status_text = ok_label
                 status_class = "status-cleared"
-                dt_text = dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else fallback_ok_dt
+                dt_text = format_datetime_ist_12h(dt_val, assume_utc_if_naive=True) if dt_val else fallback_ok_dt
                 remarks_text = (notes_val or "").strip() or fallback_ok_notes
             else:
                 status_text = "PENDING"
                 status_class = "status-pending"
-                dt_text = dt_val.strftime("%d-%b-%Y %I:%M %p") if dt_val else "Pending"
+                dt_text = format_datetime_ist_12h(dt_val, assume_utc_if_naive=True) if dt_val else "Pending"
                 remarks_text = (notes_val or "").strip() or "-"
             return {
                 "stage": stage,
@@ -1745,7 +1749,7 @@ class DischargeService:
                 "status": "APPROVED" if discharge.doctor_approved else "PENDING",
                 "status_class": "status-cleared" if discharge.doctor_approved else "status-pending",
                 "cleared_at_str": (
-                    discharge.doctor_approved_at.strftime("%d-%b-%Y %I:%M %p")
+                    format_datetime_ist_12h(discharge.doctor_approved_at, assume_utc_if_naive=True)
                     if discharge.doctor_approved_at
                     else ("Approved" if discharge.doctor_approved else "Pending")
                 ),
@@ -1781,6 +1785,7 @@ class DischargeService:
                 "payment_status": "SETTLED (NIL DUES)" if discharge.payment_cleared else "PENDING",
                 "payment_status_class": "status-cleared" if discharge.payment_cleared else "status-pending",
                 "issued_at_str": issued_date_str,
+                "downloaded_at": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 "authorized_by": approving_doctor_name,
             },
             "patient": {
@@ -2609,12 +2614,12 @@ class DischargeService:
                 "emergency_contact": None,        # Dedicated emergency contact only if explicitly configured
                 "physiotherapist_contact": None,  # Physiotherapist contact only if explicitly configured
             },
-            "generated_at": get_now_ist().strftime("%d/%m/%Y"),
+            "generated_at": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
             "discharge": {
                 "id": discharge.id,
                 "discharge_number": discharge.discharge_number,
-                "admission_date_str": discharge.admission_date.strftime("%d/%m/%Y %H:%M") if discharge.admission_date else "-",
-                "discharge_date_str": discharge.discharge_date.strftime("%d/%m/%Y %H:%M") if discharge.discharge_date else "-",
+                "admission_date_str": format_datetime_ist_12h(discharge.admission_date, assume_utc_if_naive=True),
+                "discharge_date_str": format_datetime_ist_12h(discharge.discharge_date, assume_utc_if_naive=True),
                 "diagnosis_at_admission": self._clean_medical_history(discharge.diagnosis_at_admission),
                 "diagnosis_at_discharge": self._clean_text(discharge.diagnosis_at_discharge) or "-",
                 "icd_code": None,  # Not stored in current schema; never fabricated

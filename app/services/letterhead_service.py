@@ -94,14 +94,10 @@ class LetterheadService:
             hospital_id=effective_hospital_id,
         )
 
-        ist_tz = timezone(timedelta(hours=5, minutes=30))
-        if prescription.created_at:
-            dt_val = prescription.created_at
-            if dt_val.tzinfo is None:
-                dt_val = dt_val.replace(tzinfo=timezone.utc)
-            created_str = dt_val.astimezone(ist_tz).strftime("%d %b %Y, %I:%M %p").replace(" 0", " ")
-        else:
-            created_str = "-"
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
+
+        created_str = format_datetime_ist_12h(prescription.created_at, assume_utc_if_naive=True)
+        downloaded_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
 
         env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
         template = env.get_template("letterhead_template.html")
@@ -117,6 +113,7 @@ class LetterheadService:
             contact_line=branding.contact_line,
             prescription_number=prescription.prescription_number or "-",
             created_str=created_str,
+            downloaded_at=downloaded_at,
             doctor_name=doctor_name,
             doctor_specialization=doctor_specialization,
             doctor_qualification=doctor_qualification,

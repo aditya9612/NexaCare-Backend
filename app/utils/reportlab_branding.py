@@ -7,7 +7,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import HRFlowable, Image as RLImage, Paragraph, Spacer, Table, TableStyle
 
 from app.services.branding_resolver_service import HospitalBrandingContext
-from app.utils.helpers import utc_now
+from app.utils.helpers import format_datetime_ist_12h, utc_now
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -160,7 +160,7 @@ def create_reportlab_header_flowables(
 
     # 3. Right Title cell
     right_elements = [Paragraph(report_title, report_title_style)]
-    gen_str = f"Generated: {utc_now().strftime('%Y-%m-%d %H:%M UTC')}"
+    gen_str = f"Generated: {format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)}"
     if meta_info:
         right_elements.append(Paragraph(f"{meta_info}<br/>{gen_str}", meta_style))
     else:

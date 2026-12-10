@@ -7,7 +7,7 @@ import os
 
 from app.schemas.lab_dashboard_schema import LabDashboardResponse
 from app.utils.pdf_generator import html_to_pdf
-from app.utils.helpers import utc_now
+from app.utils.helpers import format_datetime_ist_12h, utc_now
 from fastapi.concurrency import run_in_threadpool
 
 env = Environment(loader=FileSystemLoader("app/templates"))
@@ -26,7 +26,7 @@ async def generate_lab_dashboard_pdf(
     template = env.get_template("lab_dashboard_template.html")
     
     # Format current generated date
-    generated_at_str = utc_now().strftime("%Y-%m-%d %H:%M:%S UTC")
+    generated_at_str = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
     
     pdf_logo_src = None
     logo_file = hospital_logo

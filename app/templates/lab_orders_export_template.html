@@ -351,7 +351,7 @@
           <td class="nowrap-col">
             <span class="sub-lbl">Ordered:</span><br />
             {% if item.ordered_at and item.ordered_at != '-' %}
-              {% set ord_parts = item.ordered_at.split(' ') %}
+              {% set ord_parts = item.ordered_at.split(' ', 1) %}
               {{ ord_parts[0] }}{% if ord_parts|length > 1 %}<br />{{ ord_parts[1] }}{% endif %}
             {% else %}
               -
@@ -359,7 +359,7 @@
             <br />
             <span class="sub-lbl">Completed:</span><br />
             {% if item.completed_at and item.completed_at != '-' %}
-              {% set cmp_parts = item.completed_at.split(' ') %}
+              {% set cmp_parts = item.completed_at.split(' ', 1) %}
               {{ cmp_parts[0] }}{% if cmp_parts|length > 1 %}<br />{{ cmp_parts[1] }}{% endif %}
             {% else %}
               -

@@ -31,7 +31,7 @@ from app.schemas.bed_allocation_schema import (
     ICUAnalyticsResponse,
     BedExportResponse,
 )
-from app.utils.helpers import generate_admission_number, utc_now
+from app.utils.helpers import format_datetime_ist_12h, generate_admission_number, utc_now
 
 
 class BedAllocationService:
@@ -1275,7 +1275,7 @@ class BedAllocationService:
         style_excel_header_row(ws, headers, header_row_idx=hdr_row)
 
         for item in items:
-            adm_str = item.admission_date.strftime("%Y-%m-%d %H:%M") if item.admission_date else "-"
+            adm_str = format_datetime_ist_12h(item.admission_date, assume_utc_if_naive=True)
             ws.append([
                 sanitize_excel_cell(item.floor),
                 sanitize_excel_cell(item.room_number),
@@ -1327,7 +1327,7 @@ class BedAllocationService:
 
         formatted_items = []
         for item in items:
-            adm_str = item.admission_date.strftime("%Y-%m-%d %H:%M") if item.admission_date else "-"
+            adm_str = format_datetime_ist_12h(item.admission_date, assume_utc_if_naive=True)
             formatted_items.append({
                 "floor": item.floor or "-",
                 "room_number": item.room_number if item.room_number else "-",
@@ -1348,7 +1348,7 @@ class BedAllocationService:
 
         html_content = template.render(
             items=formatted_items,
-            generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+            generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
             hospital_name=branding.hospital_name,
             hospital_address=branding.hospital_address,
             hospital_phone=branding.hospital_phone,

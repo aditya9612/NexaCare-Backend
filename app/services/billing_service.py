@@ -36,6 +36,7 @@ from app.utils.helpers import (
     generate_bill_number,
     generate_claim_number,
     utc_now,
+    format_datetime_ist_12h,
     get_now_ist,
     get_today_ist,
 )
@@ -1812,7 +1813,7 @@ class BillingService:
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
-                    "date": get_now_ist().strftime("%Y-%m-%d %I:%M %p"),
+                    "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                     "items": items,
                     "subtotal": f"{test_price:.2f}",
                     "discount_percent": "0.0",
@@ -1866,7 +1867,7 @@ class BillingService:
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
-                    "date": get_now_ist().strftime("%Y-%m-%d %I:%M %p"),
+                    "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                     "items": items,
                     "subtotal": f"{invoice.subtotal:.2f}",
                     "discount_percent": f"{invoice.discount_percentage:.1f}",
@@ -1920,7 +1921,7 @@ class BillingService:
                 "patient_name": patient_name,
                 "patient_phone": patient_phone,
                 "patient_email": patient_email,
-                "date": get_now_ist().strftime("%Y-%m-%d %I:%M %p"),
+                "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 "items": items,
                 "subtotal": f"{billing.subtotal:.2f}",
                 "discount_percent": f"{billing.discount_percent:.1f}",
@@ -2862,8 +2863,8 @@ class BillingService:
                         sanitize_excel_cell(f"₹{b.balance_amount:.2f}"), sanitize_excel_cell(b.status),
                         sanitize_excel_cell(b.due_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.due_date, datetime) else (str(b.due_date) if b.due_date else "")),
                         sanitize_excel_cell(b.notes or ""), sanitize_excel_cell(b.invoice_path or ""), sanitize_excel_cell(appt_num_str),
-                        sanitize_excel_cell(b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at)),
-                        sanitize_excel_cell(b.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
+                        sanitize_excel_cell(format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at)),
+                        sanitize_excel_cell(format_datetime_ist_12h(b.updated_at, assume_utc_if_naive=True, empty="") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
                         sanitize_excel_cell(b.source),
                         "", "", "", "", "", "", "", ""
                     ]
@@ -2879,8 +2880,8 @@ class BillingService:
                             sanitize_excel_cell(f"₹{b.balance_amount:.2f}"), sanitize_excel_cell(b.status),
                             sanitize_excel_cell(b.due_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.due_date, datetime) else (str(b.due_date) if b.due_date else "")),
                             sanitize_excel_cell(b.notes or ""), sanitize_excel_cell(b.invoice_path or ""), sanitize_excel_cell(appt_num_str),
-                            sanitize_excel_cell(b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at)),
-                            sanitize_excel_cell(b.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
+                            sanitize_excel_cell(format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at)),
+                            sanitize_excel_cell(format_datetime_ist_12h(b.updated_at, assume_utc_if_naive=True, empty="") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
                             sanitize_excel_cell(b.source),
                             sanitize_excel_cell(item.id),
                             sanitize_excel_cell(item.description),
@@ -2944,7 +2945,7 @@ class BillingService:
                     "notes": b.notes,
                     "appointment_id": b.appointment_id,
                     "source": b.source,
-                    "created_at": b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at),
+                    "created_at": format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at),
                     "bill_items": [
                         {
                             "id": item.id,
@@ -2962,7 +2963,7 @@ class BillingService:
                 
             html_content = template.render(
                 billings=formatted_billings,
-                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

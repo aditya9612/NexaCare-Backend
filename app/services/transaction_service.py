@@ -11,7 +11,7 @@ from app.repositories.billing_repository import BillingRepository
 from app.repositories.transaction_repository import TransactionRepository
 from app.schemas.transaction_schema import TransactionCreate, TransactionUpdate, TransactionResponse
 from app.services.billing_service import BillingService
-from app.utils.helpers import utc_now
+from app.utils.helpers import format_datetime_ist_12h, utc_now
 from app.utils.pagination import build_paginated_result
 from app.core.dependencies import resolve_tenant_id
 
@@ -701,12 +701,12 @@ class TransactionService:
                     sanitize_excel_cell(f"₹{p.amount:.2f}"),
                     sanitize_excel_cell(p.payment_method),
                     sanitize_excel_cell(p.transaction_ref or ""),
-                    sanitize_excel_cell(p.payment_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.payment_date, datetime) else str(p.payment_date)),
+                    sanitize_excel_cell(format_datetime_ist_12h(p.payment_date, assume_utc_if_naive=True, empty="") if isinstance(p.payment_date, datetime) else str(p.payment_date)),
                     sanitize_excel_cell(p.status),
                     sanitize_excel_cell("Yes" if p.is_refund else "No"),
                     sanitize_excel_cell(p.refund_reason or ""),
-                    sanitize_excel_cell(p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at)),
-                    sanitize_excel_cell(p.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.updated_at, datetime) else str(p.updated_at))
+                    sanitize_excel_cell(format_datetime_ist_12h(p.created_at, assume_utc_if_naive=True, empty="") if isinstance(p.created_at, datetime) else str(p.created_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(p.updated_at, assume_utc_if_naive=True, empty="") if isinstance(p.updated_at, datetime) else str(p.updated_at))
                 ]
                 ws.append(row)
 
@@ -719,7 +719,7 @@ class TransactionService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
+            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default
@@ -750,17 +750,17 @@ class TransactionService:
                     "amount": p.amount,
                     "payment_method": p.payment_method,
                     "transaction_ref": p.transaction_ref,
-                    "payment_date": p.payment_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.payment_date, datetime) else str(p.payment_date),
+                    "payment_date": format_datetime_ist_12h(p.payment_date, assume_utc_if_naive=True, empty="") if isinstance(p.payment_date, datetime) else str(p.payment_date),
                     "status": p.status,
                     "is_refund": p.is_refund,
                     "refund_reason": p.refund_reason,
-                    "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at),
-                    "updated_at": p.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.updated_at, datetime) else str(p.updated_at)
+                    "created_at": format_datetime_ist_12h(p.created_at, assume_utc_if_naive=True, empty="") if isinstance(p.created_at, datetime) else str(p.created_at),
+                    "updated_at": format_datetime_ist_12h(p.updated_at, assume_utc_if_naive=True, empty="") if isinstance(p.updated_at, datetime) else str(p.updated_at)
                 })
 
             html_content = template.render(
                 transactions=formatted_txns,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

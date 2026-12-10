@@ -322,14 +322,14 @@
         <td class="short-col">{{ "Active" if item.is_active else "Inactive" }}</td>
         <td class="nowrap-col">
           {% if item.created_at and item.created_at != '-' %}
-            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ')[1] if item.created_at.split(' ')|length > 1 else '' }}
+            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ', 1)[1] if ' ' in item.created_at else '' }}
           {% else %}
             -
           {% endif %}
         </td>
         <td class="nowrap-col">
           {% if item.updated_at and item.updated_at != '-' %}
-            {{ item.updated_at.split(' ')[0] }}<br/>{{ item.updated_at.split(' ')[1] if item.updated_at.split(' ')|length > 1 else '' }}
+            {{ item.updated_at.split(' ')[0] }}<br/>{{ item.updated_at.split(' ', 1)[1] if ' ' in item.updated_at else '' }}
           {% else %}
             -
           {% endif %}

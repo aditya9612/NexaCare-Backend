@@ -334,7 +334,7 @@
           <td class="col-center">{{ "Active" if item.is_active else "Inactive" }}</td>
           <td class="nowrap-col">
             {% if item.created_at and item.created_at != '-' %}
-              {% set parts = item.created_at.split(' ') %}
+              {% set parts = item.created_at.split(' ', 1) %}
               {{ parts[0] }}{% if parts|length > 1 %}<br/>{{ parts[1] }}{% endif %}
             {% else %}
               -

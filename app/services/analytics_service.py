@@ -45,7 +45,7 @@ from app.services.chat_service import ChatService
 from app.services.voice_service import VoiceService
 from app.services.whatsapp_service import WhatsAppService
 from app.utils.excel_generator import generate_excel_report
-from app.utils.helpers import utc_now
+from app.utils.helpers import format_datetime_ist_12h, utc_now
 from app.utils.pagination import build_paginated_result
 from app.utils.pdf_generator import generate_analytics_report_html, generate_lab_report_html
 from app.utils.redis_service import cache_get, cache_set
@@ -676,7 +676,7 @@ class AnalyticsService:
                         "hospital_email": hospital_email,
                         "hospital_website": hospital_website,
                         "hospital_logo": hospital_logo,
-                        "generated_at": utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
+                        "generated_at": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                     },
                 )
             export.status = ReportExportStatus.COMPLETED

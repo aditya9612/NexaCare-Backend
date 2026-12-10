@@ -469,6 +469,9 @@
   <div class="footer">
     <div class="footer-thankyou">Thank you for choosing {{ hospital_name | default('NexaCare Hospital', true) }}! Wish you good health!</div>
     <div class="footer-disclaimer">This is a computer-generated document and does not require a physical signature.</div>
+    {% if downloaded_at %}
+    <div class="footer-disclaimer">Downloaded At: {{ downloaded_at }}</div>
+    {% endif %}
   </div>
 
 </body>

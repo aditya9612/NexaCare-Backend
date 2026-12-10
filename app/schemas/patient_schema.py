@@ -4,6 +4,7 @@ import re
 from pydantic import EmailStr, Field, field_validator, model_validator
 
 from app.schemas.common_schema import BaseSchema, PaginatedResponse
+from app.schemas.referrer_schema import ReferrerInlineCreate, ReferrerSummary
 from app.utils.common_validators import (
     validate_full_name as common_validate_full_name,
     validate_mobile as common_validate_mobile,
@@ -165,6 +166,9 @@ class PatientCreate(BaseSchema):
     status: str | None = "active"
     preferred_language: str | None = None
     hospital_id: int | None = None
+    referred_by_id: int | None = Field(None, gt=0)
+    referred_by: ReferrerInlineCreate | None = None
+    referral_notes: str | None = None
 
     @field_validator("first_name")
     @classmethod
@@ -282,6 +286,9 @@ class PatientUpdate(BaseSchema):
     insurance_number: str | None = None
     status: str | None = None
     preferred_language: str | None = None
+    referred_by_id: int | None = Field(None, gt=0)
+    referred_by: ReferrerInlineCreate | None = None
+    referral_notes: str | None = None
 
     @field_validator("first_name")
     @classmethod
@@ -521,6 +528,9 @@ class PatientResponseBase(BaseSchema):
     insurance_number: str | None
     status: str
     preferred_language: str | None = None
+    referred_by_id: int | None = None
+    referral_notes: str | None = None
+    referrer: ReferrerSummary | None = None
     bed_allocation: PatientBedAllocationResponse | None = None
     condition_status: str | None = None
     created_at: datetime

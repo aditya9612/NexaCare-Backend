@@ -86,14 +86,14 @@
         <td class="wrap-col">
           Created:<br/>
           {% if item.created_at and item.created_at != '-' %}
-            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ')[1] }}
+            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ', 1)[1] if ' ' in item.created_at else '' }}
           {% else %}
             -
           {% endif %}
           <br/>
           Updated:<br/>
           {% if item.updated_at and item.updated_at != '-' %}
-            {{ item.updated_at.split(' ')[0] }}<br/>{{ item.updated_at.split(' ')[1] }}
+            {{ item.updated_at.split(' ')[0] }}<br/>{{ item.updated_at.split(' ', 1)[1] if ' ' in item.updated_at else '' }}
           {% else %}
             -
           {% endif %}

@@ -6,7 +6,7 @@ from openpyxl.utils import get_column_letter
 
 from app.services.branding_resolver_service import HospitalBrandingContext
 from app.utils.excel_security import sanitize_excel_cell
-from app.utils.helpers import utc_now
+from app.utils.helpers import format_datetime_ist_12h, utc_now
 
 
 def apply_excel_hospital_header(
@@ -42,7 +42,7 @@ def apply_excel_hospital_header(
     cell_contact.font = Font(name="Calibri", size=9, bold=False, color="4B5563")
 
     # 3. Report metadata
-    gen_time = utc_now().strftime("%Y-%m-%d %H:%M:%S UTC")
+    gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
     meta_parts = [f"Report: {report_title}", f"Generated: {gen_time}"]
     if date_range_label:
         meta_parts.append(f"Period: {date_range_label}")

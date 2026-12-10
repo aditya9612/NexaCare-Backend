@@ -1062,7 +1062,7 @@ class DoctorService:
                     sanitize_excel_cell(p.department.department_name if p.department else ""),
                     sanitize_excel_cell(p.consultation_fee if p.consultation_fee is not None else ""),
                     sanitize_excel_cell(p.availability_status or ""),
-                    sanitize_excel_cell(p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at))
+                    sanitize_excel_cell(format_datetime_ist_12h(p.created_at, assume_utc_if_naive=True, empty="") if isinstance(p.created_at, datetime) else str(p.created_at))
                 ]
                 ws.append(row)
 
@@ -1076,7 +1076,7 @@ class DoctorService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
+            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default
@@ -1107,12 +1107,12 @@ class DoctorService:
                     "qualification": p.qualification or "-",
                     "department_name": p.department.department_name if p.department else "-",
                     "status": p.availability_status or "-",
-                    "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(p.created_at, datetime) else str(p.created_at),
+                    "created_at": format_datetime_ist_12h(p.created_at, assume_utc_if_naive=True, empty="") if isinstance(p.created_at, datetime) else str(p.created_at),
                 })
                 
             html_content = template.render(
                 doctors=formatted_doctors,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

@@ -1,5 +1,15 @@
 import uuid
 from datetime import date, datetime, timezone, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+IST_12H_DATETIME_FORMAT = "%d-%m-%Y %I:%M %p"
+
+
+def _get_ist_tz():
+    try:
+        return ZoneInfo("Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=5, minutes=30))
 
 
 def utc_now() -> datetime:
@@ -7,12 +17,43 @@ def utc_now() -> datetime:
 
 
 def get_today_ist() -> date:
-    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    return datetime.now(_get_ist_tz()).date()
 
 
 def get_now_ist() -> datetime:
     """Returns current Indian Standard Time (IST, UTC+05:30) as naive datetime."""
-    return datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+    return datetime.now(_get_ist_tz()).replace(tzinfo=None)
+
+
+def format_datetime_ist_12h(
+    dt: datetime | None,
+    *,
+    assume_utc_if_naive: bool = False,
+    empty: str = "-",
+) -> str:
+    """
+    Format a datetime as 'DD-MM-YYYY hh:mm AM/PM' in Asia/Kolkata (IST).
+
+    - None returns `empty` (never defaults to current time).
+    - Timezone-aware datetimes are converted to Asia/Kolkata.
+    - Naive datetimes are treated as UTC only when `assume_utc_if_naive=True`;
+      otherwise they are formatted without timezone shifting.
+    - Date-only `date` values are returned unchanged as string.
+    """
+    if dt is None:
+        return empty
+    if not isinstance(dt, datetime):
+        return str(dt)
+
+    ist_tz = _get_ist_tz()
+    if dt.tzinfo is not None:
+        local_dt = dt.astimezone(ist_tz)
+    elif assume_utc_if_naive:
+        local_dt = dt.replace(tzinfo=timezone.utc).astimezone(ist_tz)
+    else:
+        local_dt = dt
+
+    return local_dt.strftime(IST_12H_DATETIME_FORMAT)
 
 
 

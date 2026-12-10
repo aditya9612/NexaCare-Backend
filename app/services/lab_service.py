@@ -52,7 +52,7 @@ from app.schemas.lab_schema import (
     TestResultResponse,
 )
 
-from app.utils.helpers import generate_lab_order_number, generate_lab_report_number, generate_lab_test_code, generate_sample_code, utc_now
+from app.utils.helpers import format_datetime_ist_12h, generate_lab_order_number, generate_lab_report_number, generate_lab_test_code, generate_sample_code, utc_now
 from app.utils.pagination import PaginatedResult, build_paginated_result
 from app.utils.pdf_generator import generate_lab_report_html
 
@@ -1320,11 +1320,11 @@ class LabService:
         ]
 
         if report.approved_at:
-            generated_at_str = report.approved_at.strftime("%Y-%m-%d %H:%M:%S")
+            generated_at_str = format_datetime_ist_12h(report.approved_at, assume_utc_if_naive=True)
         elif report.generated_at:
-            generated_at_str = report.generated_at.strftime("%Y-%m-%d %H:%M:%S")
+            generated_at_str = format_datetime_ist_12h(report.generated_at, assume_utc_if_naive=True)
         else:
-            generated_at_str = utc_now().strftime("%Y-%m-%d %H:%M:%S")
+            generated_at_str = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
 
         # Hospital branding (Multi-tenant isolated via centralized BrandingResolverService)
         effective_hosp_id = getattr(order, "hospital_id", None) or (patient.hospital_id if patient else None)
@@ -1359,6 +1359,7 @@ class LabService:
             "report_number": report.report_number,
             "status": report.status,
             "generated_at": generated_at_str,
+            "downloaded_at": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
             "patient_name": f"{patient.first_name} {patient.last_name}" if patient else "Unknown",
             "patient_code": patient.patient_code if patient else "Unknown",
             "patient_gender": patient.gender if patient else "Unknown",
@@ -1991,11 +1992,12 @@ class LabService:
             raise NotFoundException("Associated test order not found")
 
         disk_path = self._resolve_report_disk_path(report.report_path)
-        if self._report_pdf_needs_regeneration(report, disk_path):
+        force_download_regen = action == "download"
+        if force_download_regen or self._report_pdf_needs_regeneration(report, disk_path):
             lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
             async with lock:
                 disk_path = self._resolve_report_disk_path(report.report_path)
-                if self._report_pdf_needs_regeneration(report, disk_path):
+                if force_download_regen or self._report_pdf_needs_regeneration(report, disk_path):
                     path = await self._generate_report_pdf(report, order)
                     report.report_path = path
                     await self.report_repo.update(report)
@@ -3355,9 +3357,9 @@ class LabService:
                     sanitize_excel_cell(o.status),
                     sanitize_excel_cell(o.priority),
                     sanitize_excel_cell(o.notes or ""),
-                    sanitize_excel_cell(o.ordered_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(o.ordered_at, datetime) else str(o.ordered_at)),
-                    sanitize_excel_cell(o.completed_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(o.completed_at, datetime) else (str(o.completed_at) if o.completed_at else "")),
-                    sanitize_excel_cell(o.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(o.created_at, datetime) else str(o.created_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(o.ordered_at, assume_utc_if_naive=True, empty="") if isinstance(o.ordered_at, datetime) else str(o.ordered_at)),
+                    sanitize_excel_cell(format_datetime_ist_12h(o.completed_at, assume_utc_if_naive=True, empty="") if isinstance(o.completed_at, datetime) else (str(o.completed_at) if o.completed_at else "")),
+                    sanitize_excel_cell(format_datetime_ist_12h(o.created_at, assume_utc_if_naive=True, empty="") if isinstance(o.created_at, datetime) else str(o.created_at)),
                     sanitize_excel_cell(med.test_code if med else ""),
                     sanitize_excel_cell(med.category if med else ""),
                     sanitize_excel_cell(med.description or "" if med else ""),
@@ -3428,8 +3430,8 @@ class LabService:
                     "status": o.status,
                     "priority": o.priority,
                     "notes": wrap_unbroken_text(o.notes, max_chars=12) if o.notes else "",
-                    "ordered_at": o.ordered_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(o.ordered_at, datetime) else str(o.ordered_at),
-                    "completed_at": o.completed_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(o.completed_at, datetime) else (str(o.completed_at) if o.completed_at else ""),
+                    "ordered_at": format_datetime_ist_12h(o.ordered_at, assume_utc_if_naive=True, empty="") if isinstance(o.ordered_at, datetime) else str(o.ordered_at),
+                    "completed_at": format_datetime_ist_12h(o.completed_at, assume_utc_if_naive=True, empty="") if isinstance(o.completed_at, datetime) else (str(o.completed_at) if o.completed_at else ""),
                     "lab_test_test_code": med.test_code if med else "",
                     "lab_test_test_name": med.test_name if med else "",
                     "lab_test_category": med.category if med else "",
@@ -3439,7 +3441,7 @@ class LabService:
 
             html_content = template.render(
                 orders=formatted_orders,
-                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

@@ -417,7 +417,7 @@ async def get_patient_barcode_image(
     )
 
 
-@router.get("/{patient_id}/id-card", include_in_schema=False)
+@router.get("/{patient_id}/id-card")
 async def get_patient_id_card(
     patient_id: int,
     db: DbSession,

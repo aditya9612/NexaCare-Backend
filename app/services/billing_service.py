@@ -36,6 +36,7 @@ from app.utils.helpers import (
     generate_bill_number,
     generate_claim_number,
     utc_now,
+    format_datetime_ist_12h,
     get_now_ist,
     get_today_ist,
 )
@@ -896,7 +897,7 @@ class BillingService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch bill cancelled notification: %s", exc)
 
-        return self._to_billing_response(billing)
+        return self._to_response(billing)
 
     async def delete(self, billing_id: int, user_id: int, current_user = None, hospital_id: int | None = None) -> None:
         from app.core.dependencies import resolve_tenant_id
@@ -1566,11 +1567,13 @@ class BillingService:
         appointment_id: int | None = None,
         doctor_id: int | None = None,
         prescription_id: int | None = None,
+        billing_id: int | None = None,
     ) -> dict[str, Any]:
         """Resolve Ruby Hall-style Doctor, Appointment Consultation, and Patient header fields."""
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
         from app.models.appointment_model import Appointment
+        from app.models.discharge_model import Discharge
         from app.models.doctor_model import Doctor
         from app.models.hospital_setting import HospitalSetting
         from app.models.pharmacy_model import Prescription
@@ -1585,6 +1588,17 @@ class BillingService:
                     appointment_id = getattr(rx, "appointment_id", None)
                 if not doctor_id:
                     doctor_id = getattr(rx, "doctor_id", None)
+
+        if billing_id and isinstance(billing_id, int) and (not appointment_id or not doctor_id):
+            discharge = await self._safe_scalar_first(
+                select(Discharge).where(Discharge.billing_id == billing_id),
+                Discharge,
+            )
+            if discharge is not None:
+                if not appointment_id:
+                    appointment_id = getattr(discharge, "appointment_id", None)
+                if not doctor_id:
+                    doctor_id = getattr(discharge, "doctor_id", None)
 
         appointment = None
         if appointment_id and isinstance(appointment_id, int):
@@ -1799,7 +1813,7 @@ class BillingService:
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
-                    "date": (test_order.ordered_at or test_order.created_at or utc_now()).strftime("%Y-%m-%d"),
+                    "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                     "items": items,
                     "subtotal": f"{test_price:.2f}",
                     "discount_percent": "0.0",
@@ -1853,7 +1867,7 @@ class BillingService:
                     "patient_name": patient_name,
                     "patient_phone": patient_phone,
                     "patient_email": patient_email,
-                    "date": (invoice.created_at or utc_now()).strftime("%Y-%m-%d"),
+                    "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                     "items": items,
                     "subtotal": f"{invoice.subtotal:.2f}",
                     "discount_percent": f"{invoice.discount_percentage:.1f}",
@@ -1885,6 +1899,7 @@ class BillingService:
             issuing_hospital_id=issuing_hospital_id,
             bill_number=billing.bill_number,
             appointment_id=getattr(billing, "appointment_id", None),
+            billing_id=getattr(billing, "id", None),
         )
 
         items = [
@@ -1906,7 +1921,7 @@ class BillingService:
                 "patient_name": patient_name,
                 "patient_phone": patient_phone,
                 "patient_email": patient_email,
-                "date": utc_now().strftime("%Y-%m-%d"),
+                "date": format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 "items": items,
                 "subtotal": f"{billing.subtotal:.2f}",
                 "discount_percent": f"{billing.discount_percent:.1f}",
@@ -2848,8 +2863,8 @@ class BillingService:
                         sanitize_excel_cell(f"₹{b.balance_amount:.2f}"), sanitize_excel_cell(b.status),
                         sanitize_excel_cell(b.due_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.due_date, datetime) else (str(b.due_date) if b.due_date else "")),
                         sanitize_excel_cell(b.notes or ""), sanitize_excel_cell(b.invoice_path or ""), sanitize_excel_cell(appt_num_str),
-                        sanitize_excel_cell(b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at)),
-                        sanitize_excel_cell(b.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
+                        sanitize_excel_cell(format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at)),
+                        sanitize_excel_cell(format_datetime_ist_12h(b.updated_at, assume_utc_if_naive=True, empty="") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
                         sanitize_excel_cell(b.source),
                         "", "", "", "", "", "", "", ""
                     ]
@@ -2865,8 +2880,8 @@ class BillingService:
                             sanitize_excel_cell(f"₹{b.balance_amount:.2f}"), sanitize_excel_cell(b.status),
                             sanitize_excel_cell(b.due_date.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.due_date, datetime) else (str(b.due_date) if b.due_date else "")),
                             sanitize_excel_cell(b.notes or ""), sanitize_excel_cell(b.invoice_path or ""), sanitize_excel_cell(appt_num_str),
-                            sanitize_excel_cell(b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at)),
-                            sanitize_excel_cell(b.updated_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
+                            sanitize_excel_cell(format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at)),
+                            sanitize_excel_cell(format_datetime_ist_12h(b.updated_at, assume_utc_if_naive=True, empty="") if isinstance(b.updated_at, datetime) else str(b.updated_at)),
                             sanitize_excel_cell(b.source),
                             sanitize_excel_cell(item.id),
                             sanitize_excel_cell(item.description),
@@ -2930,7 +2945,7 @@ class BillingService:
                     "notes": b.notes,
                     "appointment_id": b.appointment_id,
                     "source": b.source,
-                    "created_at": b.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(b.created_at, datetime) else str(b.created_at),
+                    "created_at": format_datetime_ist_12h(b.created_at, assume_utc_if_naive=True, empty="") if isinstance(b.created_at, datetime) else str(b.created_at),
                     "bill_items": [
                         {
                             "id": item.id,
@@ -2948,7 +2963,7 @@ class BillingService:
                 
             html_content = template.render(
                 billings=formatted_billings,
-                generated_at=get_now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

@@ -586,7 +586,7 @@
     <div class="disclaimer-box">
       <strong>Confidential Medical Document:</strong> This laboratory report is electronically signed and authenticated for diagnostic assistance.
       Test results relate only to the specimen tested and should be clinically correlated by the consulting physician.<br>
-      Report ID: {{ report_number }} | Generated on: {{ generated_at }}{% if hospital_name %} | {{ hospital_name }}{% endif %}
+      Report ID: {{ report_number }} | Generated on: {{ generated_at }}{% if downloaded_at %} | Downloaded At: {{ downloaded_at }}{% endif %}{% if hospital_name %} | {{ hospital_name }}{% endif %}
     </div>
   </div>
 

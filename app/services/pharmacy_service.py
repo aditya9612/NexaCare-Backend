@@ -88,6 +88,7 @@ from app.utils.helpers import (
     generate_pharmacy_invoice_number,
     generate_prescription_number,
     generate_purchase_number,
+    format_datetime_ist_12h,
     utc_now,
 )
 from app.core.dependencies import resolve_tenant_id
@@ -1572,8 +1573,6 @@ class PharmacyService:
                     notes=f"Walk-in sale for invoice {invoice.invoice_number}",
                     performed_by=user_id
                 )
-                # Legacy mirror sync
-                await self.medicine_repo.update_stock(item.medicine_id, -item.quantity)
 
         if prescription:
             prescription.status = "completed"
@@ -1995,7 +1994,8 @@ class PharmacyService:
             """
 
         payment_mode_str = invoice.payment_mode or "Cash"
-        created_str = invoice.created_at.strftime("%Y-%m-%d %H:%M") if invoice.created_at else "-"
+        created_str = format_datetime_ist_12h(invoice.created_at, assume_utc_if_naive=True)
+        downloaded_str = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
 
         subtotal = float(invoice.subtotal or 0.0)
         discount_amount = float(invoice.discount_amount or 0.0)
@@ -2046,6 +2046,7 @@ class PharmacyService:
                 <td style="border: none; padding: 0; text-align: right; vertical-align: middle;">
                     <h3 style="margin: 0; color: #1e293b;">INVOICE #{invoice.invoice_number}</h3>
                     <p style="margin: 4px 0 0 0; color: #64748b; font-size: 9pt;">Date: {created_str}</p>
+                    <p style="margin: 2px 0 0 0; color: #64748b; font-size: 9pt;">Downloaded At: {downloaded_str}</p>
                 </td>
             </tr>
         </table>
@@ -2211,14 +2212,7 @@ class PharmacyService:
             self.db, current_user, hospital_id=prescription.hospital_id or hospital_id
         )
 
-        ist_tz = timezone(timedelta(hours=5, minutes=30))
-        if prescription.created_at:
-            dt_val = prescription.created_at
-            if dt_val.tzinfo is None:
-                dt_val = dt_val.replace(tzinfo=timezone.utc)
-            created_str = dt_val.astimezone(ist_tz).strftime("%d %b %Y, %I:%M %p").replace(" 0", " ")
-        else:
-            created_str = "-"
+        created_str = format_datetime_ist_12h(prescription.created_at, assume_utc_if_naive=True)
 
         import re
 
@@ -2300,6 +2294,7 @@ class PharmacyService:
             accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
             prescription_number=prescription.prescription_number or "-",
             created_str=created_str,
+            downloaded_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
             doctor_name=doctor_name,
             doctor_spec_qual=doctor_spec_qual,
             department_name=department_name,
@@ -3680,14 +3675,14 @@ class PharmacyService:
                     "manufacturer": item.manufacturer or "-",
                     "description": item.description or "-",
                     "is_active": "Yes" if item.is_active else "No",
-                    "created_at": item.created_at.strftime("%Y-%m-%d %H:%M:%S") if item.created_at else "-",
-                    "updated_at": item.updated_at.strftime("%Y-%m-%d %H:%M:%S") if item.updated_at else "-",
+                    "created_at": format_datetime_ist_12h(item.created_at, assume_utc_if_naive=True),
+                    "updated_at": format_datetime_ist_12h(item.updated_at, assume_utc_if_naive=True),
                 })
 
 
             html = template.render(
                 medicines=formatted_medicines,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,
@@ -3908,7 +3903,7 @@ class PharmacyService:
                     sanitize_excel_cell(s.address or ""),
                     sanitize_excel_cell(s.gst_number or ""),
                     sanitize_excel_cell("Active" if s.is_active else "Inactive"),
-                    sanitize_excel_cell(s.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(s.created_at, datetime) else str(s.created_at))
+                    sanitize_excel_cell(format_datetime_ist_12h(s.created_at, assume_utc_if_naive=True, empty="") if isinstance(s.created_at, datetime) else str(s.created_at))
                 ]
                 ws.append(row)
 
@@ -3949,12 +3944,12 @@ class PharmacyService:
                     "address": s.address or "-",
                     "gst_number": s.gst_number or "-",
                     "is_active": s.is_active,
-                    "created_at": s.created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(s.created_at, datetime) else (str(s.created_at) if s.created_at else "-")
+                    "created_at": format_datetime_ist_12h(s.created_at, assume_utc_if_naive=True) if isinstance(s.created_at, datetime) else (str(s.created_at) if s.created_at else "-")
                 })
 
             html_content = template.render(
                 suppliers=formatted_suppliers,
-                generated_at=utc_now().strftime("%Y-%m-%d %H:%M:%S"),
+                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
                 hospital_name=branding.hospital_name,
                 hospital_address=branding.hospital_address,
                 hospital_phone=branding.hospital_phone,

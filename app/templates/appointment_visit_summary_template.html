@@ -488,6 +488,9 @@
   <div class="doc-footer">
     <div class="footer-line1">Thank you for choosing {{ hospital_name | default('NexaCare Default Hospital', true) }}! Wish you good health!</div>
     <div class="footer-line2">This is a computer-generated invoice and does not require a physical signature.</div>
+    {% if downloaded_at %}
+    <div class="footer-line2">Downloaded At: {{ downloaded_at }}</div>
+    {% endif %}
   </div>
 
 </body>

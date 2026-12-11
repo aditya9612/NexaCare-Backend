@@ -809,79 +809,97 @@ class NursePatientAssignmentRepository:
         )
         await self.db.flush()
 
-    async def is_patient_discharged(self, patient_id: int) -> bool:
+    async def get_discharged_patient_ids(self, patient_ids: list[int] | set[int]) -> set[int]:
+        """Resolve which patient IDs are currently discharged across patient, assignment, appointment, and discharge records."""
+        ids = list({pid for pid in patient_ids if pid is not None})
+        if not ids:
+            return set()
+
         from app.models.appointment_model import Appointment
         from app.models.discharge_model import Discharge
 
+        discharged: set[int] = set()
+
         # 1. Check Patient.status directly
-        discharged_patient = await self.db.scalar(
-            select(Patient.id)
-            .where(
-                Patient.id == patient_id,
+        pat_res = await self.db.execute(
+            select(Patient.id).where(
+                Patient.id.in_(ids),
                 Patient.is_deleted.is_(False),
                 func.lower(func.trim(Patient.status)) == "discharged",
             )
-            .limit(1)
         )
-        if discharged_patient:
-            return True
+        discharged.update(pat_res.scalars().all())
+
+        remaining = [pid for pid in ids if pid not in discharged]
+        if not remaining:
+            return discharged
 
         # 2. Check latest active nurse assignment clinical status
-        latest_assign_status = await self.db.scalar(
-            select(NursePatientAssignment.patient_status)
+        assign_res = await self.db.execute(
+            select(NursePatientAssignment.patient_id, NursePatientAssignment.patient_status)
             .where(
-                NursePatientAssignment.patient_id == patient_id,
+                NursePatientAssignment.patient_id.in_(remaining),
                 func.lower(func.trim(NursePatientAssignment.status)) == "active",
             )
             .order_by(NursePatientAssignment.id.desc())
-            .limit(1)
         )
-        if latest_assign_status and latest_assign_status.strip().lower() == "discharged":
-            return True
+        seen_assign: set[int] = set()
+        for pid, p_status in assign_res.all():
+            if pid in seen_assign:
+                continue
+            seen_assign.add(pid)
+            if p_status and p_status.strip().lower() == "discharged":
+                discharged.add(pid)
 
-        # 3. Check latest appointment with an admission_status so stale older "Admitted" rows
-        #    cannot mask a newer discharge while still supporting re-admissions.
-        latest_adm_row = (
-            await self.db.execute(
-                select(Appointment.id, Appointment.admission_status)
-                .where(
-                    Appointment.patient_id == patient_id,
-                    Appointment.admission_status.is_not(None),
-                )
-                .order_by(Appointment.id.desc())
-                .limit(1)
-            )
-        ).first()
-        if latest_adm_row:
-            latest_appt_id, latest_adm_status = latest_adm_row
-            adm_norm = (latest_adm_status or "").strip().lower()
-            if adm_norm == "discharged":
-                return True
-            if adm_norm == "admitted":
-                has_discharge_for_latest = await self.db.scalar(
-                    select(Discharge.id)
-                    .where(
-                        Discharge.patient_id == patient_id,
-                        func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
-                        Discharge.appointment_id >= latest_appt_id,
-                    )
-                    .limit(1)
-                )
-                return bool(has_discharge_for_latest)
+        remaining = [pid for pid in remaining if pid not in discharged]
+        if not remaining:
+            return discharged
 
-        # 4. Fallback: check if patient has a completed discharge record
-        has_discharge_record = await self.db.scalar(
-            select(Discharge.id)
+        # 3. Check latest appointment admission_status per patient so newer re-admissions take precedence
+        appt_res = await self.db.execute(
+            select(Appointment.patient_id, Appointment.id, Appointment.admission_status)
             .where(
-                Discharge.patient_id == patient_id,
-                func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                Appointment.patient_id.in_(remaining),
+                Appointment.admission_status.is_not(None),
             )
-            .limit(1)
+            .order_by(Appointment.id.desc())
         )
-        if has_discharge_record:
-            return True
+        latest_adm_by_patient: dict[int, tuple[int, str]] = {}
+        for pid, appt_id, adm_status in appt_res.all():
+            if pid not in latest_adm_by_patient:
+                latest_adm_by_patient[pid] = (appt_id, (adm_status or "").strip().lower())
 
-        return False
+        admitted_check_appts: dict[int, int] = {}
+        for pid, (appt_id, adm_norm) in latest_adm_by_patient.items():
+            if adm_norm == "discharged":
+                discharged.add(pid)
+            elif adm_norm == "admitted":
+                admitted_check_appts[pid] = appt_id
+
+        # 4. Check completed discharge records (scoped to >= latest admitted appointment when admitted)
+        check_discharge_pids = [
+            pid for pid in remaining
+            if pid not in discharged and (pid not in latest_adm_by_patient or pid in admitted_check_appts)
+        ]
+        if check_discharge_pids:
+            dis_res = await self.db.execute(
+                select(Discharge.patient_id, Discharge.appointment_id)
+                .where(
+                    Discharge.patient_id.in_(check_discharge_pids),
+                    func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                )
+            )
+            for pid, dis_appt_id in dis_res.all():
+                if pid in admitted_check_appts:
+                    if dis_appt_id is not None and dis_appt_id >= admitted_check_appts[pid]:
+                        discharged.add(pid)
+                else:
+                    discharged.add(pid)
+
+        return discharged
+
+    async def is_patient_discharged(self, patient_id: int) -> bool:
+        return patient_id in await self.get_discharged_patient_ids([patient_id])
 
 
 class NurseNotificationRepository:

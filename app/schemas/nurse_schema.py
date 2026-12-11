@@ -440,6 +440,14 @@ class NurseAssignedPatientStatusResponse(BaseSchema):
     patient_code: str
     first_name: str
     last_name: str
+    status: str = Field(
+        default="active",
+        description="Effective patient status in nurse view ('active' or 'inactive')",
+    )
+    is_active: bool = Field(
+        default=True,
+        description="Whether the patient is active and not discharged",
+    )
     patient_status: str = Field(
         ..., description="Clinical status of the assigned patient (Critical, Stable, Discharged)"
     )
@@ -862,8 +870,11 @@ class NurseDashboardResponse(BaseSchema):
     pending_medications: int
     critical_patients: int
     doctor_instructions: int
+    total_beds: int = 0
     occupied_beds: int
     available_beds: int
+    reserved_beds: int = 0
+    maintenance_beds: int = 0
     upcoming_medications: list[UpcomingMedicationResponse] = []
     critical_alerts: list[CriticalAlertResponse] = []
     recent_activities: list[RecentActivityResponse] = []

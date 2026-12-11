@@ -1524,7 +1524,7 @@ class DischargeService:
                     NursePatientAssignment.patient_id == discharge.patient_id,
                     NursePatientAssignment.status == "Active",
                 )
-                .values(status="Inactive")
+                .values(status="Inactive", patient_status="Discharged")
             )
 
         # Bed Status: Transition from OCCUPIED to CLEANING

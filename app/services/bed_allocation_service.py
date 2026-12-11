@@ -765,7 +765,7 @@ class BedAllocationService:
                 NursePatientAssignment.patient_id == patient_id,
                 NursePatientAssignment.status == "Active",
             )
-            .values(status="Inactive")
+            .values(status="Inactive", patient_status="Discharged")
         )
 
         await self.db.flush()

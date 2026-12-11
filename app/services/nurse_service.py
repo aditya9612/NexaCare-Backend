@@ -1935,6 +1935,56 @@ class NurseService:
         )
         return NurseTaskResponse.model_validate(task)
 
+    async def _resolve_discharged_patient_ids(self, patient_ids: list[int] | set[int]) -> set[int]:
+        from app.repositories.nurse_repository import NursePatientAssignmentRepository
+
+        if isinstance(self.assignment_repo, NursePatientAssignmentRepository):
+            return await self.assignment_repo.get_discharged_patient_ids(patient_ids)
+        return set()
+
+    @staticmethod
+    def _is_patient_record_active(patient: Any) -> bool:
+        raw_status = (getattr(patient, "status", "active") or "active").strip().lower()
+        return raw_status == "active"
+
+    @classmethod
+    def _build_assigned_patient_status_item(
+        cls, patient: Any, assignment: Any, discharged_pids: set[int]
+    ) -> NurseAssignedPatientStatusResponse:
+        patient_active = cls._is_patient_record_active(patient)
+        is_discharged = (
+            patient.id in discharged_pids
+            or (getattr(patient, "status", "") or "").strip().lower() == "discharged"
+            or (getattr(assignment, "patient_status", "") or "").strip().lower() == "discharged"
+        )
+        assignment_active = (getattr(assignment, "status", "") or "").strip().lower() == "active"
+        is_active = bool(patient_active and assignment_active and not is_discharged)
+
+        return NurseAssignedPatientStatusResponse(
+            patient_id=patient.id,
+            patient_code=patient.patient_code,
+            first_name=patient.first_name,
+            last_name=patient.last_name,
+            status="active" if is_active else "inactive",
+            is_active=is_active,
+            patient_status="Discharged" if is_discharged else assignment.patient_status,
+            assignment_status=assignment.status if is_active else "Inactive",
+            notes=assignment.notes,
+            updated_at=assignment.updated_at,
+        )
+
+    @staticmethod
+    def _build_bed_count_query(hospital_id: int | None, status: str | None = None):
+        from sqlalchemy import func, select
+        from app.models.bed_allocation_model import Bed
+
+        query = select(func.count(Bed.id))
+        if status is not None:
+            query = query.where(func.lower(Bed.status) == status.strip().lower())
+        if hospital_id is not None:
+            query = query.where(Bed.hospital_id == hospital_id)
+        return query
+
     async def list_assigned_patient_statuses(
         self,
         nurse_id: int,
@@ -1962,18 +2012,10 @@ class NurseService:
             assignment_status=assignment_status,
             patient_status=patient_status,
         )
+        discharged_pids = await self._resolve_discharged_patient_ids([patient.id for patient, _ in rows])
         return build_paginated_result(
             [
-                NurseAssignedPatientStatusResponse(
-                    patient_id=patient.id,
-                    patient_code=patient.patient_code,
-                    first_name=patient.first_name,
-                    last_name=patient.last_name,
-                    patient_status=assignment.patient_status,
-                    assignment_status=assignment.status,
-                    notes=assignment.notes,
-                    updated_at=assignment.updated_at,
-                )
+                self._build_assigned_patient_status_item(patient, assignment, discharged_pids)
                 for patient, assignment in rows
             ],
             total,
@@ -2783,16 +2825,23 @@ class NurseService:
             if nurse.hospital_id is None or nurse.hospital_id != hospital_id:
                 raise ForbiddenException("Cross-tenant access is prohibited")
 
-        # Fetch active & occupied beds (scoped to tenant)
-        occupied_beds_query = select(func.count(Bed.id)).where(func.lower(Bed.status) == "occupied")
-        available_beds_query = select(func.count(Bed.id)).where(func.lower(Bed.status) == "available")
-        effective_hosp_id = hospital_id or (nurse.hospital_id if nurse else None)
-        if effective_hosp_id is not None:
-            occupied_beds_query = occupied_beds_query.where(Bed.hospital_id == effective_hosp_id)
-            available_beds_query = available_beds_query.where(Bed.hospital_id == effective_hosp_id)
+        from app.core.constants import BedStatus
 
-        occupied_beds = (await self.db.scalar(occupied_beds_query)) or 0
-        available_beds = (await self.db.scalar(available_beds_query)) or 0
+        # Fetch bed counts (scoped to tenant)
+        effective_hosp_id = hospital_id or (nurse.hospital_id if nurse else None)
+        total_beds = (await self.db.scalar(self._build_bed_count_query(effective_hosp_id))) or 0
+        occupied_beds = (
+            await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.OCCUPIED.value))
+        ) or 0
+        available_beds = (
+            await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.AVAILABLE.value))
+        ) or 0
+        reserved_beds = (
+            await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.RESERVED.value))
+        ) or 0
+        maintenance_beds = (
+            await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.MAINTENANCE.value))
+        ) or 0
 
         # Timezones
         ist_tz = timezone(timedelta(hours=5, minutes=30))
@@ -2803,12 +2852,22 @@ class NurseService:
         # Use only target nurse's user_id, do not mix requesting admin's user ID
         target_user_ids = [nurse.user_id] if (nurse and nurse.user_id is not None) else []
 
-        # 1. Assigned Patients (Active status)
+        # 1. Assigned Patients (Active assignment, active patient status, and not discharged)
         assigned_patients = await self.assignment_repo.list_patients_by_nurse(nurse.id, status="Active", limit=500)
-        assigned_pids = {p.id for p in assigned_patients if hospital_id is None or p.hospital_id == hospital_id}
+        scoped_assigned_patients = [
+            p for p in assigned_patients if hospital_id is None or p.hospital_id == hospital_id
+        ]
+        active_discharged_pids = await self._resolve_discharged_patient_ids(
+            [p.id for p in scoped_assigned_patients]
+        )
+        assigned_pids = {
+            p.id
+            for p in scoped_assigned_patients
+            if self._is_patient_record_active(p) and p.id not in active_discharged_pids
+        }
         assigned_patients_count = len(assigned_pids)
 
-        # 2. Today's Patients (admitted today or assigned today)
+        # 2. Today's Patients (admitted today or assigned today, excluding inactive/discharged)
         today_patients_query = select(func.count(NursePatientAssignment.id)).join(
             Patient, NursePatientAssignment.patient_id == Patient.id
         ).where(
@@ -2817,7 +2876,13 @@ class NurseService:
             NursePatientAssignment.created_at >= today_start,
             NursePatientAssignment.created_at < tomorrow_start,
             Patient.is_deleted.is_(False),
+            func.lower(func.coalesce(Patient.status, "active")) == "active",
+            func.lower(func.coalesce(NursePatientAssignment.patient_status, "")) != "discharged",
         )
+        if active_discharged_pids:
+            today_patients_query = today_patients_query.where(
+                NursePatientAssignment.patient_id.notin_(active_discharged_pids)
+            )
         if hospital_id is not None:
             today_patients_query = today_patients_query.where(Patient.hospital_id == hospital_id)
         today_patients_count = (await self.db.scalar(today_patients_query)) or 0
@@ -2910,12 +2975,18 @@ class NurseService:
                 NursePatientAssignment.nurse_id == nurse.id,
                 NursePatientAssignment.status == "Active",
                 Patient.is_deleted.is_(False),
+                func.lower(func.coalesce(Patient.status, "active")) == "active",
+                func.lower(func.coalesce(NursePatientAssignment.patient_status, "")) != "discharged",
                 or_(
                     func.lower(NursePatientAssignment.patient_status) == "critical",
                     Notification.id.isnot(None),
                 )
             )
         )
+        if active_discharged_pids:
+            critical_patients_query = critical_patients_query.where(
+                NursePatientAssignment.patient_id.notin_(active_discharged_pids)
+            )
         if hospital_id is not None:
             critical_patients_query = critical_patients_query.where(Patient.hospital_id == hospital_id)
         critical_patients_count = (await self.db.scalar(critical_patients_query)) or 0
@@ -2993,7 +3064,7 @@ class NurseService:
             for log in activities_res.scalars().all()
         ]
 
-        # 8. Assigned Patients List (Detailed)
+        # 8. Assigned Patients List (Detailed, reflecting current active/inactive/discharged connectivity)
         assigned_rows = await self.assignment_repo.list_patient_statuses_by_nurse(
             nurse_id=nurse.id,
             skip=0,
@@ -3002,17 +3073,9 @@ class NurseService:
         if hospital_id is not None:
             assigned_rows = [row for row in assigned_rows if row[0].hospital_id == hospital_id]
 
+        row_discharged_pids = await self._resolve_discharged_patient_ids([pat.id for pat, _ in assigned_rows])
         assigned_patients_list = [
-            NurseAssignedPatientStatusResponse(
-                patient_id=pat.id,
-                patient_code=pat.patient_code,
-                first_name=pat.first_name,
-                last_name=pat.last_name,
-                patient_status=assignment.patient_status,
-                assignment_status=assignment.status,
-                notes=assignment.notes,
-                updated_at=assignment.updated_at,
-            )
+            self._build_assigned_patient_status_item(pat, assignment, row_discharged_pids)
             for pat, assignment in assigned_rows
         ]
 
@@ -3042,8 +3105,11 @@ class NurseService:
             pending_medications=pending_meds_count,
             critical_patients=critical_patients_count,
             doctor_instructions=doctor_instructions_count,
+            total_beds=total_beds,
             occupied_beds=occupied_beds,
             available_beds=available_beds,
+            reserved_beds=reserved_beds,
+            maintenance_beds=maintenance_beds,
             upcoming_medications=upcoming_medications,
             critical_alerts=critical_alerts,
             recent_activities=recent_activities,

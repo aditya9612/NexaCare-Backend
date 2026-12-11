@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <title>{{ title or "Lab Diagnostic Report" }} - {{ report_number }}</title>
@@ -7,6 +8,7 @@
     @page {
       size: A4;
       margin: 12mm 15mm 15mm 15mm;
+
       @bottom-right {
         content: counter(page);
       }
@@ -58,6 +60,208 @@
       height: auto;
       width: auto;
       object-fit: contain;
+    }
+
+    .hospital-logo.hospital-logo-download {
+      width: 50mm;
+      min-width: 50mm;
+      max-width: 50mm;
+      max-height: none;
+      height: auto;
+      object-fit: initial;
+    }
+
+    /* Download-only Invoice/Discharge-matched Header, Meta Bar & Info Panels */
+    .dl-header-table {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 1.5px solid #2563eb;
+      margin-bottom: 8px;
+    }
+
+    .dl-header-left-cell {
+      border: none;
+      padding: 0 12px 8px 0;
+      vertical-align: middle;
+    }
+
+    .dl-header-logo-cell {
+      border: none;
+      border-right: 1px solid #cbd5e1;
+      padding: 0 12px 0 0;
+      vertical-align: middle;
+      width: 1px;
+    }
+
+    .dl-header-info-cell {
+      border: none;
+      padding: 0 0 0 12px;
+      vertical-align: middle;
+    }
+
+    .dl-header-info-cell-nologo {
+      border: none;
+      padding: 0;
+      vertical-align: middle;
+    }
+
+    .dl-brand-title {
+      font-size: 14pt;
+      font-weight: bold;
+      color: #111111;
+      line-height: 1.15;
+      margin: 0;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+
+    .dl-header-right-cell {
+      text-align: right;
+      vertical-align: middle;
+      border: none;
+      padding: 0 0 8px 0;
+    }
+
+    .dl-right-inner {
+      margin-left: auto;
+      border-collapse: collapse;
+      border: none;
+    }
+
+    .dl-title-meta-cell {
+      vertical-align: middle;
+      text-align: right;
+      padding: 0;
+      border: none;
+    }
+
+    .dl-doc-header-title {
+      display: block;
+      font-size: 12.5pt;
+      font-weight: bold;
+      color: #1e293b;
+      line-height: 1.15;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+    }
+
+    .dl-nabh-cell {
+      width: 1px;
+      vertical-align: middle;
+      text-align: right;
+      padding: 0 0 0 10px;
+      border: none;
+    }
+
+    .dl-accreditation-logo {
+      display: inline-block;
+      max-height: 44px;
+      max-width: 68px;
+      height: auto;
+      width: auto;
+      object-fit: contain;
+    }
+
+    .dl-meta-bar {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 4px 0 8px 0;
+      border-top: 1.5px solid #2563eb;
+      border-bottom: 1.5px solid #2563eb;
+    }
+
+    .dl-meta-bar td {
+      padding: 5px 4px;
+      font-size: 8.5pt;
+      color: #111111;
+      vertical-align: middle;
+    }
+
+    .dl-meta-badge-cell {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .dl-doc-hosp-box {
+      border: 1px solid #64748b;
+      background-color: #ffffff;
+      border-radius: 5px;
+      overflow: hidden;
+      margin-bottom: 6px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .dl-doc-hosp-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 9pt;
+      line-height: 1.32;
+      color: #111111;
+      background-color: #ffffff;
+    }
+
+    .dl-box-head {
+      background-color: #ffffff;
+      color: #111111;
+      font-size: 8.2pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.25px;
+      padding: 4px 9px;
+      border-bottom: 1px solid #64748b;
+      text-align: left;
+    }
+
+    .dl-box-head-left {
+      border-right: 1px solid #64748b;
+    }
+
+    .dl-doc-col {
+      vertical-align: top;
+      padding: 5px 9px;
+      border-right: 1px solid #64748b;
+      background-color: #ffffff;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .dl-hosp-col {
+      vertical-align: top;
+      padding: 5px 9px;
+      background-color: #ffffff;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .dl-info-container {
+      border: 1px solid #64748b;
+      background: #ffffff;
+      border-radius: 5px;
+      overflow: hidden;
+    }
+
+    .dl-info-container .info-cell:first-child {
+      border-right: 1px solid #64748b;
+    }
+
+    .info-card-title.dl-info-card-title {
+      color: #111111 !important;
+      border-bottom: 1px solid #1e293b !important;
+    }
+
+    .dl-info-label {
+      color: #334155;
+    }
+
+    .dl-info-value {
+      color: #0f172a;
+    }
+
+    .end-report-tag.dl-end-report-tag {
+      color: #1e293b;
+      font-weight: 700;
     }
 
     .hospital-info-cell {
@@ -178,13 +382,16 @@
       letter-spacing: 0.5px;
     }
 
-    .status-approved, .status-final, .status-completed {
+    .status-approved,
+    .status-final,
+    .status-completed {
       background: #dcfce7;
       color: #15803d;
       border: 1px solid #86efac;
     }
 
-    .status-draft, .status-pending {
+    .status-draft,
+    .status-pending {
       background: #fef3c7;
       color: #b45309;
       border: 1px solid #fde68a;
@@ -391,9 +598,47 @@
     }
   </style>
 </head>
+
 <body>
 
-  <!-- A. Top Brand Header (Matching Discharge Summary) -->
+  <!-- A. Top Brand Header -->
+  {% if is_download_pdf %}
+  <table class="dl-header-table">
+    <tr>
+      <td class="dl-header-left-cell">
+        <table style="border-collapse: collapse; border: none; width: auto;">
+          <tr>
+            {% if hospital_logo %}
+            <td class="dl-header-logo-cell">
+              <img class="hospital-logo hospital-logo-download" src="{{ hospital_logo }}" alt="Hospital Logo" />
+            </td>
+            <td class="dl-header-info-cell">
+              {% else %}
+            <td class="dl-header-info-cell-nologo">
+              {% endif %}
+              {% if hospital_name %}<div class="dl-brand-title">{{ hospital_name }}</div>{% endif %}
+            </td>
+          </tr>
+        </table>
+      </td>
+      <td class="dl-header-right-cell">
+        <table class="dl-right-inner">
+          <tr>
+            <td class="dl-title-meta-cell">
+              <div class="dl-doc-header-title">DIAGNOSTIC REPORT</div>
+            </td>
+            {% if is_nabh_accredited and accreditation_logo_data_uri %}
+            <td class="dl-nabh-cell">
+              <img class="dl-accreditation-logo" src="{{ accreditation_logo_data_uri }}"
+                alt="NABH Accreditation Logo" />
+            </td>
+            {% endif %}
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+  {% else %}
   <table class="rh-brand-table">
     <tr>
       <td class="rh-brand-left">
@@ -417,8 +662,63 @@
       </td>
     </tr>
   </table>
+  {% endif %}
 
   <!-- B. Two-Column Doctor (Left) & Hospital (Right) Information Section -->
+  {% if is_download_pdf %}
+  <div class="dl-doc-hosp-box">
+    <table class="dl-doc-hosp-table">
+      <colgroup>
+        <col style="width: 52%;" />
+        <col style="width: 48%;" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th class="dl-box-head dl-box-head-left" style="width: 52%;">Doctor Information</th>
+          <th class="dl-box-head" style="width: 48%;">Hospital Information</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="dl-doc-col" style="width: 52%;">
+            {% if doctor_name %}
+            <div class="rh-doc-name">{{ doctor_name }}</div>
+            {% endif %}
+            {% if doctor_specialization %}
+            <div class="rh-doc-role">{{ doctor_specialization }}</div>
+            {% endif %}
+            {% if doctor_qualification %}
+            <div class="rh-doc-qual">{{ doctor_qualification }}</div>
+            {% endif %}
+            {% if doctor_license %}
+            <div class="rh-doc-reg"><strong>Medical Registration No :</strong> {{ doctor_license }}</div>
+            {% elif doctor_code %}
+            <div class="rh-doc-reg"><strong>Doctor Code :</strong> {{ doctor_code }}</div>
+            {% endif %}
+          </td>
+          <td class="dl-hosp-col" style="width: 48%;">
+            {% if hospital_name %}
+            <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ hospital_name }}</span></div>
+            {% endif %}
+            {% if hospital_address %}
+            <div><strong>Address :</strong> {{ hospital_address }}</div>
+            {% endif %}
+            {% if hospital_phone %}
+            <div class="rh-hosp-row-gap"><strong>Phone :</strong> {{ hospital_phone }}</div>
+            {% endif %}
+            {% if hospital_email or hospital_website %}
+            <div class="rh-hosp-row-gap">
+              {%- if hospital_email -%}<strong>Email :</strong> {{ hospital_email }}{%- endif -%}
+              {%- if hospital_website -%}{%- if hospital_email %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{
+              hospital_website }}{%- endif -%}
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
   <table class="rh-doc-hosp-table">
     <colgroup>
       <col style="width: 52%;" />
@@ -454,14 +754,30 @@
         {% if hospital_email or hospital_website %}
         <div class="rh-hosp-row-gap">
           {%- if hospital_email -%}<strong>Email :</strong> {{ hospital_email }}{%- endif -%}
-          {%- if hospital_website -%}{%- if hospital_email %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{ hospital_website }}{%- endif -%}
+          {%- if hospital_website -%}{%- if hospital_email %} &nbsp;|&nbsp; {% endif -%}<strong>Web :</strong> {{
+          hospital_website }}{%- endif -%}
         </div>
         {% endif %}
       </td>
     </tr>
   </table>
+  {% endif %}
 
   <!-- Diagnostic Report Title & Meta Bar -->
+  {% if is_download_pdf %}
+  <table class="dl-meta-bar">
+    <tr>
+      <td>
+        <strong>Report No:</strong> {{ report_number }} &nbsp;&nbsp;|&nbsp;&nbsp;
+        <strong>Order No:</strong> {{ order_number }} &nbsp;&nbsp;|&nbsp;&nbsp;
+        <strong>Date:</strong> {{ generated_at }}
+      </td>
+      <td class="dl-meta-badge-cell">
+        <span class="status-badge status-{{ (status or 'draft') | lower }}">{{ (status or 'draft') | upper }}</span>
+      </td>
+    </tr>
+  </table>
+  {% else %}
   <table class="doc-main-title-bar">
     <tr>
       <td class="doc-main-title">DIAGNOSTIC REPORT</td>
@@ -473,48 +789,53 @@
       </td>
     </tr>
   </table>
+  {% endif %}
 
   <!-- Patient & Order Details Grid -->
-  <table class="info-container">
+  <table class="info-container{% if is_download_pdf %} dl-info-container{% endif %}">
     <tr>
       <td class="info-cell">
-        <div class="info-card-title">Patient Details</div>
+        <div class="info-card-title{% if is_download_pdf %} dl-info-card-title{% endif %}">Patient Details</div>
         <div class="info-row">
-          <span class="info-label">Patient Name:</span>
-          <span class="info-value"><strong>{{ patient_name }}</strong></span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Patient Name:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}"><strong>{{ patient_name
+              }}</strong></span>
         </div>
         <div class="info-row">
-          <span class="info-label">Patient Code:</span>
-          <span class="info-value">{{ patient_code }}</span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Patient Code:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">{{ patient_code }}</span>
         </div>
         <div class="info-row">
-          <span class="info-label">Age / DOB:</span>
-          <span class="info-value">{{ patient_dob }}</span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Age / DOB:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">{{ patient_dob }}</span>
         </div>
         <div class="info-row">
-          <span class="info-label">Gender:</span>
-          <span class="info-value">{{ patient_gender }}</span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Gender:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">{{ patient_gender }}</span>
         </div>
       </td>
       <td class="info-cell">
-        <div class="info-card-title">Order & Referral Info</div>
+        <div class="info-card-title{% if is_download_pdf %} dl-info-card-title{% endif %}">Order & Referral Info</div>
         <div class="info-row">
-          <span class="info-label">Referring Doctor:</span>
-          <span class="info-value">
-            {% if doctor_name %}{{ doctor_name }}{% if doctor_code %} ({{ doctor_code }}){% endif %}{% else %}Self / OPD Referral{% endif %}
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Referring Doctor:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">
+            {% if doctor_name %}{{ doctor_name }}{% if doctor_code %} ({{ doctor_code }}){% endif %}{% else %}Self / OPD
+            Referral{% endif %}
           </span>
         </div>
         <div class="info-row">
-          <span class="info-label">Investigation:</span>
-          <span class="info-value"><strong>{{ test_name }}</strong></span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Investigation:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}"><strong>{{ test_name
+              }}</strong></span>
         </div>
         <div class="info-row">
-          <span class="info-label">Department:</span>
-          <span class="info-value">{{ test_category or "Clinical Pathology" }}</span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Department:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">{{ test_category or "Clinical
+            Pathology" }}</span>
         </div>
         <div class="info-row">
-          <span class="info-label">Sample Type:</span>
-          <span class="info-value">{{ sample_type or "Blood" }}</span>
+          <span class="info-label{% if is_download_pdf %} dl-info-label{% endif %}">Sample Type:</span>
+          <span class="info-value{% if is_download_pdf %} dl-info-value{% endif %}">{{ sample_type or "Blood" }}</span>
         </div>
       </td>
     </tr>
@@ -553,7 +874,8 @@
     </tbody>
   </table>
   {% else %}
-  <p style="font-size: 8.5pt; color: #64748b; font-style: italic; padding: 10px 0;">No parameters or test findings recorded for this investigation.</p>
+  <p style="font-size: 8.5pt; color: #64748b; font-style: italic; padding: 10px 0;">No parameters or test findings
+    recorded for this investigation.</p>
   {% endif %}
 
   <!-- Remarks / Interpretation -->
@@ -564,7 +886,7 @@
   </div>
   {% endif %}
 
-  <div class="end-report-tag">*** End of Diagnostic Report ***</div>
+  <div class="end-report-tag{% if is_download_pdf %} dl-end-report-tag{% endif %}">*** End of Diagnostic Report ***</div>
 
   <!-- Signatures & Disclaimer Footer -->
   <div class="footer-section">
@@ -584,11 +906,15 @@
     </table>
 
     <div class="disclaimer-box">
-      <strong>Confidential Medical Document:</strong> This laboratory report is electronically signed and authenticated for diagnostic assistance.
-      Test results relate only to the specimen tested and should be clinically correlated by the consulting physician.<br>
-      Report ID: {{ report_number }} | Generated on: {{ generated_at }}{% if downloaded_at %} | Downloaded At: {{ downloaded_at }}{% endif %}{% if hospital_name %} | {{ hospital_name }}{% endif %}
+      <strong>Confidential Medical Document:</strong> This laboratory report is electronically signed and authenticated
+      for diagnostic assistance.
+      Test results relate only to the specimen tested and should be clinically correlated by the consulting
+      physician.<br>
+      Report ID: {{ report_number }} | Generated on: {{ generated_at }}{% if downloaded_at %} | Downloaded At: {{
+      downloaded_at }}{% endif %}{% if hospital_name %} | {{ hospital_name }}{% endif %}
     </div>
   </div>
 
 </body>
+
 </html>

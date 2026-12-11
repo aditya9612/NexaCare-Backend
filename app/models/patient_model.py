@@ -52,7 +52,7 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
     )
     relationship_to_guardian: Mapped[str | None] = mapped_column(String(50), nullable=True)
     referred_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey("referrers.id", ondelete="SET NULL"), nullable=True, index=True
+        ForeignKey("patient_referrers.id", ondelete="SET NULL"), nullable=True, index=True
     )
     referral_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 

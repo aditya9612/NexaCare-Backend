@@ -7,10 +7,10 @@ from app.models.mixins import SoftDeleteMixin, TimestampMixin
 
 
 class Referrer(Base, TimestampMixin, SoftDeleteMixin):
-    __tablename__ = "referrers"
+    __tablename__ = "patient_referrers"
     __table_args__ = (
-        UniqueConstraint("hospital_id", "phone_key", name="uq_referrers_hospital_phone_key"),
-        UniqueConstraint("hospital_id", "internal_doctor_id", name="uq_referrers_hospital_doctor"),
+        UniqueConstraint("hospital_id", "phone_key", name="uq_patient_referrers_hospital_phone_key"),
+        UniqueConstraint("hospital_id", "internal_doctor_id", name="uq_patient_referrers_hospital_doctor"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)

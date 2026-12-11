@@ -359,7 +359,7 @@ def format_cell_value(val: Any) -> str:
     return str(val)
 
 
-async def generate_lab_report_html(report_number: str, data: dict) -> str:
+async def generate_lab_report_html(report_number: str, data: dict, *, file_suffix: str = "") -> str:
     template = env.get_template("report_template.html")
     report_type = data.get("title", "Diagnostic Report")
     
@@ -406,7 +406,7 @@ async def generate_lab_report_html(report_number: str, data: dict) -> str:
         logger.error("Lab report PDF conversion returned non-PDF bytes for %s", report_number)
         raise ValueError(f"Generated lab report for {report_number} is not a valid PDF")
 
-    file_path = output_dir / f"{report_number}.pdf"
+    file_path = output_dir / f"{report_number}{file_suffix}.pdf"
     file_path.write_bytes(bytes(pdf_bytes))
     logger.info("Report PDF generated: %s", file_path)
 

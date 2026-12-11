@@ -24,6 +24,7 @@ from app.models.nurse_model import (
     EmergencyAlert,
 )
 from app.models.patient_model import FamilyMember, Patient, PatientDocument
+from app.models.referrer_model import Referrer
 from app.models.permission_model import Permission
 from app.models.pharmacy_model import (
     Medicine,
@@ -117,6 +118,7 @@ __all__ = [
     "Patient",
     "PatientDocument",
     "FamilyMember",
+    "Referrer",
     "Doctor",
     "DoctorSchedule",
     "DoctorMedicalRecord",

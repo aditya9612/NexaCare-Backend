@@ -29,6 +29,7 @@ from app.schemas.patient_schema import (
     PatientListResponse,
     PatientBarcodeScanResponse,
 )
+from app.schemas.referrer_schema import ReferrerInlineCreate
 from app.schemas.clinical_record_schema import ClinicalRecordResponse
 from app.services.patient_service import PatientService
 from app.utils.pagination import PaginatedResult
@@ -73,6 +74,11 @@ router = APIRouter()
                             "insurance_number": {"type": "string"},
                             "status": {"type": "string"},
                             "preferred_language": {"type": "string"},
+                            "referred_by_id": {"type": "integer"},
+                            "referrer_name": {"type": "string"},
+                            "referrer_phone": {"type": "string"},
+                            "referrer_type": {"type": "string"},
+                            "referral_notes": {"type": "string"},
                             "consent_form": {"type": "string", "format": "binary"},
                         },
                         "required": ["first_name", "last_name", "diagnosis"],
@@ -112,6 +118,11 @@ async def create_patient(
     insurance_number: Optional[str] = Form(None),
     status: Optional[str] = Form(None),
     preferred_language: Optional[str] = Form(None),
+    referred_by_id: Optional[int] = Form(None),
+    referrer_name: Optional[str] = Form(None),
+    referrer_phone: Optional[str] = Form(None),
+    referrer_type: Optional[str] = Form(None),
+    referral_notes: Optional[str] = Form(None),
     consent_form: Optional[UploadFile] = File(None),
     hospital_id: TenantWriteHospitalId = None,
     _: User = Depends(require_permission("patients", "create")),
@@ -170,6 +181,17 @@ async def create_patient(
                 insurance_number=insurance_number,
                 status=status or "active",
                 preferred_language=preferred_language,
+                referred_by_id=referred_by_id,
+                referred_by=(
+                    ReferrerInlineCreate(
+                        name=referrer_name,
+                        phone=referrer_phone,
+                        type=referrer_type,
+                    )
+                    if referrer_name
+                    else None
+                ),
+                referral_notes=referral_notes,
             )
         except ValidationError as e:
             raise RequestValidationError(e.errors())
@@ -198,6 +220,7 @@ async def list_patients(
     gender: str | None = Query(None, description="Filter patients by gender (e.g. Male, Female, Other)"),
     search: str | None = Query(None, description="Search patients by name, code, phone, or email"),
     q: str | None = Query(None, description="Search query alias (same as search)"),
+    referred_by_id: int | None = Query(None, description="Filter patients by referrer ID", ge=1),
     _: User = Depends(require_permission("patients", "read")),
 ):
     search_query = search if search is not None else q
@@ -213,6 +236,7 @@ async def list_patients(
         blood_group=blood_group,
         gender=gender,
         search=search_query,
+        referred_by_id=referred_by_id,
         current_user=current_user,
     )
     return APIResponse(message="Patients retrieved", data=result)
@@ -417,7 +441,7 @@ async def get_patient_barcode_image(
     )
 
 
-@router.get("/{patient_id}/id-card", include_in_schema=False)
+@router.get("/{patient_id}/id-card")
 async def get_patient_id_card(
     patient_id: int,
     db: DbSession,
@@ -477,6 +501,11 @@ async def get_patient_id_card(
                             "insurance_number": {"type": "string"},
                             "status": {"type": "string"},
                             "preferred_language": {"type": "string"},
+                            "referred_by_id": {"type": "integer"},
+                            "referrer_name": {"type": "string"},
+                            "referrer_phone": {"type": "string"},
+                            "referrer_type": {"type": "string"},
+                            "referral_notes": {"type": "string"},
                             "consent_form": {"type": "string", "format": "binary"}
                         }
                     }
@@ -516,6 +545,11 @@ async def update_patient(
     insurance_number: Optional[str] = Form(None),
     status: Optional[str] = Form(None),
     preferred_language: Optional[str] = Form(None),
+    referred_by_id: Optional[int] = Form(None),
+    referrer_name: Optional[str] = Form(None),
+    referrer_phone: Optional[str] = Form(None),
+    referrer_type: Optional[str] = Form(None),
+    referral_notes: Optional[str] = Form(None),
     consent_form: Optional[UploadFile] = File(None),
     hospital_id: TenantWriteHospitalId = None,
     _: User = Depends(require_permission("patients", "update")),
@@ -561,8 +595,16 @@ async def update_patient(
                 "insurance_number": insurance_number,
                 "status": status,
                 "preferred_language": preferred_language,
+                "referred_by_id": referred_by_id,
+                "referral_notes": referral_notes,
             }
             filtered_fields = {k: v for k, v in form_fields.items() if v is not None}
+            if referrer_name:
+                filtered_fields["referred_by"] = ReferrerInlineCreate(
+                    name=referrer_name,
+                    phone=referrer_phone,
+                    type=referrer_type,
+                )
             patient_data = PatientUpdate(**filtered_fields)
         except ValidationError as e:
             raise RequestValidationError(e.errors())

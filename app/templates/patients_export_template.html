@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Patients Report</title>
@@ -7,6 +8,7 @@
     @page {
       size: A4 landscape;
       margin: 10mm 9mm 13mm 9mm;
+
       @bottom-center {
         content: "Page " counter(page) " of " counter(pages);
         font-size: 8.5pt;
@@ -69,13 +71,19 @@
       line-height: 1.35;
     }
 
-    .hospital-logo {
+    /* .hospital-logo {
       display: block;
       max-height: 50px;
       max-width: 130px;
       height: auto;
       width: auto;
       object-fit: contain;
+    } */
+    .hospital-logo {
+      display: block;
+      width: 50mm;
+      max-width: 50mm;
+      height: auto;
     }
 
     .header-right-cell {
@@ -147,7 +155,8 @@
       break-inside: avoid;
     }
 
-    th, td {
+    th,
+    td {
       border: 1px solid #cbd5e1;
       padding: 4px 5px;
       text-align: left;
@@ -248,22 +257,24 @@
               <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
-            {% elif hospital_logo %}
+              {% elif hospital_logo %}
             <td class="header-logo-cell">
               <img src="{{ hospital_logo }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
-            {% else %}
+              {% else %}
             <td class="header-info-cell-nologo">
-            {% endif %}
+              {% endif %}
               <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
               <div class="brand-sub">
                 {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
                 {% if hospital_phone or hospital_email or hospital_website %}
                 <div>
                   {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
-                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
-                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
+                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%-
+                  endif -%}
+                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{
+                  hospital_website }}{%- endif -%}
                 </div>
                 {% endif %}
               </div>
@@ -277,7 +288,8 @@
             <td class="rh-report-meta-cell">
               <div class="report-title">PATIENTS REPORT</div>
               <div class="meta-info">
-                <strong>Total Records:</strong> {{ patients|length }} &nbsp;|&nbsp; <strong>Generated At:</strong> {{ generated_at }}
+                <strong>Total Records:</strong> {{ patients|length }} &nbsp;|&nbsp; <strong>Generated At:</strong> {{
+                generated_at }}
               </div>
             </td>
             {% if is_nabh_accredited and accreditation_logo_data_uri %}
@@ -329,9 +341,10 @@
         <td class="wrap-col">{{ item.diagnosis or "-" }}</td>
         <td class="nowrap-col">
           {% if item.created_at and item.created_at != '-' %}
-            {{ item.created_at.split(' ')[0] }}<br/>{{ item.created_at.split(' ', 1)[1] if ' ' in item.created_at else '' }}
+          {{ item.created_at.split(' ')[0] }}<br />{{ item.created_at.split(' ', 1)[1] if ' ' in item.created_at else ''
+          }}
           {% else %}
-            -
+          -
           {% endif %}
         </td>
       </tr>
@@ -341,11 +354,13 @@
 
   <!-- Footer -->
   <div class="footer">
-    <div class="footer-thankyou">{{ hospital_name | default('NexaCare Hospital', true) }} - Patient Management Export</div>
-    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical signature.</div>
+    <div class="footer-thankyou">{{ hospital_name | default('NexaCare Hospital', true) }} - Patient Management Export
+    </div>
+    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical
+      signature.</div>
     {% if hospital_phone or hospital_email %}
     <div class="footer-contact">
-      For inquiries: 
+      For inquiries:
       {% if hospital_phone %}Phone: {{ hospital_phone }}{% endif %}
       {% if hospital_phone and hospital_email %} | {% endif %}
       {% if hospital_email %}Email: {{ hospital_email }}{% endif %}
@@ -354,4 +369,5 @@
   </div>
 
 </body>
+
 </html>

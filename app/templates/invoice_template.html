@@ -6,8 +6,8 @@
   <title>Invoice {{ invoice_number }}</title>
   <style>
     @page {
-      size: letter;
-      margin: 12pt 36pt 24pt 36pt;
+      size: A4 portrait;
+      margin: 8mm 10mm 10mm 10mm;
     }
 
     body {
@@ -55,11 +55,11 @@
 
     .hospital-logo {
       display: block;
-      max-height: 40px;
-      max-width: 104px;
+      width: 50mm;
+      min-width: 50mm;
+      max-width: 50mm;
+      max-height: none;
       height: auto;
-      width: auto;
-      object-fit: contain;
     }
 
     .rh-brand-name-cell {
@@ -374,39 +374,51 @@
       line-height: 1.4;
     }
 
+    .billing-summary-box {
+      border: 1.5pt solid #1e3a8a;
+      background-color: #ffffff;
+      padding: 4px 0;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
     .totals-table {
       width: 100%;
       border-collapse: collapse;
     }
 
     .td-total-label {
-      padding: 5px 8px;
+      padding: 6px 12px;
       text-align: left;
       white-space: nowrap;
+      font-size: 10.5pt;
     }
 
     .td-total-value {
-      padding: 5px 8px;
+      padding: 6px 12px;
       text-align: right;
       white-space: nowrap;
+      font-size: 10.5pt;
+      font-variant-numeric: tabular-nums;
     }
 
     .td-grand-total-label {
-      border-top: 1.5pt solid #000000;
-      border-bottom: 1.5pt solid #000000;
-      padding: 8px 8px;
-      background-color: #ffffff;
+      border-top: 1.2pt solid #1e3a8a;
+      border-bottom: 1.2pt solid #1e3a8a;
+      padding: 8px 12px;
+      background-color: #eff6ff;
       text-align: left;
       white-space: nowrap;
     }
 
     .td-grand-total-value {
-      border-top: 1.5pt solid #000000;
-      border-bottom: 1.5pt solid #000000;
-      padding: 8px 8px;
-      background-color: #ffffff;
+      border-top: 1.2pt solid #1e3a8a;
+      border-bottom: 1.2pt solid #1e3a8a;
+      padding: 8px 12px;
+      background-color: #eff6ff;
       text-align: right;
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
 
     .totals-label {
@@ -420,15 +432,15 @@
     }
 
     .grand-total-label {
-      font-size: 12pt;
+      font-size: 11.5pt;
       font-weight: 800;
-      color: #000000;
+      color: #1e3a8a;
     }
 
     .grand-total-value {
-      font-size: 13pt;
+      font-size: 12pt;
       font-weight: 800;
-      color: #000000;
+      color: #1e3a8a;
     }
 
     /* Footer Section - Normal-flow PDF safe layout */
@@ -475,6 +487,84 @@
     .status-unpaid {
       color: #dc2626;
     }
+
+    .rh-brand-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    .rh-brand-left {
+      width: 25%;
+      vertical-align: middle;
+    }
+
+    /* Header Section (Aligned with bed_allocation_export_template.html) */
+    .header-table {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 1.5px solid #2563eb;
+      margin-bottom: 8px;
+    }
+
+    .header-left-cell {
+      border: none;
+      padding: 0 12px 8px 0;
+      vertical-align: middle;
+    }
+
+    .header-logo-cell {
+      border: none;
+      border-right: 1px solid #cbd5e1;
+      padding: 0 12px 0 0;
+      vertical-align: middle;
+      width: 1px;
+    }
+
+    .header-info-cell {
+      border: none;
+      padding: 0 0 0 12px;
+      vertical-align: middle;
+    }
+
+    .header-info-cell-nologo {
+      border: none;
+      padding: 0;
+      vertical-align: middle;
+    }
+
+    .hospital-logo {
+      display: block;
+      width: 50mm;
+      min-width: 50mm;
+      max-width: 50mm;
+      max-height: none;
+      height: auto;
+    }
+
+    .brand-title {
+      font-size: 14pt;
+      font-weight: bold;
+      color: #111111;
+      line-height: 1.15;
+      margin: 0;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+
+    .brand-sub {
+      font-size: 8pt;
+      color: #475569;
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .header-right-cell {
+      text-align: right;
+      vertical-align: middle;
+      border: none;
+      padding: 0 0 8px 0;
+    }
   </style>
 </head>
 
@@ -489,7 +579,7 @@
 
   <div class="rh-header-section">
     <!-- A. Top Branding Row -->
-    <table class="rh-brand-table">
+    <!-- <table class="rh-brand-table">
       <tr>
         <td class="rh-brand-left">
           <table class="rh-brand-inner">
@@ -514,6 +604,52 @@
           </table>
         </td>
         <td class="rh-brand-right">
+          <table class="rh-right-inner">
+            <tr>
+              <td class="rh-invoice-meta-cell">
+                <div class="invoice-title">TAX INVOICE</div>
+                <div class="invoice-copy-sub">Original for Recipient</div>
+              </td>
+              {% if is_nabh_accredited and accreditation_logo_data_uri %}
+              <td class="rh-nabh-cell">
+                <img class="accreditation-logo" src="{{ accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
+              </td>
+              {% endif %}
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table> -->
+    <!-- A. Top Branding Row (50mm Logo + Hospital Name beside it on Left; TAX INVOICE + NABH on Right) -->
+    <table class="header-table">
+      <tr>
+        <td class="header-left-cell">
+          <table style="border-collapse: collapse; border: none; width: auto;">
+            <tr>
+              {% if logo_data_uri %}
+              <td class="header-logo-cell">
+                <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Hospital Logo" />
+              </td>
+              <td class="header-info-cell">
+                {% elif logo_base64 %}
+              <td class="header-logo-cell">
+                <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Hospital Logo" />
+              </td>
+              <td class="header-info-cell">
+                {% elif hospital_logo %}
+              <td class="header-logo-cell">
+                <img src="{{ hospital_logo }}" class="hospital-logo" alt="Hospital Logo" />
+              </td>
+              <td class="header-info-cell">
+                {% else %}
+              <td class="header-info-cell-nologo">
+                {% endif %}
+                <div class="brand-title">{{ _hosp_name if _hosp_name else 'NexaCare Hospital' }}</div>
+              </td>
+            </tr>
+          </table>
+        </td>
+        <td class="header-right-cell">
           <table class="rh-right-inner">
             <tr>
               <td class="rh-invoice-meta-cell">
@@ -577,11 +713,11 @@
       <table class="rh-patient-grid">
         <tr>
           {% if qr_payload and qr_modules %}
-          <td class="rh-qr-cell" style="width: 48px;">
+          <!-- <td class="rh-qr-cell" style="width: 48px;">
             <svg class="rh-qr-svg" width="40" height="40" viewBox="0 0 21 21" xmlns="http://www.w3.org/2000/svg"
               role="img" aria-label="Patient QR Code">
               <rect width="21" height="21" fill="#ffffff" />
-              <!-- Finder patterns -->
+
               <rect x="0" y="0" width="7" height="7" fill="#111111" />
               <rect x="1" y="1" width="5" height="5" fill="#ffffff" />
               <rect x="2" y="2" width="3" height="3" fill="#111111" />
@@ -591,20 +727,20 @@
               <rect x="0" y="14" width="7" height="7" fill="#111111" />
               <rect x="1" y="15" width="5" height="5" fill="#ffffff" />
               <rect x="2" y="16" width="3" height="3" fill="#111111" />
-              <!-- Timing tracks -->
+
               <rect x="8" y="6" width="1" height="1" fill="#111111" />
               <rect x="10" y="6" width="1" height="1" fill="#111111" />
               <rect x="12" y="6" width="1" height="1" fill="#111111" />
               <rect x="6" y="8" width="1" height="1" fill="#111111" />
               <rect x="6" y="10" width="1" height="1" fill="#111111" />
               <rect x="6" y="12" width="1" height="1" fill="#111111" />
-              <!-- Data modules seeded from actual patient/invoice record -->
+
               {% for mx, my in qr_modules %}
               <rect x="{{ mx }}" y="{{ my }}" width="1" height="1" fill="#111111" />{% endfor %}
             </svg>
-          </td>
+          </td> -->
           {% endif %}
-          <td class="rh-pat-main" style="width: {{ '51%' if (qr_payload and qr_modules) else '58%' }};">
+          <td class="rh-pat-main" style="width: 58%;">
             <table class="rh-pat-mid-table">
               {% if patient_header_name or patient_age or patient_gender %}
               <tr>
@@ -699,44 +835,44 @@
         {% endif %}
       </td>
       <td class="summary-right" style="border: none; padding: 0;">
-        <table class="totals-table">
-          <tr>
-            <td class="td-total-label totals-label">Subtotal:</td>
-            <td class="td-total-value totals-value">Rs. {{ subtotal }}</td>
-          </tr>
-          {% if discount_amount != "0.00" %}
-          <tr>
-            <td class="td-total-label totals-label">Discount ({{ discount_percent }}%):</td>
-            <td class="td-total-value totals-value" style="color: #000000;">-Rs. {{ discount_amount }}</td>
-          </tr>
-          {% endif %}
-          {% if gst_amount != "0.00" %}
-          <tr>
-            <td class="td-total-label totals-label">GST ({{ gst_rate }}%):</td>
-            <td class="td-total-value totals-value">+Rs. {{ gst_amount }}</td>
-          </tr>
-          {% endif %}
-          {% if tax_amount != "0.00" %}
-          <tr>
-            <td class="td-total-label totals-label">Other Tax:</td>
-            <td class="td-total-value totals-value">+Rs. {{ tax_amount }}</td>
-          </tr>
-          {% endif %}
-          <tr class="grand-total-row">
-            <td class="td-grand-total-label grand-total-label"><strong>Grand Total:</strong></td>
-            <td class="td-grand-total-value grand-total-value"><strong>Rs. {{ total_amount }}</strong></td>
-          </tr>
-          <tr>
-            <td class="td-total-label totals-label" style="padding-top: 10px; color: #000000;">Amount Paid:</td>
-            <td class="td-total-value totals-value" style="padding-top: 10px; color: #000000;">Rs. {{ paid_amount }}
-            </td>
-          </tr>
-          <tr>
-            <td class="td-total-label totals-label" style="font-weight: bold; color: #000000;">Balance Due:</td>
-            <td class="td-total-value totals-value" style="font-size: 12pt; color: #000000;">Rs. {{ balance_amount }}
-            </td>
-          </tr>
-        </table>
+        <div class="billing-summary-box">
+          <table class="totals-table">
+            <tr>
+              <td class="td-total-label totals-label">Subtotal:</td>
+              <td class="td-total-value totals-value">Rs. {{ subtotal }}</td>
+            </tr>
+            {% if discount_amount != "0.00" %}
+            <tr>
+              <td class="td-total-label totals-label">Discount ({{ discount_percent }}%):</td>
+              <td class="td-total-value totals-value" style="color: #000000;">-Rs. {{ discount_amount }}</td>
+            </tr>
+            {% endif %}
+            {% if gst_amount != "0.00" %}
+            <tr>
+              <td class="td-total-label totals-label">GST ({{ gst_rate }}%):</td>
+              <td class="td-total-value totals-value">+Rs. {{ gst_amount }}</td>
+            </tr>
+            {% endif %}
+            {% if tax_amount != "0.00" %}
+            <tr>
+              <td class="td-total-label totals-label">Other Tax:</td>
+              <td class="td-total-value totals-value">+Rs. {{ tax_amount }}</td>
+            </tr>
+            {% endif %}
+            <tr class="grand-total-row">
+              <td class="td-grand-total-label grand-total-label"><strong>Grand Total:</strong></td>
+              <td class="td-grand-total-value grand-total-value"><strong>Rs. {{ total_amount }}</strong></td>
+            </tr>
+            <tr>
+              <td class="td-total-label totals-label" style="padding-top: 7px; color: #000000;">Amount Paid:</td>
+              <td class="td-total-value totals-value" style="padding-top: 7px; color: #000000;">Rs. {{ paid_amount }}</td>
+            </tr>
+            <tr>
+              <td class="td-total-label totals-label" style="font-weight: bold; color: #000000;">Balance Due:</td>
+              <td class="td-total-value totals-value" style="font-size: 11.5pt; color: #000000;">Rs. {{ balance_amount }}</td>
+            </tr>
+          </table>
+        </div>
       </td>
     </tr>
   </table>

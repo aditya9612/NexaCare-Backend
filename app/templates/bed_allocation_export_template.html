@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Bed Allocation Report</title>
@@ -7,6 +8,7 @@
     @page {
       size: A4 landscape;
       margin: 10mm 9mm 13mm 9mm;
+
       @bottom-center {
         content: "Page " counter(page) " of " counter(pages);
         font-size: 8.5pt;
@@ -71,13 +73,19 @@
       line-height: 1.35;
     }
 
-    .hospital-logo {
+    /* .hospital-logo {
       display: block;
       max-height: 50px;
       max-width: 130px;
       height: 50px;
       width: auto;
       object-fit: contain;
+    } */
+    .hospital-logo {
+      display: block;
+      width: 50mm;
+      max-width: 50mm;
+      height: auto;
     }
 
     .header-right-cell {
@@ -149,7 +157,8 @@
       break-inside: avoid;
     }
 
-    th, td {
+    th,
+    td {
       border: 1px solid #cbd5e1;
       padding: 4px 5px;
       text-align: left;
@@ -193,11 +202,31 @@
       font-size: 6.8pt;
       text-transform: uppercase;
     }
-    .status-occupied { background-color: #fee2e2; color: #991b1b; }
-    .status-available { background-color: #dcfce7; color: #166534; }
-    .status-cleaning { background-color: #fef3c7; color: #92400e; }
-    .status-maintenance { background-color: #f3f4f6; color: #374151; }
-    .status-reserved { background-color: #e0e7ff; color: #3730a3; }
+
+    .status-occupied {
+      background-color: #fee2e2;
+      color: #991b1b;
+    }
+
+    .status-available {
+      background-color: #dcfce7;
+      color: #166534;
+    }
+
+    .status-cleaning {
+      background-color: #fef3c7;
+      color: #92400e;
+    }
+
+    .status-maintenance {
+      background-color: #f3f4f6;
+      color: #374151;
+    }
+
+    .status-reserved {
+      background-color: #e0e7ff;
+      color: #3730a3;
+    }
 
     /* Report Footer */
     .footer {
@@ -232,6 +261,7 @@
     }
   </style>
 </head>
+
 <body>
 
   <!-- Header Section -->
@@ -245,22 +275,24 @@
               <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
-            {% elif logo_base64 %}
+              {% elif logo_base64 %}
             <td class="header-logo-cell">
               <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
-            {% else %}
+              {% else %}
             <td class="header-info-cell-nologo">
-            {% endif %}
+              {% endif %}
               <div class="brand-title">{{ hospital_name | default('NEXACARE HOSPITAL', true) }}</div>
               <div class="brand-sub">
                 {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
                 {% if hospital_phone or hospital_email or hospital_website %}
                 <div>
                   {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
-                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
-                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
+                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%-
+                  endif -%}
+                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{
+                  hospital_website }}{%- endif -%}
                 </div>
                 {% endif %}
               </div>
@@ -274,7 +306,8 @@
             <td class="rh-report-meta-cell">
               <div class="report-title">{{ report_title | default('BED ALLOCATION REPORT', true) }}</div>
               <div class="meta-info">
-                <strong>Total Records:</strong> {{ items|length }} &nbsp;|&nbsp; <strong>Generated At:</strong> {{ generated_at }}
+                <strong>Total Records:</strong> {{ items|length }} &nbsp;|&nbsp; <strong>Generated At:</strong> {{
+                generated_at }}
               </div>
             </td>
             {% if is_nabh_accredited and accreditation_logo_data_uri %}
@@ -316,17 +349,17 @@
         <td class="wrap-col">{{ item.bed_type }}</td>
         <td class="short-col">
           {% if item.status|lower == 'occupied' %}
-            <span class="badge status-occupied">Occupied</span>
+          <span class="badge status-occupied">Occupied</span>
           {% elif item.status|lower == 'available' %}
-            <span class="badge status-available">Available</span>
+          <span class="badge status-available">Available</span>
           {% elif item.status|lower == 'cleaning' %}
-            <span class="badge status-cleaning">Cleaning</span>
+          <span class="badge status-cleaning">Cleaning</span>
           {% elif item.status|lower == 'maintenance' %}
-            <span class="badge status-maintenance">Maintenance</span>
+          <span class="badge status-maintenance">Maintenance</span>
           {% elif item.status|lower == 'reserved' %}
-            <span class="badge status-reserved">Reserved</span>
+          <span class="badge status-reserved">Reserved</span>
           {% else %}
-            {{ item.status }}
+          {{ item.status }}
           {% endif %}
         </td>
         <td class="short-col">{{ item.patient_id }}</td>
@@ -347,7 +380,8 @@
   <!-- Footer -->
   <div class="footer">
     <div class="footer-thankyou">{{ hospital_name | default('NexaCare Hospital', true) }} - Bed Allocation Export</div>
-    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical signature.</div>
+    <div class="footer-disclaimer">This is an official computer-generated report and does not require a physical
+      signature.</div>
     {% if hospital_phone or hospital_email %}
     <div class="footer-contact">
       For inquiries:
@@ -359,4 +393,5 @@
   </div>
 
 </body>
+
 </html>

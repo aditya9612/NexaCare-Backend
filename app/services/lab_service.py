@@ -1292,7 +1292,13 @@ class LabService:
         return alerts
 
     # --- Reports ---
-    async def _generate_report_pdf(self, report: LabReport, order) -> str:
+    async def _generate_report_pdf(
+        self,
+        report: LabReport,
+        order,
+        *,
+        is_download_pdf: bool = False,
+    ) -> str:
         from app.models.patient_model import Patient
         from app.models.doctor_model import Doctor
         from app.models.hospital_model import Hospital
@@ -1375,11 +1381,13 @@ class LabService:
             "summary": report.summary or report.remarks or "",
             "columns": columns,
             "rows": rows,
+            "is_download_pdf": is_download_pdf,
         }
 
         path = await generate_lab_report_html(
             report.report_number,
             report_data,
+            file_suffix="_download" if is_download_pdf else "",
         )
         return path
 
@@ -1991,17 +1999,22 @@ class LabService:
         if not order:
             raise NotFoundException("Associated test order not found")
 
-        disk_path = self._resolve_report_disk_path(report.report_path)
-        force_download_regen = action == "download"
-        if force_download_regen or self._report_pdf_needs_regeneration(report, disk_path):
-            lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
+        if action == "download":
+            lock = _LAB_REPORT_GEN_LOCKS.setdefault(f"{report_id}:download", asyncio.Lock())
             async with lock:
-                disk_path = self._resolve_report_disk_path(report.report_path)
-                if force_download_regen or self._report_pdf_needs_regeneration(report, disk_path):
-                    path = await self._generate_report_pdf(report, order)
-                    report.report_path = path
-                    await self.report_repo.update(report)
+                path = await self._generate_report_pdf(report, order, is_download_pdf=True)
+                disk_path = self._resolve_report_disk_path(path)
+        else:
+            disk_path = self._resolve_report_disk_path(report.report_path)
+            if self._report_pdf_needs_regeneration(report, disk_path):
+                lock = _LAB_REPORT_GEN_LOCKS.setdefault(report_id, asyncio.Lock())
+                async with lock:
                     disk_path = self._resolve_report_disk_path(report.report_path)
+                    if self._report_pdf_needs_regeneration(report, disk_path):
+                        path = await self._generate_report_pdf(report, order)
+                        report.report_path = path
+                        await self.report_repo.update(report)
+                        disk_path = self._resolve_report_disk_path(report.report_path)
 
         if not disk_path or not os.path.exists(disk_path):
             raise NotFoundException("Report PDF file not found")

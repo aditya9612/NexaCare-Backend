@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
-from pydantic import Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.common_schema import BaseSchema
 
@@ -10,6 +10,30 @@ class PatientUpdateCreate(BaseSchema):
     update_type: str
     message: str
     severity: Literal["NORMAL", "WARNING", "CRITICAL"]
+
+
+class PatientUpdateUpdate(BaseModel):
+    update_type: str | None = Field(None, max_length=100)
+    message: str | None = None
+    severity: Literal["NORMAL", "WARNING", "CRITICAL"] | None = None
+    created_at: datetime | None = None
+
+    @field_validator("update_type", "message")
+    @classmethod
+    def strip_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("cannot be empty or only spaces")
+        return stripped
+
+    @field_validator("created_at")
+    @classmethod
+    def normalize_created_at_utc_naive(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
 
 
 class PatientUpdateResponse(BaseSchema):

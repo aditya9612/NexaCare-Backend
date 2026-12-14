@@ -58,6 +58,7 @@ from app.services.nurse_service import NurseService
 from app.services.nurse_communication_service import NurseCommunicationService
 from app.schemas.nurse_communication_schema import (
     PatientUpdateCreate,
+    PatientUpdateUpdate,
     PatientUpdateResponse,
     EmergencyAlertCreate,
     EmergencyAlertUpdate,
@@ -448,6 +449,7 @@ async def get_nurse_daily_tasks(
     sort_by: str = "priority",
     sort_order: str = "desc",
     search: str | None = Query(None, description="Search daily tasks by title, description or patient"),
+    staff_schedule_id: int | None = Query(None, gt=0, description="Filter by Staff Duty Schedule ID"),
     hospital_id: int | None = Query(None, description="Hospital ID (for Super Admin override)"),
     _: User = Depends(require_permission("nurses", "read")),
 ):
@@ -471,6 +473,7 @@ async def get_nurse_daily_tasks(
         sort_order=sort_order,
         hospital_id=target_hospital_id,
         search=search,
+        staff_schedule_id=staff_schedule_id,
     )
     return APIResponse(message="Daily nursing tasks retrieved", data=result)
 
@@ -497,6 +500,7 @@ async def get_all_nurse_tasks(
     sort_by: str = "due_date",
     sort_order: str = "desc",
     search: str | None = Query(None, description="Search tasks by title, description or patient"),
+    staff_schedule_id: int | None = Query(None, gt=0, description="Filter by Staff Duty Schedule ID"),
     hospital_id: int | None = Query(None, description="Hospital ID (for Super Admin override)"),
     _: User = Depends(require_permission("nurses", "read")),
 ):
@@ -519,6 +523,7 @@ async def get_all_nurse_tasks(
         sort_order=sort_order,
         hospital_id=target_hospital_id,
         search=search,
+        staff_schedule_id=staff_schedule_id,
     )
     return APIResponse(message="All nursing tasks retrieved successfully", data=result)
 
@@ -584,6 +589,7 @@ async def list_nurse_daily_tasks(
     sort_by: str = "priority",
     sort_order: str = "desc",
     search: str | None = Query(None, description="Search daily tasks by title, description or patient"),
+    staff_schedule_id: int | None = Query(None, gt=0, description="Filter by Staff Duty Schedule ID"),
     hospital_id: int | None = Query(None, description="Hospital ID (for Super Admin override)"),
     _: User = Depends(require_permission("nurses", "read")),
 ):
@@ -607,6 +613,7 @@ async def list_nurse_daily_tasks(
         sort_order=sort_order,
         hospital_id=target_hospital_id,
         search=search,
+        staff_schedule_id=staff_schedule_id,
     )
     return APIResponse(message="Daily nursing tasks retrieved", data=result)
 
@@ -633,6 +640,7 @@ async def list_nurse_all_tasks(
     sort_by: str = "due_date",
     sort_order: str = "desc",
     search: str | None = Query(None, description="Search tasks by title, description or patient"),
+    staff_schedule_id: int | None = Query(None, gt=0, description="Filter by Staff Duty Schedule ID"),
     hospital_id: int | None = Query(None, description="Hospital ID (for Super Admin override)"),
     _: User = Depends(require_permission("nurses", "read")),
 ):
@@ -655,6 +663,7 @@ async def list_nurse_all_tasks(
         sort_order=sort_order,
         hospital_id=target_hospital_id,
         search=search,
+        staff_schedule_id=staff_schedule_id,
     )
     return APIResponse(message="All nursing tasks retrieved successfully", data=result)
 
@@ -671,8 +680,9 @@ async def create_nurse_task(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "update")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     task = await NurseService(db).create_task(
-        nurse_id=nurse_id, data=data, user_id=current_user.id
+        nurse_id=nurse_id, data=data, user_id=current_user.id, hospital_id=hospital_id
     )
     return APIResponse(message="Nurse task created successfully", data=task)
 
@@ -712,7 +722,10 @@ async def get_nurse_task(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "read")),
 ):
-    task = await NurseService(db).get_task(nurse_id=nurse_id, task_id=task_id, current_user=current_user)
+    hospital_id = resolve_tenant_id(current_user)
+    task = await NurseService(db).get_task(
+        nurse_id=nurse_id, task_id=task_id, current_user=current_user, hospital_id=hospital_id
+    )
     return APIResponse(message="Nurse task retrieved successfully", data=task)
 
 
@@ -728,8 +741,9 @@ async def update_nurse_task_status(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "update")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     task = await NurseService(db).update_task_status(
-        nurse_id, task_id, data, current_user.id
+        nurse_id, task_id, data, current_user.id, hospital_id=hospital_id
     )
     return APIResponse(message="Task status updated", data=task)
 
@@ -745,8 +759,9 @@ async def delete_nurse_task(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "delete")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     await NurseService(db).delete_task(
-        nurse_id=nurse_id, task_id=task_id, user_id=current_user.id
+        nurse_id=nurse_id, task_id=task_id, user_id=current_user.id, hospital_id=hospital_id
     )
     return APIResponse(
         message="Nurse task deleted successfully",
@@ -950,7 +965,8 @@ async def get_nurse_shift_details(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "read")),
 ):
-    details = await NurseService(db).get_shift_details(nurse_id)
+    hospital_id = resolve_tenant_id(current_user)
+    details = await NurseService(db).get_shift_details(nurse_id, hospital_id=hospital_id)
     return APIResponse(message="Nurse shift details retrieved", data=details)
 
 
@@ -1002,6 +1018,7 @@ async def list_nurse_shifts(
     sort_order: str = "desc",
     _: User = Depends(require_permission("nurses", "read")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     result = await NurseService(db).list_shifts(
         nurse_id=nurse_id,
         page=page,
@@ -1011,6 +1028,7 @@ async def list_nurse_shifts(
         shift_name=shift_name,
         sort_by=sort_by,
         sort_order=sort_order,
+        hospital_id=hospital_id,
     )
     return APIResponse(message="Nurse shifts retrieved", data=result)
 
@@ -1073,7 +1091,10 @@ async def create_nurse_handover_note(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "create")),
 ):
-    note = await NurseService(db).create_handover_note(nurse_id, data, current_user.id)
+    hospital_id = resolve_tenant_id(current_user)
+    note = await NurseService(db).create_handover_note(
+        nurse_id, data, current_user.id, hospital_id=hospital_id
+    )
     return APIResponse(message="Nurse handover note created", data=note)
 
 
@@ -1091,10 +1112,12 @@ async def list_nurse_handover_notes(
     end_date: date | None = None,
     status: str | None = None,
     shift_id: int | None = None,
+    staff_schedule_id: int | None = None,
     sort_by: str = "handover_date",
     sort_order: str = "desc",
     _: User = Depends(require_permission("nurses", "read")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     result = await NurseService(db).list_handover_notes(
         nurse_id=nurse_id,
         page=page,
@@ -1103,8 +1126,10 @@ async def list_nurse_handover_notes(
         end_date=end_date,
         status=status,
         shift_id=shift_id,
+        staff_schedule_id=staff_schedule_id,
         sort_by=sort_by,
         sort_order=sort_order,
+        hospital_id=hospital_id,
     )
     return APIResponse(message="Nurse handover notes retrieved", data=result)
 
@@ -1158,8 +1183,9 @@ async def update_nurse_handover_note(
     current_user: CurrentUser,
     _: User = Depends(require_permission("nurses", "update")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     note = await NurseService(db).update_handover_note(
-        nurse_id, note_id, data, current_user.id
+        nurse_id, note_id, data, current_user.id, hospital_id=hospital_id
     )
     return APIResponse(message="Nurse handover note updated", data=note)
 
@@ -1273,6 +1299,18 @@ async def get_patient_updates(
 ):
     result = await NurseCommunicationService(db).get_patient_updates(patient_id, current_user)
     return APIResponse(message="Patient updates retrieved successfully", data=result)
+
+
+@singular_router.put("/patient-updates/{update_id}", response_model=APIResponse[PatientUpdateResponse])
+@router.put("/patient-updates/{update_id}", response_model=APIResponse[PatientUpdateResponse], include_in_schema=False)
+async def update_patient_update(
+    update_id: int,
+    data: PatientUpdateUpdate,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    result = await NurseCommunicationService(db).update_patient_update(update_id, data, current_user)
+    return APIResponse(message="Patient update modified successfully", data=result)
 
 
 @singular_router.post("/emergency-alert", response_model=APIResponse[EmergencyAlertResponse], status_code=201)

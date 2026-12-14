@@ -90,6 +90,9 @@ class NurseHandoverNote(Base, TimestampMixin):
     shift_id: Mapped[int | None] = mapped_column(
         ForeignKey("nurse_shifts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    staff_schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("staff_schedules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     handover_date: Mapped[date] = mapped_column(Date, index=True)
     summary: Mapped[str] = mapped_column(Text)
     pending_tasks: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -107,6 +110,7 @@ class NurseHandoverNote(Base, TimestampMixin):
     incoming_nurse = relationship("Nurse", foreign_keys=[incoming_nurse_id])
     patient = relationship("Patient", foreign_keys=[patient_id])
     shift = relationship("NurseShift", back_populates="handover_notes")
+    staff_schedule = relationship("StaffSchedule", back_populates="handover_notes")
 
     @property
     def handover_id(self) -> int:
@@ -208,6 +212,9 @@ class NurseTask(Base, TimestampMixin):
     patient_id: Mapped[int] = mapped_column(
         ForeignKey("patients.id", ondelete="CASCADE"), index=True
     )
+    staff_schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("staff_schedules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     due_date: Mapped[date] = mapped_column(Date, index=True)
@@ -216,6 +223,7 @@ class NurseTask(Base, TimestampMixin):
 
     nurse = relationship("Nurse", back_populates="tasks")
     patient = relationship("Patient")
+    staff_schedule = relationship("StaffSchedule", back_populates="tasks")
 
 
 class NursePrescription(Base, TimestampMixin):

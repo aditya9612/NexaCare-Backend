@@ -242,6 +242,29 @@ class NurseRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_staff_schedules(
+        self, staff_id: int, active_only: bool = False
+    ) -> list[object]:
+        from app.models.staff_model import StaffSchedule
+
+        query = select(StaffSchedule).where(StaffSchedule.staff_id == staff_id)
+        if active_only:
+            query = query.where(StaffSchedule.is_active.is_(True))
+        query = query.order_by(StaffSchedule.day_of_week.asc(), StaffSchedule.start_time.asc())
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+
+    async def get_staff_schedule_by_id(
+        self, schedule_id: int, staff_id: int | None = None
+    ) -> object | None:
+        from app.models.staff_model import StaffSchedule
+
+        query = select(StaffSchedule).where(StaffSchedule.id == schedule_id)
+        if staff_id is not None:
+            query = query.where(StaffSchedule.staff_id == staff_id)
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()
+
     async def get_by_user_id(self, user_id: int) -> Nurse | None:
         result = await self.db.execute(
             select(Nurse).options(selectinload(Nurse.user)).where(Nurse.user_id == user_id)
@@ -472,6 +495,16 @@ class NurseAttendanceRepository:
         )
         return result.scalar_one_or_none()
 
+    async def list_open_checked_in(self, nurse_id: int | None = None) -> list[NurseAttendance]:
+        query = select(NurseAttendance).where(
+            NurseAttendance.check_in_time.is_not(None),
+            NurseAttendance.check_out_time.is_(None),
+        )
+        if nurse_id is not None:
+            query = query.where(NurseAttendance.nurse_id == nurse_id)
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+
     async def update(self, attendance: NurseAttendance) -> NurseAttendance:
         await self.db.flush()
         await self.db.refresh(attendance)
@@ -491,6 +524,7 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
     ):
         query = query.where(NurseHandoverNote.nurse_id == nurse_id)
         if start_date is not None:
@@ -501,6 +535,8 @@ class NurseHandoverNoteRepository:
             query = query.where(NurseHandoverNote.status == status)
         if shift_id is not None:
             query = query.where(NurseHandoverNote.shift_id == shift_id)
+        if staff_schedule_id is not None:
+            query = query.where(NurseHandoverNote.staff_schedule_id == staff_schedule_id)
         return query
 
     async def list_by_nurse(
@@ -512,10 +548,11 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
         sort_by: str = "handover_date",
         sort_order: str = "desc",
     ) -> list[NurseHandoverNote]:
-        query = select(NurseHandoverNote)
+        query = select(NurseHandoverNote).options(selectinload(NurseHandoverNote.staff_schedule))
         query = self._apply_filters(
             query,
             nurse_id=nurse_id,
@@ -523,6 +560,7 @@ class NurseHandoverNoteRepository:
             end_date=end_date,
             status=status,
             shift_id=shift_id,
+            staff_schedule_id=staff_schedule_id,
         )
         column = getattr(NurseHandoverNote, sort_by, NurseHandoverNote.handover_date)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -536,6 +574,7 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
     ) -> int:
         query = select(func.count(NurseHandoverNote.id))
         query = self._apply_filters(
@@ -545,12 +584,15 @@ class NurseHandoverNoteRepository:
             end_date=end_date,
             status=status,
             shift_id=shift_id,
+            staff_schedule_id=staff_schedule_id,
         )
         return await self.db.scalar(query) or 0
 
     async def get_by_id(self, note_id: int, nurse_id: int) -> NurseHandoverNote | None:
         result = await self.db.execute(
-            select(NurseHandoverNote).where(
+            select(NurseHandoverNote)
+            .options(selectinload(NurseHandoverNote.staff_schedule))
+            .where(
                 NurseHandoverNote.id == note_id,
                 NurseHandoverNote.nurse_id == nurse_id,
             )
@@ -576,6 +618,7 @@ class NurseHandoverNoteRepository:
                 selectinload(NurseHandoverNote.incoming_nurse).selectinload(Nurse.user),
                 selectinload(NurseHandoverNote.patient),
                 selectinload(NurseHandoverNote.shift),
+                selectinload(NurseHandoverNote.staff_schedule),
             )
             .where(NurseHandoverNote.id == note_id)
         )
@@ -1133,6 +1176,7 @@ class NurseTaskRepository:
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ):
         from sqlalchemy import func, or_
         from app.models.patient_model import Patient
@@ -1145,6 +1189,8 @@ class NurseTaskRepository:
             query = query.where(NurseTask.status == status)
         if priority is not None:
             query = query.where(NurseTask.priority == priority)
+        if staff_schedule_id is not None:
+            query = query.where(NurseTask.staff_schedule_id == staff_schedule_id)
         if search and str(search).strip():
             term = f"%{str(search).strip().lower()}%"
             query = query.outerjoin(Patient, NurseTask.patient_id == Patient.id).where(
@@ -1171,8 +1217,9 @@ class NurseTaskRepository:
         sort_by: str = "due_date",
         sort_order: str = "asc",
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ) -> list[NurseTask]:
-        query = select(NurseTask)
+        query = select(NurseTask).options(selectinload(NurseTask.staff_schedule))
         query = self._apply_filters(
             query,
             nurse_id=nurse_id,
@@ -1181,6 +1228,7 @@ class NurseTaskRepository:
             status=status,
             priority=priority,
             search=search,
+            staff_schedule_id=staff_schedule_id,
         )
         column = getattr(NurseTask, sort_by, NurseTask.due_date)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -1195,6 +1243,7 @@ class NurseTaskRepository:
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ) -> int:
         query = select(func.count(NurseTask.id))
         query = self._apply_filters(
@@ -1205,12 +1254,15 @@ class NurseTaskRepository:
             status=status,
             priority=priority,
             search=search,
+            staff_schedule_id=staff_schedule_id,
         )
         return await self.db.scalar(query) or 0
 
     async def get_by_id(self, task_id: int, nurse_id: int) -> NurseTask | None:
         result = await self.db.execute(
-            select(NurseTask).where(
+            select(NurseTask)
+            .options(selectinload(NurseTask.staff_schedule))
+            .where(
                 NurseTask.id == task_id,
                 NurseTask.nurse_id == nurse_id,
             )

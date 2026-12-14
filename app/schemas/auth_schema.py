@@ -10,6 +10,7 @@ from app.core.constants import UserRole
 from app.schemas.common_schema import BaseSchema, MessageResponse
 from app.utils.common_validators import (
     validate_full_name as common_validate_full_name,
+    validate_lowercase_email,
     validate_mobile,
     validate_password,
     validate_not_future_date,
@@ -71,6 +72,7 @@ class EmailOrPhoneRequest(BaseModel):
         if isinstance(data, dict):
             ident = data.get("identifier")
             if ident and not data.get("email") and not data.get("phone"):
+                data = dict(data)
                 ident_str = str(ident).strip()
                 if "@" in ident_str:
                     data["email"] = ident_str
@@ -79,6 +81,11 @@ class EmailOrPhoneRequest(BaseModel):
                 else:
                     data["email"] = ident_str
         return data
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def validate_email_lowercase(cls, v: Any) -> Any:
+        return validate_lowercase_email(v)
 
     @model_validator(mode="after")
     def validate_identifier(self):
@@ -166,6 +173,11 @@ class RegisterRequest(BaseModel):
         default=None,
         description="Path of saved profile image",
     )
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def validate_email_lowercase(cls, v: Any) -> Any:
+        return validate_lowercase_email(v)
 
     @field_validator("full_name")
     @classmethod
@@ -286,6 +298,11 @@ class ProfileUpdateRequest(BaseModel):
     profile_image: str | None = None
     email: EmailStr | None = None
     address: str | None = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def validate_email_lowercase(cls, v: Any) -> Any:
+        return validate_lowercase_email(v)
 
     @field_validator("full_name")
     @classmethod

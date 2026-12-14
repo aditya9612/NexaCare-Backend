@@ -753,3 +753,27 @@ class PatientBarcodeScanResponse(BaseSchema):
     admission: PatientBarcodeAdmissionResponse | None = None
 
 
+class PatientScanBarcodeRequest(BaseSchema):
+    barcode: str | None = Field(
+        default=None,
+        description="Scanned patient barcode in NXH + 7-digit format (e.g. NXH0000125)",
+        examples=["NXH0000125"],
+    )
+
+
+class PatientScanBarcodeResponse(BaseSchema):
+    patient_id: int
+    patient_code: str
+    uhid: str
+    barcode_number: str
+    full_name: str
+    mobile: str | None = None
+    hospital_id: int | None = None
+    status: str
+    admission_status: str  # admitted | discharged | not_admitted
+    department: str | None = None
+    ward: str | None = None
+    floor: str | None = None
+    bed_number: str | None = None
+
+

@@ -13,6 +13,7 @@ from app.schemas.common_schema import APIResponse
 from app.schemas.email_schema import (
     BroadcastEmailRequest,
     BroadcastResponse,
+    CreateEmailTemplateRequest,
     EmailBatchResponse,
     EmailBroadcastCounts,
     EmailCampaignResponse,
@@ -57,13 +58,14 @@ async def send_template_email(
     data: SendTemplateEmailRequest,
     db: DbSession,
     current_user: CurrentUser,
+    hospital_id: TenantHospitalId = None,
     _: User = Depends(require_permission("email", "create")),
 ):
     """
     Send templated emails to multiple patients with patient-specific variable rendering.
+    Supports lookup by `template_id` (from POST /api/v1/email/templates) or `template_name`.
     Enforces tenant isolation and independent delivery tracking.
     """
-    hospital_id = current_user.hospital_id
     service = EmailService(db)
     batch_response = await service.send_template(hospital_id=hospital_id, request=data)
     return APIResponse(message=batch_response.message, data=batch_response)
@@ -240,6 +242,30 @@ async def list_email_reminders(
     pydantic_items = [EmailMessageResponse.model_validate(item) for item in items]
     result = build_email_paginated_result(pydantic_items, total, pagination.page, pagination.size, counts)
     return APIResponse(message="Sent email reminders retrieved", data=result)
+
+
+@router.post(
+    "/templates",
+    response_model=APIResponse[EmailTemplateResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_email_template(
+    data: CreateEmailTemplateRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: TenantHospitalId = None,
+    _: User = Depends(require_permission("email", "create")),
+):
+    """
+    Create a hospital-scoped or system-wide email template and return its `id` (`template_id`)
+    for use in POST /api/v1/email/send-template.
+    """
+    service = EmailService(db)
+    template = await service.create_template(hospital_id=hospital_id, request=data)
+    return APIResponse(
+        message="Email template created successfully",
+        data=EmailTemplateResponse.model_validate(template),
+    )
 
 
 @router.get(

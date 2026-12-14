@@ -15,6 +15,7 @@ from app.core.constants import (
     EmailMessageType,
     EmailSourceType,
 )
+from app.core.exceptions import ConflictException
 from app.core.logger import logger
 from app.models.email_model import (
     EmailBatch,
@@ -26,6 +27,7 @@ from app.repositories.email_repository import EmailRepository
 from app.schemas.email_schema import (
     BroadcastEmailRequest,
     BroadcastResponse,
+    CreateEmailTemplateRequest,
     EmailBatchResponse,
     PatientEmailResult,
     PatientReminderResult,
@@ -375,6 +377,75 @@ class EmailService:
                 reason=f"Internal error: {type(exc).__name__}",
             )
 
+    _AUTO_TEMPLATE_VARS = frozenset(
+        {"patient_name", "first_name", "last_name", "patient_code", "hospital_name", "clinic"}
+    )
+    _TEMPLATE_PLACEHOLDER_RE = re.compile(
+        r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}|\{\s*([a-zA-Z0-9_]+)\s*\}"
+    )
+
+    @classmethod
+    def _extract_template_variables(
+        cls, subject: str, body_html: str, body_text: str | None = None
+    ) -> list[str]:
+        found: list[str] = []
+        seen: set[str] = set()
+        for text in (subject, body_html, body_text or ""):
+            for match in cls._TEMPLATE_PLACEHOLDER_RE.finditer(text):
+                key = (match.group(1) or match.group(2) or "").strip()
+                if key and key not in cls._AUTO_TEMPLATE_VARS and key not in seen:
+                    seen.add(key)
+                    found.append(key)
+        return found
+
+    async def create_template(
+        self,
+        hospital_id: int | None,
+        request: CreateEmailTemplateRequest,
+    ) -> EmailTemplate:
+        existing = await self.repo.get_template_for_scope(
+            name=request.name,
+            hospital_id=hospital_id,
+            language=request.language,
+        )
+        if existing:
+            raise ConflictException(
+                f"Email template '{request.name}' ({request.language}) already exists"
+            )
+
+        variables = (
+            request.variables
+            if request.variables is not None
+            else self._extract_template_variables(request.subject, request.body_html, request.body_text)
+        )
+        template = EmailTemplate(
+            hospital_id=hospital_id,
+            name=request.name,
+            subject=request.subject,
+            body_html=request.body_html,
+            body_text=request.body_text,
+            language=request.language,
+            variables=variables,
+            category=request.category,
+            is_active=request.is_active,
+        )
+        created = await self.repo.create_template(template)
+        await self.db.commit()
+        return created
+
+    async def _resolve_template(
+        self,
+        hospital_id: int | None,
+        template_id: int | None,
+        template_name: str | None,
+        language: str,
+    ) -> EmailTemplate | None:
+        if template_id is not None:
+            return await self.repo.get_template_by_id(template_id, hospital_id)
+        if template_name:
+            return await self.repo.get_template_by_name(template_name, hospital_id, language)
+        return None
+
     # ─────────────────────────────────────────────────────────────────────────────
     # 2. SEND TEMPLATE EMAIL (MULTI-PATIENT)
     # ─────────────────────────────────────────────────────────────────────────────
@@ -406,6 +477,7 @@ class EmailService:
                     template_name=request.template_name,
                     language=request.language,
                     variables=request.variables,
+                    template_id=request.template_id,
                 )
             except Exception as exc:
                 logger.warning("Celery broker unavailable (%s); template batch %s queued in DB", exc, batch_id)
@@ -430,8 +502,11 @@ class EmailService:
         )
         await self.repo.create_batch(batch)
 
-        template = await self.repo.get_template_by_name(
-            request.template_name, hospital_id, request.language
+        template = await self._resolve_template(
+            hospital_id=hospital_id,
+            template_id=request.template_id,
+            template_name=request.template_name,
+            language=request.language,
         )
 
         results: list[PatientEmailResult] = []
@@ -447,6 +522,7 @@ class EmailService:
                 template=template,
                 template_name=request.template_name,
                 raw_variables=request.variables,
+                template_id=request.template_id,
             )
             results.append(res)
             if res.status == EmailDeliveryStatus.SENT:
@@ -483,8 +559,9 @@ class EmailService:
         hospital_id: int | None,
         patient_id: int,
         template: EmailTemplate | None,
-        template_name: str,
+        template_name: str | None,
         raw_variables: dict[str, Any],
+        template_id: int | None = None,
     ) -> PatientEmailResult:
         try:
             patient = await self.repo.get_patient(patient_id, hospital_id)
@@ -507,12 +584,17 @@ class EmailService:
                 )
 
             if not template:
+                missing_label = (
+                    f"Template ID {template_id}"
+                    if template_id is not None
+                    else f"Template '{template_name}'"
+                )
                 return PatientEmailResult(
                     patient_id=patient_id,
                     patient_name=patient_name,
                     recipient_email=recipient_email,
                     status=EmailDeliveryStatus.FAILED,
-                    reason=f"Template '{template_name}' not found or inactive",
+                    reason=f"{missing_label} not found or inactive",
                 )
 
             # Build patient-isolated variable dictionary
@@ -1011,11 +1093,16 @@ class EmailService:
     # ─────────────────────────────────────────────────────────────────────────────
     # HELPER: TEMPLATE RENDERING
     # ─────────────────────────────────────────────────────────────────────────────
-    @staticmethod
-    def _render_template_string(template_str: str, variables: dict[str, Any]) -> str:
-        def replace(match):
-            key = match.group(1).strip()
-            return str(variables.get(key, f"{{{key}}}"))
+    @classmethod
+    def _render_template_string(cls, template_str: str, variables: dict[str, Any]) -> str:
+        def replace(match: re.Match[str]) -> str:
+            key = (match.group(1) or match.group(2) or "").strip()
+            if key not in variables:
+                return match.group(0)
+            val = variables[key]
+            if val is None or val == {}:
+                return ""
+            return str(val)
 
-        return re.sub(r"\{([a-zA-Z0-9_]+)\}", replace, template_str)
+        return cls._TEMPLATE_PLACEHOLDER_RE.sub(replace, template_str)
 

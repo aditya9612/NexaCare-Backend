@@ -384,7 +384,13 @@ class LabService:
         await self.audit_repo.create("delete", "lab", user_id=user_id, resource_id=str(test.id))
 
     # --- Test Orders ---
-    async def create_order(self, data: TestOrderCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> TestOrderResponse:
+    async def create_order(
+        self,
+        data: TestOrderCreate,
+        user_id: int,
+        current_user = None,
+        hospital_id: int | None = None,
+    ) -> TestOrderResponse | list[TestOrderResponse]:
         from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
         target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
         if target_hospital_id is None:
@@ -394,7 +400,21 @@ class LabService:
         hospital_id = target_hospital_id
         from sqlalchemy import select
 
-        # Validate patient existence
+        raw_test_ids = getattr(data, "lab_test_ids", None)
+        is_multi_request = raw_test_ids is not None
+        requested_test_ids: list[int] = (
+            list(raw_test_ids)
+            if is_multi_request
+            else ([data.lab_test_id] if getattr(data, "lab_test_id", None) is not None else [])
+        )
+        if not requested_test_ids:
+            raise BadRequestException("At least one lab test ID is required.")
+        if any(not isinstance(tid, int) or tid <= 0 for tid in requested_test_ids):
+            raise BadRequestException("All lab test IDs must be positive integers.")
+        if len(set(requested_test_ids)) != len(requested_test_ids):
+            raise BadRequestException("Duplicate lab test IDs are not allowed in the same request.")
+
+        # Validate patient existence (reuse existing patient record; never create duplicates)
         from app.models.patient_model import Patient
         patient_stmt = select(Patient).where(Patient.id == data.patient_id, Patient.is_deleted == False)
         if hospital_id is not None:
@@ -457,13 +477,32 @@ class LabService:
         )
         doctor = doc_result.scalar_one_or_none()
 
-        test = await self.test_repo.get_by_id(data.lab_test_id, hospital_id=hospital_id)
-        if not test or not test.is_active:
-            raise NotFoundException("Lab test not found or inactive")
+        # Resolve and validate ALL selected tests before creating any order
+        resolved_tests: list[LabTest] = []
+        if len(requested_test_ids) == 1:
+            test = await self.test_repo.get_by_id(requested_test_ids[0], hospital_id=hospital_id)
+            if not test or not test.is_active:
+                raise NotFoundException("Lab test not found or inactive")
+            resolved_tests = [test]
+        else:
+            if isinstance(self.test_repo, LabTestRepository):
+                fetched_tests = await self.test_repo.get_by_ids(
+                    requested_test_ids, hospital_id=hospital_id
+                )
+                tests_by_id = {t.id: t for t in fetched_tests}
+            else:
+                tests_by_id = {}
+                for tid in requested_test_ids:
+                    t = await self.test_repo.get_by_id(tid, hospital_id=hospital_id)
+                    if t is not None:
+                        tests_by_id[tid] = t
+            for tid in requested_test_ids:
+                t = tests_by_id.get(tid)
+                if not t or not t.is_active:
+                    raise NotFoundException(f"Lab test with ID {tid} not found or inactive")
+                resolved_tests.append(t)
 
-        # Doctors/Staff can order any active lab test in the hospital catalogue
-
-        # Resolve doctor_id to store in the order
+        # Resolve doctor_id to store in all created orders
         resolved_doctor_id = data.doctor_id
         if resolved_doctor_id is None:
             if doctor:
@@ -471,47 +510,109 @@ class LabService:
             elif appointment:
                 resolved_doctor_id = appointment.doctor_id
 
-        await self._validate_department(test.department_id)
+        seen_department_ids: set[int | None] = set()
+        for t in resolved_tests:
+            if t.department_id not in seen_department_ids:
+                await self._validate_department(t.department_id)
+                seen_department_ids.add(t.department_id)
 
-        # Check for existing active/valid order for this patient and lab test
-        existing_order = await self.order_repo.get_active_order_by_patient_and_test(
-            patient_id=data.patient_id,
-            lab_test_id=data.lab_test_id,
-            hospital_id=hospital_id,
-        )
-        if existing_order:
-            raise BadRequestException("Lab test order already exists for this patient.")
+        # Check for existing active/valid orders for this patient across ALL selected lab tests
+        if len(requested_test_ids) == 1:
+            existing_order = await self.order_repo.get_active_order_by_patient_and_test(
+                patient_id=data.patient_id,
+                lab_test_id=requested_test_ids[0],
+                hospital_id=hospital_id,
+            )
+            if existing_order:
+                raise BadRequestException("Lab test order already exists for this patient.")
+        else:
+            if isinstance(self.order_repo, TestOrderRepository):
+                existing_orders = await self.order_repo.get_active_orders_by_patient_and_tests(
+                    patient_id=data.patient_id,
+                    lab_test_ids=requested_test_ids,
+                    hospital_id=hospital_id,
+                )
+            else:
+                existing_orders = []
+                for tid in requested_test_ids:
+                    ex = await self.order_repo.get_active_order_by_patient_and_test(
+                        patient_id=data.patient_id,
+                        lab_test_id=tid,
+                        hospital_id=hospital_id,
+                    )
+                    if ex is not None:
+                        existing_orders.append(ex)
+            if existing_orders:
+                tests_lookup = {t.id: t for t in resolved_tests}
+                conflict_labels = [
+                    tests_lookup[o.lab_test_id].test_name
+                    if o.lab_test_id in tests_lookup and tests_lookup[o.lab_test_id].test_name
+                    else str(o.lab_test_id)
+                    for o in existing_orders
+                ]
+                raise BadRequestException(
+                    f"Lab test order already exists for this patient ({', '.join(conflict_labels)})."
+                )
 
-        # Prepare the TestOrder data dictionary
-        order_data = data.model_dump()
-        order_data.pop("hospital_id", None)
-        order_data["doctor_id"] = resolved_doctor_id
+        # Prepare the shared TestOrder fields and create one TestOrder per selected test
+        base_order_data = data.model_dump(exclude={"hospital_id", "lab_test_id", "lab_test_ids"})
+        base_order_data["doctor_id"] = resolved_doctor_id
 
-        order = TestOrder(
-            order_number=generate_lab_order_number(),
-            ordered_at=utc_now(),
-            department_id=test.department_id,
-            created_by=user_id,
-            hospital_id=hospital_id,
-            **order_data,
-        )
-        order = await self.order_repo.create(order)
-        await self.audit_repo.create("create", "lab_order", user_id=user_id, resource_id=str(order.id))
+        used_order_numbers: set[str] = set()
+        created_orders: list[TestOrder] = []
+        test_for_order: list[tuple[TestOrder, LabTest]] = []
+
+        for t in resolved_tests:
+            order_number = generate_lab_order_number()
+            while order_number in used_order_numbers:
+                order_number = generate_lab_order_number()
+            used_order_numbers.add(order_number)
+
+            order = TestOrder(
+                order_number=order_number,
+                ordered_at=utc_now(),
+                lab_test_id=t.id,
+                department_id=t.department_id,
+                created_by=user_id,
+                hospital_id=hospital_id,
+                **base_order_data,
+            )
+            order = await self.order_repo.create(order)
+            await self.audit_repo.create("create", "lab_order", user_id=user_id, resource_id=str(order.id))
+            created_orders.append(order)
+            test_for_order.append((order, t))
+
+        primary_order = created_orders[0]
+        primary_test = test_for_order[0][1]
 
         try:
-            if order.patient_id:
+            if primary_order.patient_id:
                 from app.models.patient_model import Patient
-                patient = await self.db.get(Patient, order.patient_id)
-                if patient and patient.user_id:
-                    test_name = test.test_name if test and test.test_name else "Lab Test"
+                patient_obj = await self.db.get(Patient, primary_order.patient_id)
+                if patient_obj and patient_obj.user_id:
                     from app.services.notification_service import NotificationService
+                    if len(created_orders) == 1:
+                        test_name = primary_test.test_name if primary_test and primary_test.test_name else "Lab Test"
+                        notif_title = "Lab Order Created"
+                        notif_message = f"A new lab order ({primary_order.order_number}) has been placed for {test_name}."
+                    else:
+                        order_numbers_str = ", ".join(o.order_number for o in created_orders)
+                        test_names_str = ", ".join(
+                            (t.test_name if t and t.test_name else f"Test #{t.id}")
+                            for _, t in test_for_order
+                        )
+                        notif_title = "Lab Orders Created"
+                        notif_message = (
+                            f"{len(created_orders)} new lab orders ({order_numbers_str}) "
+                            f"have been placed for {test_names_str}."
+                        )
                     await NotificationService(self.db).dispatch_notification(
-                        user_id=patient.user_id,
-                        title="Lab Order Created",
-                        message=f"A new lab order ({order.order_number}) has been placed for {test_name}.",
+                        user_id=patient_obj.user_id,
+                        title=notif_title,
+                        message=notif_message,
                         notification_type="PATIENT_LAB_ORDER_CREATED",
                         reference_type="TEST_ORDER",
-                        reference_id=order.id,
+                        reference_id=primary_order.id,
                         priority="NORMAL",
                     )
         except Exception as notif_exc:
@@ -519,16 +620,14 @@ class LabService:
             logging.getLogger(__name__).warning("Failed to dispatch patient lab order notification: %s", notif_exc)
 
         try:
-            is_urgent = str(order.priority or "").strip().lower() in ["urgent", "stat"]
-            if is_urgent and order.hospital_id is not None:
+            is_urgent = str(primary_order.priority or "").strip().lower() in ["urgent", "stat"]
+            if is_urgent and primary_order.hospital_id is not None:
                 from app.models.role_model import Role
                 from app.models.staff_model import Staff
                 from app.models.user_model import User
                 from app.services.notification_service import NotificationService
                 from sqlalchemy import func, or_, select
 
-                test_name = test.test_name if test and test.test_name else "Lab Test"
-                tech_users = []
                 tech_role_filter = or_(
                     func.lower(Role.name).in_([
                         "lab technician",
@@ -541,75 +640,121 @@ class LabService:
                     func.upper(Role.base_role_type) == "LAB_TECHNICIAN",
                 )
 
-                if order.department_id is not None:
-                    # Strictly target active technicians belonging to the specified department
-                    tech_dept_stmt = (
-                        select(User)
-                        .join(Role, User.role_id == Role.id)
-                        .join(Staff, func.lower(Staff.email) == func.lower(User.email))
-                        .where(
-                            User.hospital_id == order.hospital_id,
-                            User.is_active.is_(True),
-                            tech_role_filter,
-                            Staff.department_id == order.department_id,
-                            Staff.hospital_id == order.hospital_id,
-                            Staff.status == 1,
-                            Staff.is_deleted.is_(False),
+                async def _find_techs_for_department(dept_id: int | None, hosp_id: int) -> list[User]:
+                    if dept_id is not None:
+                        tech_dept_stmt = (
+                            select(User)
+                            .join(Role, User.role_id == Role.id)
+                            .join(Staff, func.lower(Staff.email) == func.lower(User.email))
+                            .where(
+                                User.hospital_id == hosp_id,
+                                User.is_active.is_(True),
+                                tech_role_filter,
+                                Staff.department_id == dept_id,
+                                Staff.hospital_id == hosp_id,
+                                Staff.status == 1,
+                                Staff.is_deleted.is_(False),
+                            )
                         )
-                    )
-                    dept_res = await self.db.execute(tech_dept_stmt)
-                    tech_users = list(dept_res.scalars().all())
-                else:
-                    # Test order without specific department: notify general hospital lab technicians
+                        dept_res = await self.db.execute(tech_dept_stmt)
+                        return list(dept_res.scalars().all())
+
                     tech_stmt = (
                         select(User)
                         .join(Role, User.role_id == Role.id)
                         .join(Staff, func.lower(Staff.email) == func.lower(User.email))
                         .where(
-                            User.hospital_id == order.hospital_id,
+                            User.hospital_id == hosp_id,
                             User.is_active.is_(True),
                             tech_role_filter,
-                            Staff.hospital_id == order.hospital_id,
+                            Staff.hospital_id == hosp_id,
                             Staff.department_id.is_(None),
                             Staff.status == 1,
                             Staff.is_deleted.is_(False),
                         )
                     )
                     res = await self.db.execute(tech_stmt)
-                    tech_users = list(res.scalars().all())
-
-                    if not tech_users:
+                    found = list(res.scalars().all())
+                    if not found:
                         tech_fallback_stmt = (
                             select(User)
                             .join(Role, User.role_id == Role.id)
                             .where(
-                                User.hospital_id == order.hospital_id,
+                                User.hospital_id == hosp_id,
                                 User.is_active.is_(True),
                                 tech_role_filter,
                             )
                         )
                         fallback_res = await self.db.execute(tech_fallback_stmt)
-                        tech_users = list(fallback_res.scalars().all())
+                        found = list(fallback_res.scalars().all())
+                    return found
 
-                unique_techs = {u.id: u for u in tech_users}.values()
-                priority_label = (order.priority or "URGENT").strip().upper()
+                techs_by_dept: dict[int | None, list[User]] = {}
+                tech_orders_map: dict[int, tuple[User, list[tuple[TestOrder, LabTest]]]] = {}
+                for created_ord, created_test in test_for_order:
+                    dept_key = created_ord.department_id
+                    if dept_key not in techs_by_dept:
+                        techs_by_dept[dept_key] = await _find_techs_for_department(
+                            dept_key, created_ord.hospital_id
+                        )
+                    for tech in techs_by_dept[dept_key]:
+                        if tech.id not in tech_orders_map:
+                            tech_orders_map[tech.id] = (tech, [])
+                        tech_orders_map[tech.id][1].append((created_ord, created_test))
+
+                priority_label = (primary_order.priority or "URGENT").strip().upper()
                 notif_service = NotificationService(self.db)
-                for tech in unique_techs:
+                for tech, paired_items in tech_orders_map.values():
+                    if len(paired_items) == 1:
+                        ord_obj, tst_obj = paired_items[0]
+                        t_name = tst_obj.test_name if tst_obj and tst_obj.test_name else "Lab Test"
+                        stat_title = f"{priority_label} Lab Order Created"
+                        stat_message = (
+                            f"{priority_label}: New lab order #{ord_obj.order_number} "
+                            f"for {t_name} requires immediate processing."
+                        )
+                        stat_ref_id = ord_obj.id
+                    else:
+                        ord_nums = ", ".join(f"#{o.order_number}" for o, _ in paired_items)
+                        t_names = ", ".join(
+                            (t.test_name if t and t.test_name else f"Test #{t.id}")
+                            for _, t in paired_items
+                        )
+                        stat_title = f"{priority_label} Lab Orders Created"
+                        stat_message = (
+                            f"{priority_label}: {len(paired_items)} new lab orders ({ord_nums}) "
+                            f"for {t_names} require immediate processing."
+                        )
+                        stat_ref_id = paired_items[0][0].id
+
                     await notif_service.dispatch_notification(
                         user_id=tech.id,
-                        title=f"{priority_label} Lab Order Created",
-                        message=f"{priority_label}: New lab order #{order.order_number} for {test_name} requires immediate processing.",
+                        title=stat_title,
+                        message=stat_message,
                         notification_type="LAB_ORDER_STAT",
                         reference_type="TEST_ORDER",
-                        reference_id=order.id,
+                        reference_id=stat_ref_id,
                         priority="HIGH",
-                        hospital_id=order.hospital_id,
+                        hospital_id=primary_order.hospital_id,
                     )
         except Exception as stat_exc:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch STAT lab order notification: %s", stat_exc)
 
-        return await self.get_order(order.id)
+        if not is_multi_request:
+            return await self.get_order(created_orders[0].id)
+
+        if isinstance(self.order_repo, TestOrderRepository):
+            fetched_orders = await self.order_repo.get_by_ids(
+                [o.id for o in created_orders], hospital_id=hospital_id
+            )
+            fetched_map = {o.id: o for o in fetched_orders}
+            return [
+                self._order_response(fetched_map[o.id])
+                for o in created_orders
+                if o.id in fetched_map
+            ]
+        return [await self.get_order(o.id) for o in created_orders]
 
     async def list_orders(
         self,

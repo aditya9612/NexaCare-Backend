@@ -3519,7 +3519,6 @@ class PharmacyService:
         from app.utils.helpers import utc_now
         from app.services.branding_resolver_service import BrandingResolverService
         from app.utils.excel_security import sanitize_excel_cell
-        from app.utils.excel_branding import apply_excel_hospital_header, style_excel_header_row, auto_fit_columns
 
         hospital_id = resolve_tenant_id(current_user)
         branding = await BrandingResolverService.resolve_branding(self.db, current_user, hospital_id=hospital_id)
@@ -3530,6 +3529,7 @@ class PharmacyService:
             import base64
             import os
             from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+            from openpyxl.utils import get_column_letter
 
             wb = openpyxl.Workbook()
             ws = wb.active
@@ -3539,15 +3539,11 @@ class PharmacyService:
                 "Sr. No.", "SKU", "Medicine Name", "Generic Name", "Category", "Barcode", "Batch Number",
                 "Expiry Date", "Manufacturer", "Unit", "Unit Price", "Stock Qty.", "Reorder Level", "Description"
             ]
+            last_col_letter = get_column_letter(len(headers))
+            hdr_row = 5
 
-            hdr_row = apply_excel_hospital_header(ws, branding, "Medicine Inventory Export", total_records=len(medicines))
-            # Merge hospital banner rows across A-K so text does not clip in Sr. No. column
-            banner_align = Alignment(horizontal="left", vertical="center")
-            for r in (1, 2, 3):
-                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=11)
-                ws.cell(row=r, column=1).alignment = banner_align
-
-            # Embed hospital logo in top-right header area (L1:N3), preserving aspect ratio
+            # Resolve hospital logo (50 mm width at 96 DPI ≈ 189 px, preserving aspect ratio)
+            logo_img = None
             try:
                 from openpyxl.drawing.image import Image as XLImage
 
@@ -3561,22 +3557,86 @@ class PharmacyService:
                     logo_source = BytesIO(base64.b64decode(b64_part))
 
                 if logo_source is not None:
-                    img = XLImage(logo_source)
-                    orig_w = getattr(img, "width", 0) or 0
-                    orig_h = getattr(img, "height", 0) or 0
-                    max_w, max_h = 160, 60
+                    logo_img = XLImage(logo_source)
+                    target_w_px = round(50 * 96 / 25.4)  # 50 mm -> ~189 px
+                    orig_w = getattr(logo_img, "width", 0) or 0
+                    orig_h = getattr(logo_img, "height", 0) or 0
                     if orig_w > 0 and orig_h > 0:
-                        scale = min(max_w / orig_w, max_h / orig_h)
-                        img.width = max(1, int(round(orig_w * scale)))
-                        img.height = max(1, int(round(orig_h * scale)))
+                        scale = target_w_px / orig_w
+                        logo_img.width = target_w_px
+                        logo_img.height = max(1, int(round(orig_h * scale)))
                     else:
-                        img.width = 140
-                        img.height = 60
-                    ws.add_image(img, "M1")
+                        logo_img.width = target_w_px
+                        logo_img.height = 60
+                    ws.add_image(logo_img, "A1")
             except Exception:
-                pass
+                logo_img = None
 
-            style_excel_header_row(ws, headers, header_row_idx=hdr_row)
+            # Set row dimensions for header area; expand if needed so logo never overlaps Row 5
+            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 12.0
+            if logo_img is not None:
+                needed_pt = (logo_img.height * 72.0 / 96.0) + 6.0
+                current_pt = r1_h + r2_h + r3_h
+                if needed_pt > current_pt:
+                    r4_h = max(r4_h, round(needed_pt - current_pt + 6.0, 1))
+            ws.row_dimensions[1].height = r1_h
+            ws.row_dimensions[2].height = r2_h
+            ws.row_dimensions[3].height = r3_h
+            ws.row_dimensions[4].height = r4_h
+
+            text_start_col = 2 if logo_img is not None else 1
+            text_start_letter = get_column_letter(text_start_col)
+
+            hospital_name = getattr(branding, "hospital_name", None) or "NexaCare Hospital"
+            hospital_address = getattr(branding, "hospital_address", None)
+            hospital_phone = getattr(branding, "hospital_phone", None)
+            hospital_email = getattr(branding, "hospital_email", None)
+            hospital_website = getattr(branding, "hospital_website", None)
+
+            # Row 1: Hospital Name
+            c1 = ws.cell(row=1, column=text_start_col, value=sanitize_excel_cell(hospital_name))
+            c1.font = Font(size=14, bold=True, color="2563EB")
+            c1.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Row 2: Hospital Address + Phone + Email + Website
+            sub_info = []
+            if hospital_address:
+                sub_info.append(hospital_address)
+            if hospital_phone:
+                sub_info.append(f"Phone: {hospital_phone}")
+            if hospital_email:
+                sub_info.append(f"Email: {hospital_email}")
+            if hospital_website:
+                sub_info.append(f"Web: {hospital_website}")
+            c2 = ws.cell(row=2, column=text_start_col, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Pharmacy Management System"))
+            c2.font = Font(size=9, italic=True, color="475569")
+            c2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            # Row 3: Export Title + Generated Date + Total Records
+            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+            c3 = ws.cell(
+                row=3,
+                column=text_start_col,
+                value=sanitize_excel_cell(f"PHARMACY MEDICINES REPORT  |  Generated At: {gen_time}  |  Total Records: {len(medicines)}"),
+            )
+            c3.font = Font(size=10, bold=True, color="1E293B")
+            c3.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Merge header text across B-<last> (or A-<last> when no logo) so text sits immediately beside Column A logo
+            ws.merge_cells(f"{text_start_letter}1:{last_col_letter}1")
+            ws.merge_cells(f"{text_start_letter}2:{last_col_letter}2")
+            ws.merge_cells(f"{text_start_letter}3:{last_col_letter}3")
+
+            # Row 5: Table Headers (matching Bed Allocation Export styling)
+            header_fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
+            header_font = Font(color="FFFFFF", bold=True, size=10)
+            header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            for col_idx, header in enumerate(headers, start=1):
+                cell = ws.cell(row=hdr_row, column=col_idx, value=sanitize_excel_cell(header))
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = header_align
+            ws.row_dimensions[hdr_row].height = 24
 
             for idx, item in enumerate(medicines, 1):
                 row = [
@@ -3630,7 +3690,16 @@ class PharmacyService:
                 14: 30  # Description
             }
             for col_idx, width in column_widths.items():
-                ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
+                ws.column_dimensions[get_column_letter(col_idx)].width = width
+            if logo_img is not None:
+                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 8, 28)
+
+            try:
+                ws.print_title_rows = "5:5"
+                ws.sheet_view.showGridLines = True
+                ws.oddFooter.center.text = f"{hospital_name} - Pharmacy Medicines Report | Page &P of &N"
+            except Exception:
+                pass
 
             # Apply data row styling, borders and formatting
             for row_idx in range(hdr_row + 1, hdr_row + len(medicines) + 1):

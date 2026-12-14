@@ -107,19 +107,18 @@
       object-fit: contain;
     }
 
-    /* Doctor & Hospital Info Two-Column Row */
+    /* Doctor & Hospital Info Two-Column Row (Inside .card-box) */
     .doc-hosp-table {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      margin-bottom: 12px;
       font-size: 9.2pt;
-      line-height: 1.42;
+      line-height: 1.5;
     }
 
     .doc-col {
       vertical-align: top;
-      padding: 2px 12px 2px 0;
+      padding: 0 12px 0 0;
       border-right: 1px solid #475569;
       overflow-wrap: break-word;
       word-wrap: break-word;
@@ -127,7 +126,7 @@
 
     .hosp-col {
       vertical-align: top;
-      padding: 2px 0 2px 14px;
+      padding: 0 0 0 14px;
       overflow-wrap: break-word;
       word-wrap: break-word;
     }
@@ -351,26 +350,28 @@
   </table>
 
   <!-- Doctor & Hospital Information -->
-  <table class="doc-hosp-table">
-    <colgroup>
-      <col style="width: 50%;" />
-      <col style="width: 50%;" />
-    </colgroup>
-    <tr>
-      <td class="doc-col" style="width: 50%;">
-        <div class="doc-name">{{ doctor_name }}</div>
-        {% if doctor_role_line %}<div>{{ doctor_role_line }}</div>{% endif %}
-        {% if doctor_qualification %}<div>{{ doctor_qualification }}</div>{% endif %}
-        {% if doctor_license_number %}<div><strong>Medical Registration No :</strong> {{ doctor_license_number }}</div>{% endif %}
-      </td>
-      <td class="hosp-col" style="width: 50%;">
-        {% if hospital_name %}<div><strong>Hospital :</strong> {{ hospital_name | upper }}</div>{% endif %}
-        {% if hospital_address %}<div><strong>Address :</strong> {{ hospital_address }}</div>{% endif %}
-        {% if hospital_phone %}<div><strong>Phone :</strong> {{ hospital_phone }}</div>{% endif %}
-        {% if hospital_email %}<div><strong>Email :</strong> {{ hospital_email }}</div>{% endif %}
-      </td>
-    </tr>
-  </table>
+  <div class="card-box">
+    <table class="doc-hosp-table">
+      <colgroup>
+        <col style="width: 50%;" />
+        <col style="width: 50%;" />
+      </colgroup>
+      <tr>
+        <td class="doc-col" style="width: 50%;">
+          <div class="doc-name">{{ doctor_name }}</div>
+          {% if doctor_role_line %}<div>{{ doctor_role_line }}</div>{% endif %}
+          {% if doctor_qualification %}<div>{{ doctor_qualification }}</div>{% endif %}
+          {% if doctor_license_number %}<div><strong>Medical Registration No :</strong> {{ doctor_license_number }}</div>{% endif %}
+        </td>
+        <td class="hosp-col" style="width: 50%;">
+          {% if hospital_name %}<div><strong>Hospital :</strong> {{ hospital_name | upper }}</div>{% endif %}
+          {% if hospital_address %}<div><strong>Address :</strong> {{ hospital_address }}</div>{% endif %}
+          {% if hospital_phone %}<div><strong>Phone :</strong> {{ hospital_phone }}</div>{% endif %}
+          {% if hospital_email %}<div><strong>Email :</strong> {{ hospital_email }}</div>{% endif %}
+        </td>
+      </tr>
+    </table>
+  </div>
 
   <!-- Patient and Appointment Details -->
   <div class="card-box">

@@ -323,9 +323,15 @@ class AuthService:
                     first_name = parts[0]
                     last_name = parts[1] if len(parts) > 1 else "User"
 
+                    if getattr(user, "hospital_id", None) is not None:
+                        from app.services.subscription_service import SubscriptionService
+
+                        await SubscriptionService(self.db).enforce_patient_limit(user.hospital_id)
+
                     patient = Patient(
                         patient_code=generate_mrn(),
                         user_id=user.id,
+                        hospital_id=getattr(user, "hospital_id", None),
                         first_name=first_name,
                         last_name=last_name,
                         phone=user.phone,
@@ -473,6 +479,39 @@ class AuthService:
         else:
             raise BadRequestException(f"Invalid login_type: {login_type_attr}")
 
+    async def _enforce_hospital_subscription_for_auth(
+        self, user: User, login_type_attr: Any = None
+    ) -> None:
+        """
+        Strict SaaS login/session guard:
+        - SUPER_ADMIN is exempt.
+        - ORGANIZATION login_type and all hospital-associated users must have a valid,
+          non-expired subscription before receiving any tokens or OTP/2FA challenges.
+        """
+        actual_role = user.role.name if user.role else ""
+        role_norm = actual_role.strip().lower().replace("_", " ")
+        if role_norm == "super admin":
+            return
+
+        login_ctx = None
+        if login_type_attr is not None:
+            login_ctx = (
+                login_type_attr.value
+                if isinstance(login_type_attr, LoginContext)
+                else str(login_type_attr).strip().upper()
+            )
+
+        user_hosp_id = getattr(user, "hospital_id", None)
+        if login_ctx == LoginContext.ORGANIZATION.value and user_hosp_id is None:
+            raise ForbiddenException(
+                "Your hospital subscription is invalid or missing. Please contact the Super Admin."
+            )
+
+        if user_hosp_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(self.db).validate_hospital_access(int(user_hosp_id))
+
     async def login(
         self,
         data: LoginRequest,
@@ -541,34 +580,31 @@ class AuthService:
             elif data.password:
                 if not verify_password(data.password, user.hashed_password):
                     raise UnauthorizedException("Invalid credentials")
-
-                is_super_admin = bool(user.role and user.role.name == UserRole.SUPER_ADMIN)
-
-                # Unless explicit require_otp=False (with PIN configured), issue short-lived OTP challenge
-                # SUPER_ADMIN has full system access and directly logs in with password without OTP challenge
-                if not is_super_admin and (not user.hashed_pin or data.require_otp is not False):
-                    if not user.is_active:
-                        raise UnauthorizedException("Account not activated. Please verify OTP.")
-
-                    if not user.email or user.email.lower().endswith("@nexacare.local") or ".local" in user.email.lower():
-                        raise BadRequestException("No valid email address registered for this account. Please contact hospital support.")
-
-                    await self._issue_and_deliver_otp(user, "password_login")
-                    challenge_token, jti = create_login_otp_challenge_token(user.id, user.email, "password_login")
-                    await store_challenge_jti(jti, ttl=300)
-                    masked = mask_email(user.email)
-                    return LoginOTPChallengeResponse(
-                        challenge_token=challenge_token,
-                        masked_email=masked,
-                        message=f"OTP sent to your registered email {masked}",
-                        require_otp=True,
-                        is_pin_set=bool(user.hashed_pin),
-                    )
             else:
                 raise UnauthorizedException("Invalid credentials")
 
             if not user.is_active or not user.is_verified:
                 raise UnauthorizedException("Account not verified. Please verify OTP first before logging in.")
+
+            # Enforce hospital subscription BEFORE issuing any OTP challenge, 2FA challenge, or JWT
+            await self._enforce_hospital_subscription_for_auth(user, getattr(data, "login_type", None))
+
+            is_super_admin = bool(user.role and user.role.name == UserRole.SUPER_ADMIN)
+            if data.password and not is_super_admin and (not user.hashed_pin or data.require_otp is not False):
+                if not user.email or user.email.lower().endswith("@nexacare.local") or ".local" in user.email.lower():
+                    raise BadRequestException("No valid email address registered for this account. Please contact hospital support.")
+
+                await self._issue_and_deliver_otp(user, "password_login")
+                challenge_token, jti = create_login_otp_challenge_token(user.id, user.email, "password_login")
+                await store_challenge_jti(jti, ttl=300)
+                masked = mask_email(user.email)
+                return LoginOTPChallengeResponse(
+                    challenge_token=challenge_token,
+                    masked_email=masked,
+                    message=f"OTP sent to your registered email {masked}",
+                    require_otp=True,
+                    is_pin_set=bool(user.hashed_pin),
+                )
 
             # 2FA intercept logic
             if settings.ENABLE_2FA_FEATURE:
@@ -710,6 +746,8 @@ class AuthService:
         user = await self.repo.get_by_id(int(payload["sub"]))
         if not user or not user.is_active or await self._is_user_deleted(user):
             raise UnauthorizedException("User not found or inactive")
+
+        await self._enforce_hospital_subscription_for_auth(user)
 
         await self.repo.revoke_refresh_token(stored)
         return await self._issue_tokens(user)
@@ -982,6 +1020,7 @@ class AuthService:
             raise UnauthorizedException("Invalid TOTP or Recovery code")
 
         # Success - consume JTI and clear failed attempt counter
+        await self._enforce_hospital_subscription_for_auth(user)
         await cache_delete(f"2fa_jti:{jti}")
         await cache_delete(target_limit_key)
 
@@ -1074,6 +1113,8 @@ class AuthService:
             except Exception:
                 pass
             raise UnauthorizedException("Invalid credentials")
+
+        await self._enforce_hospital_subscription_for_auth(user)
 
         # 2FA intercept logic
         if settings.ENABLE_2FA_FEATURE:

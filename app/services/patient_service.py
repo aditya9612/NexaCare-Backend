@@ -334,6 +334,11 @@ class PatientService:
 
         from app.services.referrer_service import ReferrerService
 
+        if hospital_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(self.db).enforce_patient_limit(hospital_id)
+
         referred_by_id = await ReferrerService(self.db).resolve_for_patient(
             hospital_id,
             referred_by_id=data.referred_by_id,

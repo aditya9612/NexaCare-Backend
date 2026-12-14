@@ -305,6 +305,12 @@ class Settings(BaseSettings):
     PLATFORM_VERSION: str | None = None
     HIPAA_ENFORCED: bool | None = None
 
+    # Subscription & Razorpay Payment Configuration
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    SUBSCRIPTION_CACHE_TTL_SECONDS: int = 30
+
 
 
 

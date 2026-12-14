@@ -300,6 +300,11 @@ class DoctorService:
 
         await self._validate_department(data.department_id, hospital_id=resolved_hospital_id)
 
+        if resolved_hospital_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(self.db).enforce_doctor_limit(resolved_hospital_id)
+
         # Save uploaded image file if provided, otherwise use URL from data
         profile_image_path: Optional[str] = data.profile_image
         if image_file and image_file.filename:
@@ -342,6 +347,11 @@ class DoctorService:
         if existing_license:
             raise ConflictException("A doctor with this license number already exists")
         await self._validate_department(data.department_id, hospital_id=target_hospital_id)
+
+        if target_hospital_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(self.db).enforce_doctor_limit(target_hospital_id)
 
         role = await self.rbac_repo.get_role_by_name(UserRole.DOCTOR)
         if not role:

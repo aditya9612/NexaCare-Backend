@@ -20,6 +20,7 @@ celery_app = Celery(
         "app.tasks.notification_tasks",
         "app.tasks.faq_ai_tasks",
         "app.tasks.email_tasks",
+        "app.tasks.nurse_tasks",
     ],
 )
 
@@ -80,6 +81,10 @@ celery_app.conf.update(
         "check-due-email-campaigns": {
             "task": "app.tasks.email_tasks.check_due_scheduled_campaigns",
             "schedule": 60.0,
+        },
+        "auto-checkout-overdue-nurse-attendance": {
+            "task": "app.tasks.nurse_tasks.auto_checkout_overdue_nurse_attendance",
+            "schedule": 300.0,
         },
     },
 )

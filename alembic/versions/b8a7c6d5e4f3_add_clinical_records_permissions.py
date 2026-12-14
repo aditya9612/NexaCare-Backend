@@ -51,10 +51,18 @@ def upgrade():
                 {"name": name, "resource": resource, "action": action, "desc": desc}
             )
 
-    # 2. Map permissions to intended system roles
+    # 2. Map permissions to intended system roles.
+    # is_system is added in 9f8e7d6c5b4a, but some DBs reach this sibling
+    # branch before that column exists — fall back to name-only lookup.
+    role_cols = {c["name"] for c in sa.inspect(conn).get_columns("roles")}
+    if "is_system" in role_cols:
+        role_sql = "SELECT id FROM roles WHERE name = :name AND is_system = 1 LIMIT 1"
+    else:
+        role_sql = "SELECT id FROM roles WHERE name = :name LIMIT 1"
+
     for role_name, perm_names in ROLE_PERM_MAPPING.items():
         role = conn.execute(
-            text("SELECT id FROM roles WHERE name = :name AND is_system = 1 LIMIT 1"),
+            text(role_sql),
             {"name": role_name}
         ).fetchone()
         if not role:

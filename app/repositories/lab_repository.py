@@ -82,6 +82,14 @@ class LabTestRepository:
         result = await self.db.execute(self._base_query(hospital_id=hospital_id).where(LabTest.id == test_id))
         return result.scalar_one_or_none()
 
+    async def get_by_ids(self, test_ids: list[int], hospital_id: int | None = None) -> list[LabTest]:
+        if not test_ids:
+            return []
+        result = await self.db.execute(
+            self._base_query(hospital_id=hospital_id).where(LabTest.id.in_(test_ids))
+        )
+        return list(result.scalars().all())
+
     async def get_by_name(self, test_name: str, hospital_id: int | None = None) -> LabTest | None:
         if not test_name:
             return None
@@ -314,6 +322,14 @@ class TestOrderRepository:
         result = await self.db.execute(self._base_query(hospital_id=hospital_id).where(TestOrder.id == order_id))
         return result.scalar_one_or_none()
 
+    async def get_by_ids(self, order_ids: list[int], hospital_id: int | None = None) -> list[TestOrder]:
+        if not order_ids:
+            return []
+        result = await self.db.execute(
+            self._base_query(hospital_id=hospital_id).where(TestOrder.id.in_(order_ids))
+        )
+        return list(result.scalars().unique().all())
+
     async def get_active_order_by_patient_and_test(
         self, patient_id: int, lab_test_id: int, hospital_id: int | None = None
     ) -> TestOrder | None:
@@ -333,6 +349,24 @@ class TestOrderRepository:
         )
         result = await self.db.execute(query)
         return result.scalar_one_or_none()
+
+    async def get_active_orders_by_patient_and_tests(
+        self, patient_id: int, lab_test_ids: list[int], hospital_id: int | None = None
+    ) -> list[TestOrder]:
+        if not lab_test_ids:
+            return []
+        active_statuses = [
+            LabOrderStatus.ORDERED,
+            LabOrderStatus.SAMPLE_COLLECTED,
+            LabOrderStatus.IN_PROGRESS,
+        ]
+        query = self._base_query(hospital_id=hospital_id).where(
+            TestOrder.patient_id == patient_id,
+            TestOrder.lab_test_id.in_(lab_test_ids),
+            TestOrder.status.in_(active_statuses),
+        )
+        result = await self.db.execute(query)
+        return list(result.scalars().unique().all())
 
     async def create(self, order: TestOrder) -> TestOrder:
         self.db.add(order)

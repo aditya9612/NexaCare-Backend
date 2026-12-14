@@ -17,6 +17,7 @@ from app.api.v1.routes import (
     letterhead_routes,
     nurse_routes,
     patient_routes,
+    referrer_routes,
     pharmacy_routes,
     rbac_routes,
     voice_assistant_routes,
@@ -57,6 +58,7 @@ api_router.include_router(public_routes.router, prefix="/public", tags=["Public 
 api_router.include_router(auth_routes.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(rbac_routes.router, tags=["RBAC"])
 api_router.include_router(patient_routes.router, prefix="/patients", tags=["Patients"])
+api_router.include_router(referrer_routes.router, prefix="/referrers", tags=["Referrers"])
 api_router.include_router(doctor_routes.router, prefix="/doctors", tags=["Doctors"])
 api_router.include_router(appointment_routes.router, prefix="/appointments", tags=["Appointments"])
 api_router.include_router(dashboard_routes.router, prefix="/dashboard", tags=["Dashboard"])

@@ -213,7 +213,11 @@ async def export_lab_orders(
         )
 
 
-@router.post("/orders", response_model=APIResponse[TestOrderResponse], status_code=201)
+@router.post(
+    "/orders",
+    response_model=APIResponse[TestOrderResponse | list[TestOrderResponse]],
+    status_code=201,
+)
 async def create_test_order(
     data: TestOrderCreate,
     db: DbSession,
@@ -222,8 +226,11 @@ async def create_test_order(
     _: User = Depends(require_permission("lab", "create")),
 ):
     validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)
-    order = await LabService(db).create_order(data, current_user.id, current_user=current_user, hospital_id=hospital_id)
-    return APIResponse(message="Test order created", data=order)
+    result = await LabService(db).create_order(
+        data, current_user.id, current_user=current_user, hospital_id=hospital_id
+    )
+    msg = "Test orders created" if isinstance(result, list) else "Test order created"
+    return APIResponse(message=msg, data=result)
 
 
 @router.get("/orders", response_model=APIResponse[TestOrderListResponse])

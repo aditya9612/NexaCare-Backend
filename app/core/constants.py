@@ -116,6 +116,15 @@ class PatientStatus:
     DECEASED = "deceased"
 
 
+class ReferrerType:
+    DOCTOR = "DOCTOR"
+    HOSPITAL = "HOSPITAL"
+    STAFF = "STAFF"
+    PATIENT = "PATIENT"
+    OTHER = "OTHER"
+    ALL = {DOCTOR, HOSPITAL, STAFF, PATIENT, OTHER}
+
+
 class DoctorAvailability:
     AVAILABLE = "available"
     BUSY = "busy"

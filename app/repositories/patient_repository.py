@@ -17,8 +17,9 @@ class PatientRepository:
         allowed_patient_ids: list[int] | None = None,
         hospital_id: int | None = None,
         doctor_id: int | None = None,
+        referred_by_id: int | None = None,
     ):
-        query = select(Patient).where(Patient.is_deleted.is_(False))
+        query = select(Patient).options(selectinload(Patient.referrer)).where(Patient.is_deleted.is_(False))
         if hospital_id is not None:
             query = query.where(Patient.hospital_id == hospital_id)
         if allowed_patient_ids is not None:
@@ -41,6 +42,8 @@ class PatientRepository:
                 )
                 .exists()
             )
+        if referred_by_id is not None:
+            query = query.where(Patient.referred_by_id == referred_by_id)
         return query
 
     async def list_all(
@@ -59,6 +62,7 @@ class PatientRepository:
         blood_group: str | None = None,
         gender: str | None = None,
         search: str | None = None,
+        referred_by_id: int | None = None,
     ) -> list[Patient]:
         from datetime import datetime, time
         query = self._base_query(
@@ -66,6 +70,7 @@ class PatientRepository:
             allowed_patient_ids=allowed_patient_ids,
             hospital_id=hospital_id,
             doctor_id=doctor_id,
+            referred_by_id=referred_by_id,
         )
         if start_date:
             start_dt = datetime.combine(start_date, time.min)
@@ -99,6 +104,7 @@ class PatientRepository:
         blood_group: str | None = None,
         gender: str | None = None,
         search: str | None = None,
+        referred_by_id: int | None = None,
     ) -> int:
         from datetime import datetime, time
         query = select(func.count()).select_from(Patient).where(Patient.is_deleted.is_(False))
@@ -138,6 +144,8 @@ class PatientRepository:
             query = query.where(func.lower(Patient.gender) == gender.strip().lower())
         if search and search.strip():
             query = query.where(self._search_filter(search.strip()))
+        if referred_by_id is not None:
+            query = query.where(Patient.referred_by_id == referred_by_id)
 
         result = await self.db.scalar(query)
         return result or 0

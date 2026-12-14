@@ -51,6 +51,10 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
         index=True,
     )
     relationship_to_guardian: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    referred_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("patient_referrers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    referral_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     appointments = relationship("Appointment", back_populates="patient")
     documents = relationship("PatientDocument", back_populates="patient", cascade="all, delete-orphan")
@@ -76,6 +80,12 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
         "Patient",
         foreign_keys=[guardian_patient_id],
         back_populates="guardian",
+    )
+    referrer = relationship(
+        "Referrer",
+        foreign_keys=[referred_by_id],
+        back_populates="patients",
+        lazy="selectin",
     )
 
 

@@ -14,6 +14,19 @@ class NurseCommunicationRepository:
         await self.db.flush()
         return patient_update
 
+    async def get_patient_update(self, update_id: int) -> PatientUpdate | None:
+        result = await self.db.execute(
+            select(PatientUpdate)
+            .options(joinedload(PatientUpdate.nurse).joinedload(Nurse.user))
+            .where(PatientUpdate.id == update_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def update_patient_update(self, patient_update: PatientUpdate) -> PatientUpdate:
+        await self.db.flush()
+        await self.db.refresh(patient_update)
+        return patient_update
+
     async def get_patient_updates(self, patient_id: int) -> list[PatientUpdate]:
         result = await self.db.execute(
             select(PatientUpdate)

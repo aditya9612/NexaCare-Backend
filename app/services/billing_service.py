@@ -1696,6 +1696,20 @@ class BillingService:
             "qr_payload": qr_payload,
         }
 
+    @staticmethod
+    def _resolve_bill_item_unit(item_type: str | None, quantity: int | float | None) -> str:
+        """Return a display unit label when reliably known from item_type."""
+        qty_val = float(quantity) if quantity is not None else 1.0
+        singular = qty_val == 1.0
+        t = str(item_type or "").strip().lower()
+        if t in ("bed_charge", "nursing_charge"):
+            return "Day" if singular else "Days"
+        if t in ("doctor_round", "consultation"):
+            return "Visit" if singular else "Visits"
+        if t in ("lab_test", "radiology_order"):
+            return "Test" if singular else "Tests"
+        return ""
+
     async def generate_invoice(self, billing_id: int, user_id: int, current_user = None, source: str | None = None) -> tuple[str, bytes]:
         hospital_id = resolve_tenant_id(current_user)
 
@@ -1798,6 +1812,7 @@ class BillingService:
                 {
                     "description": f"Lab Test: {test_name}",
                     "quantity": 1,
+                    "unit": "Test",
                     "unit_price": f"{test_price:.2f}",
                     "gst_rate": "0.0",
                     "line_total": f"{test_price:.2f}",
@@ -1852,6 +1867,7 @@ class BillingService:
                 {
                     "description": (item.medicine.name if item.medicine else f"Medicine #{item.medicine_id}"),
                     "quantity": item.quantity,
+                    "unit": "",
                     "unit_price": f"{item.unit_price:.2f}",
                     "gst_rate": f"{invoice.tax_percentage:.1f}",
                     "line_total": f"{item.line_total:.2f}",
@@ -1906,6 +1922,7 @@ class BillingService:
             {
                 "description": i.description,
                 "quantity": i.quantity,
+                "unit": self._resolve_bill_item_unit(getattr(i, "item_type", None), i.quantity),
                 "unit_price": f"{i.unit_price:.2f}",
                 "gst_rate": f"{i.gst_rate:.1f}",
                 "line_total": f"{i.line_total:.2f}",

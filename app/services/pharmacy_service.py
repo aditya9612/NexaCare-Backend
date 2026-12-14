@@ -3527,6 +3527,8 @@ class PharmacyService:
 
         if format_type == "excel":
             import openpyxl
+            import base64
+            import os
             from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
             wb = openpyxl.Workbook()
@@ -3537,7 +3539,44 @@ class PharmacyService:
                 "Sr. No.", "SKU", "Medicine Name", "Generic Name", "Category", "Barcode", "Batch Number",
                 "Expiry Date", "Manufacturer", "Unit", "Unit Price", "Stock Qty.", "Reorder Level", "Description"
             ]
-            ws.append(headers)
+
+            hdr_row = apply_excel_hospital_header(ws, branding, "Medicine Inventory Export", total_records=len(medicines))
+            # Merge hospital banner rows across A-K so text does not clip in Sr. No. column
+            banner_align = Alignment(horizontal="left", vertical="center")
+            for r in (1, 2, 3):
+                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=11)
+                ws.cell(row=r, column=1).alignment = banner_align
+
+            # Embed hospital logo in top-right header area (L1:N3), preserving aspect ratio
+            try:
+                from openpyxl.drawing.image import Image as XLImage
+
+                logo_source = None
+                raw_logo_path = getattr(branding, "logo_path", None)
+                raw_data_uri = getattr(branding, "logo_data_uri", None)
+                if raw_logo_path and os.path.exists(raw_logo_path):
+                    logo_source = raw_logo_path
+                elif raw_data_uri and "," in raw_data_uri:
+                    b64_part = raw_data_uri.split(",", 1)[1].strip()
+                    logo_source = BytesIO(base64.b64decode(b64_part))
+
+                if logo_source is not None:
+                    img = XLImage(logo_source)
+                    orig_w = getattr(img, "width", 0) or 0
+                    orig_h = getattr(img, "height", 0) or 0
+                    max_w, max_h = 160, 60
+                    if orig_w > 0 and orig_h > 0:
+                        scale = min(max_w / orig_w, max_h / orig_h)
+                        img.width = max(1, int(round(orig_w * scale)))
+                        img.height = max(1, int(round(orig_h * scale)))
+                    else:
+                        img.width = 140
+                        img.height = 60
+                    ws.add_image(img, "M1")
+            except Exception:
+                pass
+
+            style_excel_header_row(ws, headers, header_row_idx=hdr_row)
 
             for idx, item in enumerate(medicines, 1):
                 row = [
@@ -3562,23 +3601,16 @@ class PharmacyService:
             wrap_alignment = Alignment(wrap_text=True, vertical="center")
             center_alignment = Alignment(horizontal="center", vertical="center")
             left_alignment = Alignment(horizontal="left", vertical="center")
-            header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-            header_font = Font(name="Calibri", size=11, bold=True, color="000000")
-            header_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid") # White background
 
             thin_side = Side(style='thin', color='DDDDDD')
             thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
             zebra_fill = PatternFill(start_color="F9FAFB", end_color="F9FAFB", fill_type="solid") # subtle shading
 
-            # Freeze the header row
-            ws.freeze_panes = "A2"
+            # Freeze below the table header row
+            ws.freeze_panes = f"A{hdr_row + 1}"
 
-            # Enable auto-filter
-            ws.auto_filter.ref = f"A1:N{len(medicines) + 1}"
-
-            hdr_row = apply_excel_hospital_header(ws, branding, "Medicine Inventory Export", total_records=len(medicines))
-            style_excel_header_row(ws, headers, header_row_idx=hdr_row)
+            # Enable auto-filter on the table header and data range
+            ws.auto_filter.ref = f"A{hdr_row}:N{hdr_row + len(medicines)}"
 
             # Set custom column widths
             column_widths = {
@@ -3601,9 +3633,9 @@ class PharmacyService:
                 ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
 
             # Apply data row styling, borders and formatting
-            for row_idx in range(2, len(medicines) + 2):
+            for row_idx in range(hdr_row + 1, hdr_row + len(medicines) + 1):
                 ws.row_dimensions[row_idx].height = 22
-                is_shaded_row = (row_idx % 2 == 1) # Alternating rows: Row 2 = white, Row 3 = shaded
+                is_shaded_row = ((row_idx - hdr_row) % 2 == 0) # Alternating rows: first data row white, second shaded
                 for col_idx in range(1, 15):
                     cell = ws.cell(row=row_idx, column=col_idx)
                     cell.border = thin_border

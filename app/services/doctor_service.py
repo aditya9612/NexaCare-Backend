@@ -26,7 +26,7 @@ from app.schemas.doctor_schema import (
     DoctorScheduleUpdate,
     DoctorUpdate,
 )
-from app.utils.helpers import generate_doctor_code, generate_user_code
+from app.utils.helpers import format_datetime_ist_12h, generate_doctor_code, generate_user_code, utc_now
 from app.utils.pagination import build_paginated_result
 
 
@@ -1076,7 +1076,6 @@ class DoctorService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default

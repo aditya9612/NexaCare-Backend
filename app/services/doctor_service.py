@@ -1059,7 +1059,7 @@ class DoctorService:
             ]
             last_col_letter = get_column_letter(len(headers))
 
-            # Resolve hospital logo (50 mm width at 96 DPI ≈ 189 px, preserving aspect ratio)
+            # Resolve hospital logo (bounded to fit neatly within header rows 1-3, preserving aspect ratio)
             logo_img = None
             try:
                 from openpyxl.drawing.image import Image as XLImage
@@ -1075,33 +1075,34 @@ class DoctorService:
 
                 if logo_source is not None:
                     logo_img = XLImage(logo_source)
-                    target_w_px = round(50 * 96 / 25.4)  # 50 mm -> ~189 px
+                    max_w_px = 140
+                    max_h_px = 80
                     orig_w = getattr(logo_img, "width", 0) or 0
                     orig_h = getattr(logo_img, "height", 0) or 0
                     if orig_w > 0 and orig_h > 0:
-                        scale = target_w_px / orig_w
-                        logo_img.width = target_w_px
+                        scale = min(max_w_px / orig_w, max_h_px / orig_h)
+                        logo_img.width = max(1, int(round(orig_w * scale)))
                         logo_img.height = max(1, int(round(orig_h * scale)))
                     else:
-                        logo_img.width = target_w_px
-                        logo_img.height = 60
+                        logo_img.width = max_w_px
+                        logo_img.height = 50
                     ws.add_image(logo_img, "A1")
             except Exception:
                 logo_img = None
 
-            # Set row dimensions for header area; expand if needed so logo never overlaps Row 5
-            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 12.0
+            # Set compact row dimensions for header area; expand Row 4 only if logo exceeds Rows 1-3
+            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 10.0
             if logo_img is not None:
-                needed_pt = (logo_img.height * 72.0 / 96.0) + 6.0
+                needed_pt = (logo_img.height * 72.0 / 96.0) + 4.0
                 current_pt = r1_h + r2_h + r3_h
                 if needed_pt > current_pt:
-                    r4_h = max(r4_h, round(needed_pt - current_pt + 6.0, 1))
+                    r4_h = max(r4_h, round(needed_pt - current_pt + 4.0, 1))
             ws.row_dimensions[1].height = r1_h
             ws.row_dimensions[2].height = r2_h
             ws.row_dimensions[3].height = r3_h
             ws.row_dimensions[4].height = r4_h
 
-            text_start_col = 3 if logo_img is not None else 1
+            text_start_col = 2 if logo_img is not None else 1
             text_start_letter = get_column_letter(text_start_col)
 
             hospital_name = getattr(branding, "hospital_name", None) or "NexaCare Hospital"
@@ -1139,7 +1140,7 @@ class DoctorService:
             c3.font = Font(size=10, bold=True, color="1E293B")
             c3.alignment = Alignment(horizontal="left", vertical="center")
 
-            # Merge header text across C-<last> (or A-<last> when no logo)
+            # Merge header text across B-<last> (or A-<last> when no logo) so text sits immediately beside Column A logo
             ws.merge_cells(f"{text_start_letter}1:{last_col_letter}1")
             ws.merge_cells(f"{text_start_letter}2:{last_col_letter}2")
             ws.merge_cells(f"{text_start_letter}3:{last_col_letter}3")
@@ -1181,8 +1182,8 @@ class DoctorService:
 
             auto_fit_columns(ws)
             if logo_img is not None:
-                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 12)
-                ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width or 12, 18)
+                needed_col_a_width = round((logo_img.width + 12) / 7.2, 1)
+                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, needed_col_a_width)
 
             try:
                 ws.print_title_rows = "5:5"

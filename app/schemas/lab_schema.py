@@ -80,11 +80,30 @@ class LabTestResponse(BaseSchema):
 class TestOrderCreate(BaseSchema):
     patient_id: int
     doctor_id: int | None = None
-    lab_test_id: int
+    lab_test_id: int | None = Field(None, gt=0)
+    lab_test_ids: list[int] | None = Field(
+        None,
+        min_length=1,
+        max_length=50,
+        description="List of LabTest IDs to create multiple test orders for the same patient",
+    )
     appointment_id: int | None = None
     priority: str = "normal"
     notes: str | None = None
     hospital_id: int | None = None
+
+    @model_validator(mode="after")
+    def validate_test_selection(self) -> "TestOrderCreate":
+        if self.lab_test_id is None and self.lab_test_ids is None:
+            raise ValueError("Either lab_test_id or lab_test_ids is required")
+        if self.lab_test_id is not None and self.lab_test_ids is not None:
+            raise ValueError("Provide either lab_test_id or lab_test_ids, not both")
+        if self.lab_test_ids is not None:
+            if any(tid <= 0 for tid in self.lab_test_ids):
+                raise ValueError("All lab_test_ids must be positive integers")
+            if len(set(self.lab_test_ids)) != len(self.lab_test_ids):
+                raise ValueError("Duplicate test IDs are not allowed in lab_test_ids")
+        return self
 
 class TestOrderUpdate(BaseSchema):
     lab_test_id: int | None = None

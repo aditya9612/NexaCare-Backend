@@ -26,7 +26,15 @@ class NurseRepository:
         self.db = db
 
     def _base_query(self, hospital_id: int | None = None):
-        query = select(Nurse).outerjoin(Nurse.department)
+        query = (
+            select(Nurse)
+            .outerjoin(Nurse.department)
+            .outerjoin(Nurse.user)
+            .options(
+                selectinload(Nurse.user).selectinload(User.role),
+                selectinload(Nurse.department),
+            )
+        )
         if hospital_id is not None:
             query = query.where(Nurse.hospital_id == hospital_id)
         return query
@@ -51,7 +59,7 @@ class NurseRepository:
         if skip is not None and limit is not None:
             query = query.offset(skip).limit(limit)
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
     async def count_all(
         self,
@@ -111,6 +119,70 @@ class NurseRepository:
         result = await self.db.execute(query)
         return result.scalars().first()
 
+    async def get_staff_map_for_nurses(self, nurses: list[Nurse]) -> dict[int, object]:
+        """Bulk-resolve Staff records linked to a list of Nurse rows via email or nurse_code."""
+        if not nurses:
+            return {}
+        from app.models.staff_model import Staff
+
+        emails = {
+            n.user.email.strip().lower()
+            for n in nurses
+            if getattr(n, "user", None) and getattr(n.user, "email", None)
+        }
+        codes = {
+            n.nurse_code.strip().lower()
+            for n in nurses
+            if getattr(n, "nurse_code", None)
+        }
+        match_clauses = []
+        if emails:
+            match_clauses.append(func.lower(Staff.email).in_(emails))
+        if codes:
+            match_clauses.append(func.lower(Staff.staff_code).in_(codes))
+        if not match_clauses:
+            return {}
+
+        query = (
+            select(Staff)
+            .options(selectinload(Staff.department), selectinload(Staff.role))
+            .where(Staff.is_deleted.is_(False), or_(*match_clauses))
+        )
+        h_ids = {n.hospital_id for n in nurses if n.hospital_id is not None}
+        if len(h_ids) == 1:
+            query = query.where(Staff.hospital_id == next(iter(h_ids)))
+        elif len(h_ids) > 1:
+            query = query.where(Staff.hospital_id.in_(h_ids))
+
+        result = await self.db.execute(query)
+        staff_rows = list(result.scalars().all())
+        by_email: dict[tuple[int | None, str], object] = {}
+        by_code: dict[tuple[int | None, str], object] = {}
+        for st in staff_rows:
+            if st.email:
+                by_email[(st.hospital_id, st.email.strip().lower())] = st
+            if st.staff_code:
+                by_code[(st.hospital_id, st.staff_code.strip().lower())] = st
+
+        staff_map: dict[int, object] = {}
+        for n in nurses:
+            n_email = n.user.email.strip().lower() if getattr(n, "user", None) and n.user.email else None
+            n_code = n.nurse_code.strip().lower() if n.nurse_code else None
+            matched = None
+            if n_email:
+                matched = by_email.get((n.hospital_id, n_email)) or next(
+                    (st for (hid, em), st in by_email.items() if em == n_email and (n.hospital_id is None or hid == n.hospital_id)),
+                    None,
+                )
+            if not matched and n_code:
+                matched = by_code.get((n.hospital_id, n_code)) or next(
+                    (st for (hid, cd), st in by_code.items() if cd == n_code and (n.hospital_id is None or hid == n.hospital_id)),
+                    None,
+                )
+            if matched:
+                staff_map[n.id] = matched
+        return staff_map
+
     async def get_by_staff_id_with_details(
         self, staff_id: int, hospital_id: int | None = None
     ) -> tuple[Nurse | None, object | None]:
@@ -125,7 +197,7 @@ class NurseRepository:
             staff_query = staff_query.where(Staff.hospital_id == hospital_id)
         staff_res = await self.db.execute(staff_query)
         staff = staff_res.scalar_one_or_none()
-        if not staff:
+        if not staff or not hasattr(staff, "staff_code"):
             return None, None
 
         nurse = None
@@ -170,6 +242,29 @@ class NurseRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_staff_schedules(
+        self, staff_id: int, active_only: bool = False
+    ) -> list[object]:
+        from app.models.staff_model import StaffSchedule
+
+        query = select(StaffSchedule).where(StaffSchedule.staff_id == staff_id)
+        if active_only:
+            query = query.where(StaffSchedule.is_active.is_(True))
+        query = query.order_by(StaffSchedule.day_of_week.asc(), StaffSchedule.start_time.asc())
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+
+    async def get_staff_schedule_by_id(
+        self, schedule_id: int, staff_id: int | None = None
+    ) -> object | None:
+        from app.models.staff_model import StaffSchedule
+
+        query = select(StaffSchedule).where(StaffSchedule.id == schedule_id)
+        if staff_id is not None:
+            query = query.where(StaffSchedule.staff_id == staff_id)
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()
+
     async def get_by_user_id(self, user_id: int) -> Nurse | None:
         result = await self.db.execute(
             select(Nurse).options(selectinload(Nurse.user)).where(Nurse.user_id == user_id)
@@ -185,8 +280,11 @@ class NurseRepository:
         return or_(
             func.lower(Nurse.nurse_code).like(pattern),
             func.lower(Nurse.license_number).like(pattern),
-            func.lower(Nurse.shift).like(pattern),
-            func.lower(Department.department_name).like(pattern),
+            func.lower(func.coalesce(Nurse.shift, "")).like(pattern),
+            func.lower(func.coalesce(Department.department_name, "")).like(pattern),
+            func.lower(func.coalesce(User.full_name, "")).like(pattern),
+            func.lower(func.coalesce(User.email, "")).like(pattern),
+            func.lower(func.coalesce(User.phone, "")).like(pattern),
         )
 
     async def search(self, q: str, skip: int | None = 0, limit: int | None = 20, hospital_id: int | None = None) -> list[Nurse]:
@@ -194,13 +292,14 @@ class NurseRepository:
         if skip is not None and limit is not None:
             query = query.offset(skip).limit(limit)
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
     async def count_search(self, q: str, hospital_id: int | None = None) -> int:
         query = (
-            select(func.count())
+            select(func.count(func.distinct(Nurse.id)))
             .select_from(Nurse)
             .outerjoin(Nurse.department)
+            .outerjoin(Nurse.user)
             .where(self._search_filter(q))
         )
         if hospital_id is not None:
@@ -396,6 +495,16 @@ class NurseAttendanceRepository:
         )
         return result.scalar_one_or_none()
 
+    async def list_open_checked_in(self, nurse_id: int | None = None) -> list[NurseAttendance]:
+        query = select(NurseAttendance).where(
+            NurseAttendance.check_in_time.is_not(None),
+            NurseAttendance.check_out_time.is_(None),
+        )
+        if nurse_id is not None:
+            query = query.where(NurseAttendance.nurse_id == nurse_id)
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+
     async def update(self, attendance: NurseAttendance) -> NurseAttendance:
         await self.db.flush()
         await self.db.refresh(attendance)
@@ -415,6 +524,7 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
     ):
         query = query.where(NurseHandoverNote.nurse_id == nurse_id)
         if start_date is not None:
@@ -425,6 +535,8 @@ class NurseHandoverNoteRepository:
             query = query.where(NurseHandoverNote.status == status)
         if shift_id is not None:
             query = query.where(NurseHandoverNote.shift_id == shift_id)
+        if staff_schedule_id is not None:
+            query = query.where(NurseHandoverNote.staff_schedule_id == staff_schedule_id)
         return query
 
     async def list_by_nurse(
@@ -436,10 +548,11 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
         sort_by: str = "handover_date",
         sort_order: str = "desc",
     ) -> list[NurseHandoverNote]:
-        query = select(NurseHandoverNote)
+        query = select(NurseHandoverNote).options(selectinload(NurseHandoverNote.staff_schedule))
         query = self._apply_filters(
             query,
             nurse_id=nurse_id,
@@ -447,6 +560,7 @@ class NurseHandoverNoteRepository:
             end_date=end_date,
             status=status,
             shift_id=shift_id,
+            staff_schedule_id=staff_schedule_id,
         )
         column = getattr(NurseHandoverNote, sort_by, NurseHandoverNote.handover_date)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -460,6 +574,7 @@ class NurseHandoverNoteRepository:
         end_date: date | None = None,
         status: str | None = None,
         shift_id: int | None = None,
+        staff_schedule_id: int | None = None,
     ) -> int:
         query = select(func.count(NurseHandoverNote.id))
         query = self._apply_filters(
@@ -469,12 +584,15 @@ class NurseHandoverNoteRepository:
             end_date=end_date,
             status=status,
             shift_id=shift_id,
+            staff_schedule_id=staff_schedule_id,
         )
         return await self.db.scalar(query) or 0
 
     async def get_by_id(self, note_id: int, nurse_id: int) -> NurseHandoverNote | None:
         result = await self.db.execute(
-            select(NurseHandoverNote).where(
+            select(NurseHandoverNote)
+            .options(selectinload(NurseHandoverNote.staff_schedule))
+            .where(
                 NurseHandoverNote.id == note_id,
                 NurseHandoverNote.nurse_id == nurse_id,
             )
@@ -500,6 +618,7 @@ class NurseHandoverNoteRepository:
                 selectinload(NurseHandoverNote.incoming_nurse).selectinload(Nurse.user),
                 selectinload(NurseHandoverNote.patient),
                 selectinload(NurseHandoverNote.shift),
+                selectinload(NurseHandoverNote.staff_schedule),
             )
             .where(NurseHandoverNote.id == note_id)
         )
@@ -517,7 +636,7 @@ class NurseHandoverNoteRepository:
             .order_by(AuditLog.created_at.asc())
         )
         result = await self.db.execute(query)
-        return list(result.scalars().all())
+        return list(result.scalars().unique().all())
 
 
 def _normalize_blood_group(bg: str | None) -> str | None:
@@ -733,79 +852,97 @@ class NursePatientAssignmentRepository:
         )
         await self.db.flush()
 
-    async def is_patient_discharged(self, patient_id: int) -> bool:
+    async def get_discharged_patient_ids(self, patient_ids: list[int] | set[int]) -> set[int]:
+        """Resolve which patient IDs are currently discharged across patient, assignment, appointment, and discharge records."""
+        ids = list({pid for pid in patient_ids if pid is not None})
+        if not ids:
+            return set()
+
         from app.models.appointment_model import Appointment
         from app.models.discharge_model import Discharge
 
+        discharged: set[int] = set()
+
         # 1. Check Patient.status directly
-        discharged_patient = await self.db.scalar(
-            select(Patient.id)
-            .where(
-                Patient.id == patient_id,
+        pat_res = await self.db.execute(
+            select(Patient.id).where(
+                Patient.id.in_(ids),
                 Patient.is_deleted.is_(False),
                 func.lower(func.trim(Patient.status)) == "discharged",
             )
-            .limit(1)
         )
-        if discharged_patient:
-            return True
+        discharged.update(pat_res.scalars().all())
+
+        remaining = [pid for pid in ids if pid not in discharged]
+        if not remaining:
+            return discharged
 
         # 2. Check latest active nurse assignment clinical status
-        latest_assign_status = await self.db.scalar(
-            select(NursePatientAssignment.patient_status)
+        assign_res = await self.db.execute(
+            select(NursePatientAssignment.patient_id, NursePatientAssignment.patient_status)
             .where(
-                NursePatientAssignment.patient_id == patient_id,
+                NursePatientAssignment.patient_id.in_(remaining),
                 func.lower(func.trim(NursePatientAssignment.status)) == "active",
             )
             .order_by(NursePatientAssignment.id.desc())
-            .limit(1)
         )
-        if latest_assign_status and latest_assign_status.strip().lower() == "discharged":
-            return True
+        seen_assign: set[int] = set()
+        for pid, p_status in assign_res.all():
+            if pid in seen_assign:
+                continue
+            seen_assign.add(pid)
+            if p_status and p_status.strip().lower() == "discharged":
+                discharged.add(pid)
 
-        # 3. Check latest appointment with an admission_status so stale older "Admitted" rows
-        #    cannot mask a newer discharge while still supporting re-admissions.
-        latest_adm_row = (
-            await self.db.execute(
-                select(Appointment.id, Appointment.admission_status)
-                .where(
-                    Appointment.patient_id == patient_id,
-                    Appointment.admission_status.is_not(None),
-                )
-                .order_by(Appointment.id.desc())
-                .limit(1)
-            )
-        ).first()
-        if latest_adm_row:
-            latest_appt_id, latest_adm_status = latest_adm_row
-            adm_norm = (latest_adm_status or "").strip().lower()
-            if adm_norm == "discharged":
-                return True
-            if adm_norm == "admitted":
-                has_discharge_for_latest = await self.db.scalar(
-                    select(Discharge.id)
-                    .where(
-                        Discharge.patient_id == patient_id,
-                        func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
-                        Discharge.appointment_id >= latest_appt_id,
-                    )
-                    .limit(1)
-                )
-                return bool(has_discharge_for_latest)
+        remaining = [pid for pid in remaining if pid not in discharged]
+        if not remaining:
+            return discharged
 
-        # 4. Fallback: check if patient has a completed discharge record
-        has_discharge_record = await self.db.scalar(
-            select(Discharge.id)
+        # 3. Check latest appointment admission_status per patient so newer re-admissions take precedence
+        appt_res = await self.db.execute(
+            select(Appointment.patient_id, Appointment.id, Appointment.admission_status)
             .where(
-                Discharge.patient_id == patient_id,
-                func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                Appointment.patient_id.in_(remaining),
+                Appointment.admission_status.is_not(None),
             )
-            .limit(1)
+            .order_by(Appointment.id.desc())
         )
-        if has_discharge_record:
-            return True
+        latest_adm_by_patient: dict[int, tuple[int, str]] = {}
+        for pid, appt_id, adm_status in appt_res.all():
+            if pid not in latest_adm_by_patient:
+                latest_adm_by_patient[pid] = (appt_id, (adm_status or "").strip().lower())
 
-        return False
+        admitted_check_appts: dict[int, int] = {}
+        for pid, (appt_id, adm_norm) in latest_adm_by_patient.items():
+            if adm_norm == "discharged":
+                discharged.add(pid)
+            elif adm_norm == "admitted":
+                admitted_check_appts[pid] = appt_id
+
+        # 4. Check completed discharge records (scoped to >= latest admitted appointment when admitted)
+        check_discharge_pids = [
+            pid for pid in remaining
+            if pid not in discharged and (pid not in latest_adm_by_patient or pid in admitted_check_appts)
+        ]
+        if check_discharge_pids:
+            dis_res = await self.db.execute(
+                select(Discharge.patient_id, Discharge.appointment_id)
+                .where(
+                    Discharge.patient_id.in_(check_discharge_pids),
+                    func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
+                )
+            )
+            for pid, dis_appt_id in dis_res.all():
+                if pid in admitted_check_appts:
+                    if dis_appt_id is not None and dis_appt_id >= admitted_check_appts[pid]:
+                        discharged.add(pid)
+                else:
+                    discharged.add(pid)
+
+        return discharged
+
+    async def is_patient_discharged(self, patient_id: int) -> bool:
+        return patient_id in await self.get_discharged_patient_ids([patient_id])
 
 
 class NurseNotificationRepository:
@@ -1039,6 +1176,7 @@ class NurseTaskRepository:
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ):
         from sqlalchemy import func, or_
         from app.models.patient_model import Patient
@@ -1051,6 +1189,8 @@ class NurseTaskRepository:
             query = query.where(NurseTask.status == status)
         if priority is not None:
             query = query.where(NurseTask.priority == priority)
+        if staff_schedule_id is not None:
+            query = query.where(NurseTask.staff_schedule_id == staff_schedule_id)
         if search and str(search).strip():
             term = f"%{str(search).strip().lower()}%"
             query = query.outerjoin(Patient, NurseTask.patient_id == Patient.id).where(
@@ -1077,8 +1217,9 @@ class NurseTaskRepository:
         sort_by: str = "due_date",
         sort_order: str = "asc",
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ) -> list[NurseTask]:
-        query = select(NurseTask)
+        query = select(NurseTask).options(selectinload(NurseTask.staff_schedule))
         query = self._apply_filters(
             query,
             nurse_id=nurse_id,
@@ -1087,6 +1228,7 @@ class NurseTaskRepository:
             status=status,
             priority=priority,
             search=search,
+            staff_schedule_id=staff_schedule_id,
         )
         column = getattr(NurseTask, sort_by, NurseTask.due_date)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -1101,6 +1243,7 @@ class NurseTaskRepository:
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
+        staff_schedule_id: int | None = None,
     ) -> int:
         query = select(func.count(NurseTask.id))
         query = self._apply_filters(
@@ -1111,12 +1254,15 @@ class NurseTaskRepository:
             status=status,
             priority=priority,
             search=search,
+            staff_schedule_id=staff_schedule_id,
         )
         return await self.db.scalar(query) or 0
 
     async def get_by_id(self, task_id: int, nurse_id: int) -> NurseTask | None:
         result = await self.db.execute(
-            select(NurseTask).where(
+            select(NurseTask)
+            .options(selectinload(NurseTask.staff_schedule))
+            .where(
                 NurseTask.id == task_id,
                 NurseTask.nurse_id == nurse_id,
             )

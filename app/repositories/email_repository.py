@@ -242,14 +242,46 @@ class EmailRepository:
         self, name: str, hospital_id: int | None = None, language: str = "en"
     ) -> EmailTemplate | None:
         # Check hospital-specific template first, fallback to system-wide (hospital_id is null)
+        normalized_name = name.strip().lower()
         stmt = select(EmailTemplate).where(
-            EmailTemplate.name == name,
+            func.lower(EmailTemplate.name) == normalized_name,
             EmailTemplate.language == language,
             EmailTemplate.is_active.is_(True),
         )
         if hospital_id is not None:
             stmt = stmt.where(or_(EmailTemplate.hospital_id == hospital_id, EmailTemplate.hospital_id.is_(None)))
             stmt = stmt.order_by(EmailTemplate.hospital_id.is_(None), EmailTemplate.hospital_id.desc())
+        else:
+            stmt = stmt.where(EmailTemplate.hospital_id.is_(None))
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_template_by_id(
+        self, template_id: int, hospital_id: int | None = None
+    ) -> EmailTemplate | None:
+        """Fetch an active template by ID within the caller's hospital or system-wide scope."""
+        stmt = select(EmailTemplate).where(
+            EmailTemplate.id == template_id,
+            EmailTemplate.is_active.is_(True),
+        )
+        if hospital_id is not None:
+            stmt = stmt.where(or_(EmailTemplate.hospital_id == hospital_id, EmailTemplate.hospital_id.is_(None)))
+        else:
+            stmt = stmt.where(EmailTemplate.hospital_id.is_(None))
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_template_for_scope(
+        self, name: str, hospital_id: int | None, language: str
+    ) -> EmailTemplate | None:
+        """Check whether a template with the same name and language exists in this exact hospital/system scope."""
+        normalized_name = name.strip().lower()
+        stmt = select(EmailTemplate).where(
+            func.lower(EmailTemplate.name) == normalized_name,
+            EmailTemplate.language == language,
+        )
+        if hospital_id is not None:
+            stmt = stmt.where(EmailTemplate.hospital_id == hospital_id)
         else:
             stmt = stmt.where(EmailTemplate.hospital_id.is_(None))
         result = await self.db.execute(stmt)

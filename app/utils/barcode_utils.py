@@ -13,6 +13,21 @@ if TYPE_CHECKING:
 
 BARCODE_PREFIX = "NXH"
 _BARCODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-_]{2,31}$")
+_STRICT_NXH_PATTERN = re.compile(r"^NXH\d{7}$")
+
+
+def validate_strict_nxh_barcode(raw_barcode: str | None) -> str:
+    """Validate strict NXH + 7-digit patient barcode format (exact length 10)."""
+    if raw_barcode is None or not isinstance(raw_barcode, str):
+        raise BadRequestException("Barcode number is required.")
+    cleaned = raw_barcode.strip()
+    if not cleaned:
+        raise BadRequestException("Barcode number cannot be blank.")
+    if not _STRICT_NXH_PATTERN.fullmatch(cleaned):
+        raise BadRequestException(
+            "Invalid barcode format. Expected 'NXH' followed by exactly 7 digits (e.g. NXH0000125)."
+        )
+    return cleaned
 
 
 def format_patient_barcode(patient_id: int) -> str:

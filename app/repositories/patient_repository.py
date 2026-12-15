@@ -156,12 +156,19 @@ class PatientRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_barcode(self, barcode_number: str, hospital_id: int | None = None) -> Patient | None:
-        result = await self.db.execute(
-            self._base_query(hospital_id=hospital_id)
-            .options(selectinload(Patient.hospital))
-            .where(func.upper(Patient.barcode_number) == barcode_number.strip().upper())
-        )
+    async def get_by_barcode(
+        self,
+        barcode_number: str,
+        hospital_id: int | None = None,
+        *,
+        exact: bool = False,
+    ) -> Patient | None:
+        query = self._base_query(hospital_id=hospital_id).options(selectinload(Patient.hospital))
+        if exact:
+            query = query.where(Patient.barcode_number == barcode_number)
+        else:
+            query = query.where(func.upper(Patient.barcode_number) == barcode_number.strip().upper())
+        result = await self.db.execute(query)
         return result.scalar_one_or_none()
 
     async def get_barcode_admission_context(self, patient: Patient) -> dict:

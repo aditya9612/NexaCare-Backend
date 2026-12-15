@@ -82,20 +82,32 @@ def send_batch_template_task(
     batch_id: str,
     hospital_id: int | None,
     patient_ids: list[int],
-    template_name: str,
-    language: str,
-    variables: dict[str, Any],
+    template_name: str | None = None,
+    language: str = "en",
+    variables: dict[str, Any] | None = None,
+    template_id: int | None = None,
 ):
-    run_celery_async(_send_batch_template(batch_id, hospital_id, patient_ids, template_name, language, variables))
+    run_celery_async(
+        _send_batch_template(
+            batch_id,
+            hospital_id,
+            patient_ids,
+            template_name,
+            language,
+            variables or {},
+            template_id,
+        )
+    )
 
 
 async def _send_batch_template(
     batch_id: str,
     hospital_id: int | None,
     patient_ids: list[int],
-    template_name: str,
+    template_name: str | None,
     language: str,
     variables: dict[str, Any],
+    template_id: int | None = None,
 ) -> None:
     from app.services.email_service import EmailService
 
@@ -107,7 +119,12 @@ async def _send_batch_template(
                 batch.status = "PROCESSING"
                 await db.flush()
 
-            template = await service.repo.get_template_by_name(template_name, hospital_id, language)
+            template = await service._resolve_template(
+                hospital_id=hospital_id,
+                template_id=template_id,
+                template_name=template_name,
+                language=language,
+            )
 
             results = []
             sent_count = 0
@@ -122,6 +139,7 @@ async def _send_batch_template(
                     template=template,
                     template_name=template_name,
                     raw_variables=variables,
+                    template_id=template_id,
                 )
                 results.append(res)
                 if res.status == "SENT":

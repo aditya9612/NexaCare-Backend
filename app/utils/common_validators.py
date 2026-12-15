@@ -64,6 +64,21 @@ def validate_mobile(v: Optional[str], field_name: str = "Phone number") -> Optio
     return f"+91{raw_num}"
 
 
+def validate_lowercase_email(v: Optional[str], field_name: str = "Email") -> Optional[str]:
+    """Reject email values that contain uppercase letters."""
+    if v is None or not isinstance(v, str):
+        return v
+
+    stripped = v.strip()
+    if not stripped:
+        return stripped
+
+    if any(c.isupper() for c in stripped):
+        raise ValueError(f"{field_name} must be in lowercase only (uppercase letters are not allowed)")
+
+    return stripped
+
+
 
 
 def validate_password(v: str) -> str:

@@ -6,6 +6,7 @@ from pydantic import Field, field_validator, model_validator
 from app.schemas.common_schema import BaseSchema, PaginatedResponse
 from app.schemas.department_schema import DepartmentResponse
 from app.schemas.rbac_schema import RoleResponse
+from app.schemas.staff_schema import StaffScheduleResponse
 
 
 class NurseCreate(BaseSchema):
@@ -71,6 +72,7 @@ class NurseResponse(BaseSchema):
 
 
 class NurseDetailResponse(NurseResponse):
+    nurse_id: int | None = None
     hospital_id: int | None = None
     staff_id: int | None = None
     staff_code: str | None = None
@@ -84,12 +86,13 @@ class NurseDetailResponse(NurseResponse):
     date_of_birth: date | None = None
     address: str | None = None
     profile_image: str | None = None
+    deleted_at: datetime | None = None
 
     department: DepartmentResponse | None = None
     role: RoleResponse | None = None
 
 
-NurseListResponse = PaginatedResponse[NurseResponse]
+NurseListResponse = PaginatedResponse[NurseDetailResponse]
 
 
 class NurseShiftCreate(BaseSchema):
@@ -152,6 +155,10 @@ class NurseShiftResponse(BaseSchema):
     end_time: time
     status: str
     notes: str | None
+    staff_id: int | None = None
+    staff_schedule_id: int | None = None
+    day_of_week: int | None = None
+    source: str = "nurse_shift"
     created_at: datetime
     updated_at: datetime
 
@@ -166,6 +173,11 @@ class NurseShiftDetailsResponse(BaseSchema):
     end_time: time
     status: str
     notes: str | None
+    staff_id: int | None = None
+    staff_schedule_id: int | None = None
+    day_of_week: int | None = None
+    source: str = "nurse_shift"
+    staff_schedules: list[StaffScheduleResponse] = Field(default_factory=list)
 
 
 class NurseAttendanceCreate(BaseSchema):
@@ -235,13 +247,28 @@ class PatientHandoverItemResponse(BaseSchema):
 
 
 class NurseHandoverNoteCreate(BaseSchema):
-    shift_id: int = Field(..., description="Linked shift ID", gt=0)
+    staff_schedule_id: int | None = Field(
+        None,
+        description="Created Staff Duty Schedule ID from Staff Module (staff_schedules.id)",
+        gt=0,
+    )
+    shift_id: int | None = Field(
+        None,
+        description="Optional legacy NurseShift ID (deprecated; use staff_schedule_id)",
+        gt=0,
+    )
     handover_date: date = Field(..., description="Date of the handover")
     summary: str = Field(..., description="Summary of the shift handover", min_length=1)
     notes: str | None = Field(None, description="Additional notes")
     patient_handovers: list[PatientHandoverItemCreate] = Field(
         default_factory=list, description="List of patient-specific handovers"
     )
+
+    @model_validator(mode="after")
+    def validate_schedule_reference(self) -> "NurseHandoverNoteCreate":
+        if self.staff_schedule_id is None and self.shift_id is None:
+            raise ValueError("staff_schedule_id is required")
+        return self
 
     @field_validator("summary")
     @classmethod
@@ -260,6 +287,7 @@ class NurseHandoverNoteCreate(BaseSchema):
 
 
 class NurseHandoverNoteUpdate(BaseSchema):
+    staff_schedule_id: int | None = Field(None, gt=0)
     shift_id: int | None = Field(None, gt=0)
     handover_date: date | None = None
     summary: str | None = Field(None, min_length=1)
@@ -294,6 +322,9 @@ class NurseHandoverNoteResponse(BaseSchema):
     patient_id: int | None = None
     patient_name: str | None = None
     pending_tasks: str | None = None
+    staff_id: int | None = None
+    staff_schedule_id: int | None = None
+    staff_schedule: StaffScheduleResponse | None = None
     shift_id: int | None = None
     handover_date: date
     summary: str
@@ -309,9 +340,17 @@ class NurseHandoverNoteResponse(BaseSchema):
         import json
 
         if not isinstance(data, dict):
+            inst_dict = getattr(data, "__dict__", None)
+            if isinstance(inst_dict, dict) and "_sa_instance_state" in inst_dict:
+                sched_obj = inst_dict.get("staff_schedule")
+            else:
+                sched_obj = getattr(data, "staff_schedule", None)
             d = {
                 "handover_id": getattr(data, "handover_id", getattr(data, "id", None)),
                 "outgoing_nurse_id": getattr(data, "outgoing_nurse_id", getattr(data, "nurse_id", None)),
+                "staff_id": getattr(data, "staff_id", getattr(sched_obj, "staff_id", None) if sched_obj else None),
+                "staff_schedule_id": getattr(data, "staff_schedule_id", None),
+                "staff_schedule": sched_obj,
                 "shift_id": getattr(data, "shift_id", None),
                 "handover_date": getattr(data, "handover_date", None),
                 "summary": getattr(data, "summary", None),
@@ -438,6 +477,14 @@ class NurseAssignedPatientStatusResponse(BaseSchema):
     patient_code: str
     first_name: str
     last_name: str
+    status: str = Field(
+        default="active",
+        description="Effective patient status in nurse view ('active' or 'inactive')",
+    )
+    is_active: bool = Field(
+        default=True,
+        description="Whether the patient is active and not discharged",
+    )
     patient_status: str = Field(
         ..., description="Clinical status of the assigned patient (Critical, Stable, Discharged)"
     )
@@ -622,6 +669,10 @@ class PatientVitalUpdate(BaseSchema):
 
 class NurseTaskResponse(BaseSchema):
     id: int
+    nurse_id: int | None = None
+    staff_id: int | None = None
+    staff_schedule_id: int | None = None
+    staff_schedule: StaffScheduleResponse | None = None
     title: str
     description: str | None
     patient_id: int
@@ -630,6 +681,32 @@ class NurseTaskResponse(BaseSchema):
     status: str
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_task_staff_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            inst_dict = getattr(data, "__dict__", None)
+            if isinstance(inst_dict, dict) and "_sa_instance_state" in inst_dict:
+                sched_obj = inst_dict.get("staff_schedule")
+            else:
+                sched_obj = getattr(data, "staff_schedule", None)
+            return {
+                "id": getattr(data, "id", None),
+                "nurse_id": getattr(data, "nurse_id", None),
+                "staff_id": getattr(data, "staff_id", getattr(sched_obj, "staff_id", None) if sched_obj else None),
+                "staff_schedule_id": getattr(data, "staff_schedule_id", None),
+                "staff_schedule": sched_obj,
+                "title": getattr(data, "title", None),
+                "description": getattr(data, "description", None),
+                "patient_id": getattr(data, "patient_id", None),
+                "due_date": getattr(data, "due_date", None),
+                "priority": getattr(data, "priority", None),
+                "status": getattr(data, "status", None),
+                "created_at": getattr(data, "created_at", None),
+                "updated_at": getattr(data, "updated_at", None),
+            }
+        return data
 
 
 class NurseTaskListWithCountsResponse(BaseSchema):
@@ -687,6 +764,9 @@ class NurseTaskStatusUpdate(BaseSchema):
     priority: Literal["Low", "Medium", "High"] | None = Field("Medium", description="Task priority")
     status: Literal["Pending", "Completed", "Delayed"] | None = Field(
         None, description="Task status (Pending, Completed, or Delayed)"
+    )
+    staff_schedule_id: int | None = Field(
+        None, description="Optional Staff Duty Schedule ID from Staff Module (staff_schedules.id)", gt=0
     )
 
 
@@ -860,13 +940,19 @@ class NurseDashboardResponse(BaseSchema):
     pending_medications: int
     critical_patients: int
     doctor_instructions: int
+    total_beds: int = 0
     occupied_beds: int
     available_beds: int
+    reserved_beds: int = 0
+    maintenance_beds: int = 0
     upcoming_medications: list[UpcomingMedicationResponse] = []
     critical_alerts: list[CriticalAlertResponse] = []
     recent_activities: list[RecentActivityResponse] = []
     assigned_patients_list: list[NurseAssignedPatientStatusResponse] = []
     shift_details: list[NurseShiftResponse] = []
+    staff_id: int | None = None
+    staff_code: str | None = None
+    staff_schedules: list[StaffScheduleResponse] = []
     alerts: list[CriticalAlertResponse] = []
 
 
@@ -889,6 +975,11 @@ class NurseTaskCreate(BaseSchema):
     patient_id: int
     due_date: date = Field(..., description="Task due date (must be present or future date)")
     priority: Literal["Low", "Medium", "High"] = "Medium"
+    staff_schedule_id: int | None = Field(
+        None,
+        description="Optional Staff Duty Schedule ID from Staff Module (staff_schedules.id)",
+        gt=0,
+    )
 
 
 class NursePatientAssignmentCreate(BaseSchema):

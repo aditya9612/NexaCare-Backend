@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 import math
 from typing import Any, Generic, Sequence, TypeVar
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from app.core.constants import (
     EmailCampaignStatus,
@@ -17,11 +17,69 @@ S = TypeVar("S")
 
 # --- Request Schemas ---
 
+class CreateEmailTemplateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100, description="Template name/code (e.g. welcome)")
+    subject: str = Field(..., min_length=1, max_length=255, description="Email subject (supports {variable} placeholders)")
+    body_html: str = Field(..., min_length=1, description="HTML body (supports {variable} placeholders)")
+    body_text: str | None = Field(default=None, description="Optional plain text body")
+    language: str = Field(default="en", min_length=2, max_length=20, description="Language code")
+    variables: list[str] | None = Field(default=None, description="Optional list of custom placeholder names")
+    category: str | None = Field(default=None, max_length=50, description="Optional template category")
+    is_active: bool = Field(default=True, description="Whether template is active")
+
+    @field_validator("name", "subject", "body_html", "language")
+    @classmethod
+    def validate_required_non_blank(cls, v: str, info) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError(f"{info.field_name} cannot be blank")
+        return cleaned
+
+    @field_validator("body_text", "category")
+    @classmethod
+    def clean_optional_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+    @field_validator("variables")
+    @classmethod
+    def clean_variables(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        seen: set[str] = set()
+        cleaned_vars: list[str] = []
+        for item in v:
+            key = str(item).strip()
+            if key and key not in seen:
+                seen.add(key)
+                cleaned_vars.append(key)
+        return cleaned_vars
+
+
 class SendTemplateEmailRequest(BaseModel):
-    patient_ids: list[int] = Field(..., min_items=1, description="List of patient IDs")
-    template_name: str = Field(..., description="Name or code of template e.g. EMLT-2")
+    patient_ids: list[int] = Field(..., min_length=1, description="List of patient IDs")
+    template_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="Template ID returned by POST /api/v1/email/templates",
+    )
+    template_name: str | None = Field(
+        default=None,
+        description="Name or code of template (optional if template_id is provided)",
+    )
     language: str = Field(default="en", description="Language code")
     variables: dict[str, Any] = Field(default_factory=dict, description="Custom template variables")
+
+    @model_validator(mode="after")
+    def validate_template_selector(self) -> "SendTemplateEmailRequest":
+        if self.template_name is not None:
+            cleaned_name = self.template_name.strip()
+            self.template_name = cleaned_name or None
+        if self.template_id is None and self.template_name is None:
+            raise ValueError("Either template_id or template_name is required")
+        return self
 
 
 class SendMediaEmailRequest(BaseModel):

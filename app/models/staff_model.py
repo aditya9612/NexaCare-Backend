@@ -37,3 +37,5 @@ class StaffSchedule(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     staff = relationship("Staff", back_populates="schedules")
+    handover_notes = relationship("NurseHandoverNote", back_populates="staff_schedule")
+    tasks = relationship("NurseTask", back_populates="staff_schedule")

@@ -334,6 +334,11 @@ class PatientService:
 
         from app.services.referrer_service import ReferrerService
 
+        if hospital_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(self.db).enforce_patient_limit(hospital_id)
+
         referred_by_id = await ReferrerService(self.db).resolve_for_patient(
             hospital_id,
             referred_by_id=data.referred_by_id,
@@ -1283,6 +1288,60 @@ class PatientService:
             assigned_doctor=adm_model.assigned_doctor if adm_model else None,
             admission_status=adm_model.admission_status if adm_model else None,
             admission=adm_model,
+        )
+
+    async def scan_barcode(
+        self,
+        barcode: str | None,
+        current_user=None,
+        hospital_id: int | None = None,
+    ):
+        """Validate strict NXH barcode, enforce tenant/RBAC isolation, and return patient + bed details."""
+        from app.schemas.patient_schema import PatientScanBarcodeResponse
+        from app.utils.barcode_utils import validate_strict_nxh_barcode
+
+        validated_barcode = validate_strict_nxh_barcode(barcode)
+        resolved_hospital_id = self._resolve_tenant_hospital_id(current_user, hospital_id)
+
+        patient = await self.repo.get_by_barcode(
+            validated_barcode,
+            hospital_id=resolved_hospital_id,
+            exact=True,
+        )
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
+        if allowed_patient_ids is not None and patient.id not in allowed_patient_ids:
+            raise NotFoundException("Patient not found")
+
+        adm_ctx = await self.repo.get_barcode_admission_context(patient)
+        adm_dict = adm_ctx.get("admission")
+
+        mobile = patient.phone if self._is_authorized_for_mobile(current_user) else None
+        full_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip()
+
+        await self.audit_repo.create(
+            "barcode_scan",
+            "patients",
+            user_id=getattr(current_user, "id", None),
+            resource_id=str(patient.id),
+        )
+
+        return PatientScanBarcodeResponse(
+            patient_id=patient.id,
+            patient_code=patient.patient_code,
+            uhid=patient.patient_code,
+            barcode_number=patient.barcode_number or validated_barcode,
+            full_name=full_name,
+            mobile=mobile,
+            hospital_id=patient.hospital_id,
+            status=patient.status,
+            admission_status=str(adm_ctx["current_admission_status"]).lower(),
+            department=adm_dict.get("department") if adm_dict else None,
+            ward=adm_dict.get("ward_name") if adm_dict else None,
+            floor=adm_dict.get("floor_name") if adm_dict else None,
+            bed_number=adm_dict.get("bed_number") if adm_dict else None,
         )
 
     async def get_barcode_png(

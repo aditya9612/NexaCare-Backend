@@ -53,10 +53,6 @@ class IcuTelemetryService:
         if existing:
             raise ConflictException("Device serial already registered")
 
-        active_on_bed = await self.device_repo.get_active_for_bed(data.bed_id)
-        if active_on_bed:
-            raise ConflictException("An active device is already registered for this bed")
-
         api_key = generate_device_api_key()
         device = IcuDevice(
             bed_id=data.bed_id,
@@ -104,12 +100,6 @@ class IcuTelemetryService:
             bed = await self.bed_repo.get_bed_by_id(updates["bed_id"], hospital_id=hospital_id, load_patient=False)
             if not bed:
                 raise NotFoundException("Bed not found")
-            if device.is_active:
-                active_on_bed = await self.device_repo.get_active_for_bed(
-                    updates["bed_id"], exclude_device_id=device.id
-                )
-                if active_on_bed:
-                    raise ConflictException("An active device is already registered for this bed")
 
         for key, value in updates.items():
             setattr(device, key, value)
@@ -137,13 +127,6 @@ class IcuTelemetryService:
         if device.is_active == is_active:
             state = "active" if is_active else "inactive"
             raise BadRequestException(f"Device is already {state}")
-
-        if is_active:
-            active_on_bed = await self.device_repo.get_active_for_bed(
-                device.bed_id, exclude_device_id=device.id
-            )
-            if active_on_bed:
-                raise ConflictException("An active device is already registered for this bed")
 
         device.is_active = is_active
         device = await self.device_repo.save(device)

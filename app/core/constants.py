@@ -447,3 +447,33 @@ class EmailMessageType(str, Enum):
     IMAGE = "IMAGE"
     ATTACHMENT = "ATTACHMENT"
 
+
+class BillingCycle(str, Enum):
+    MONTHLY = "MONTHLY"
+    QUARTERLY = "QUARTERLY"
+    YEARLY = "YEARLY"
+
+
+class SubscriptionStatus(str, Enum):
+    TRIALING = "TRIALING"
+    ACTIVE = "ACTIVE"
+    PAST_DUE = "PAST_DUE"
+    EXPIRED = "EXPIRED"
+    CANCELLED = "CANCELLED"
+    SUSPENDED = "SUSPENDED"
+
+
+class SubscriptionPaymentStatus(str, Enum):
+    PENDING = "PENDING"
+    SUCCESS = "SUCCESS"
+    FAILED = "FAILED"
+    REFUNDED = "REFUNDED"
+
+
+class SubscriptionPaymentGateway(str, Enum):
+    RAZORPAY = "RAZORPAY"
+    MANUAL = "MANUAL"
+    BANK_TRANSFER = "BANK_TRANSFER"
+    CASH = "CASH"
+    CHEQUE = "CHEQUE"
+

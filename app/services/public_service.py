@@ -349,6 +349,10 @@ class PublicService:
             if existing_full_name == entered_name.lower():
                 patient = existing_by_phone
             else:
+                if effective_hospital_id is not None:
+                    from app.services.subscription_service import SubscriptionService
+
+                    await SubscriptionService(self.db).enforce_patient_limit(effective_hospital_id)
                 patient = Patient(
                     hospital_id=effective_hospital_id,
                     patient_code=generate_mrn(),
@@ -361,6 +365,10 @@ class PublicService:
                 )
                 patient = await self.patient_repo.create(patient)
         else:
+            if effective_hospital_id is not None:
+                from app.services.subscription_service import SubscriptionService
+
+                await SubscriptionService(self.db).enforce_patient_limit(effective_hospital_id)
             patient = Patient(
                 hospital_id=effective_hospital_id,
                 patient_code=generate_mrn(),

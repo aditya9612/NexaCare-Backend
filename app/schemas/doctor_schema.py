@@ -35,17 +35,10 @@ def validate_specialization_value(v: str | None) -> str | None:
     v = v.strip()
     if not v or v.lower() == "null" or v.lower() == "string":
         raise ValueError("Specialization cannot be blank, 'null', or 'string'")
-        
-    if not re.match(r"^[a-zA-Z\s\-/]+$", v):
-        raise ValueError("Specialization must contain only letters, spaces, hyphens, or slashes")
-        
-    words = re.findall(r"[a-zA-Z]+", v)
-    for w in words:
-        is_title = w[0].isupper() and (len(w) == 1 or w[1:].islower())
-        is_acronym = w.isupper() and len(w) <= 4
-        if not (is_title or is_acronym):
-            raise ValueError("Specialization must be properly formatted in Title Case or as a standard abbreviation (e.g., 'Cardiology', 'ENT')")
-            
+
+    if len(v) > 100:
+        raise ValueError("Specialization must not exceed 100 characters")
+
     return v
 
 

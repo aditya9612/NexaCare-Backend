@@ -28,6 +28,8 @@ from app.schemas.patient_schema import (
     PatientDocumentCreate,
     PatientListResponse,
     PatientBarcodeScanResponse,
+    PatientScanBarcodeRequest,
+    PatientScanBarcodeResponse,
 )
 from app.schemas.referrer_schema import ReferrerInlineCreate
 from app.schemas.clinical_record_schema import ClinicalRecordResponse
@@ -388,6 +390,22 @@ async def export_patients(
             media_type=media_type,
             headers={"Content-Disposition": "attachment; filename=patients_export.pdf"}
         )
+
+
+@router.post("/scan-barcode", response_model=APIResponse[PatientScanBarcodeResponse])
+async def scan_patient_barcode(
+    payload: PatientScanBarcodeRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    data = await PatientService(db).scan_barcode(
+        payload.barcode,
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+    )
+    return APIResponse(message="Patient found successfully", data=data)
 
 
 @router.get("/barcode/{barcode_number}", response_model=APIResponse[PatientBarcodeScanResponse])

@@ -162,8 +162,8 @@ class StaffService:
         staff = Staff(hospital_id=hospital_id, **data_dict)
         staff = await self.repo.create(staff)
 
-        # If staff member is a Nurse, create linked Nurse profile
-        if is_nurse and nurse_license:
+        # If staff member is a Nurse, always create linked Nurse profile
+        if is_nurse:
             nurse_code = generate_nurse_code()
             while await self.nurse_repo.get_by_code(nurse_code):
                 nurse_code = generate_nurse_code()
@@ -172,7 +172,7 @@ class StaffService:
                 nurse_code=nurse_code,
                 user_id=user.id,
                 hospital_id=hospital_id,
-                license_number=nurse_license,
+                license_number=nurse_license or f"PEND-{nurse_code}",
                 department_id=data.department_id,
                 shift=nurse_shift,
             )
@@ -330,25 +330,52 @@ class StaffService:
         nurse_license = update_dict.pop("license_number", None)
         nurse_shift = update_dict.pop("shift", None)
 
-        # Sync with Nurse record if this staff member is a nurse
+        # Sync with User & Nurse record if applicable
+        user = await self.db.scalar(
+            select(User).where(func.lower(User.email) == staff.email.lower())
+        )
+        if user:
+            if data.full_name is not None:
+                user.full_name = data.full_name
+            if data.phone is not None:
+                user.phone = data.phone
+            if data.email is not None:
+                user.email = data.email.strip().lower()
+            if data.status is not None:
+                status_val = data.status.value if isinstance(data.status, Enum) else data.status
+                user.is_active = bool(status_val == 1)
+
         effective_role = data.role_name or staff.role_name
-        if effective_role == "Nurse":
-            user = await self.db.scalar(
-                select(User).where(func.lower(User.email) == staff.email.lower())
-            )
-            if user:
-                nurse = await self.nurse_repo.get_by_user_id(user.id)
-                if nurse:
-                    if nurse_license and nurse_license != nurse.license_number:
-                        existing_lic = await self.nurse_repo.get_by_license(nurse_license)
-                        if existing_lic and existing_lic.id != nurse.id:
-                            raise ConflictException("License number already registered")
-                        nurse.license_number = nurse_license
-                    if nurse_shift is not None:
-                        nurse.shift = nurse_shift
-                    if data.department_id is not None:
-                        nurse.department_id = data.department_id
-                    await self.nurse_repo.update(nurse)
+        if effective_role == "Nurse" and user:
+            nurse = await self.nurse_repo.get_by_user_id(user.id)
+            if nurse:
+                if nurse_license and nurse_license != nurse.license_number:
+                    existing_lic = await self.nurse_repo.get_by_license(nurse_license)
+                    if existing_lic and existing_lic.id != nurse.id:
+                        raise ConflictException("License number already registered")
+                    nurse.license_number = nurse_license
+                if nurse_shift is not None:
+                    nurse.shift = nurse_shift
+                if data.department_id is not None:
+                    nurse.department_id = data.department_id
+                await self.nurse_repo.update(nurse)
+            else:
+                if nurse_license:
+                    existing_lic = await self.nurse_repo.get_by_license(nurse_license)
+                    if existing_lic:
+                        raise ConflictException("License number already registered")
+                nurse_code = generate_nurse_code()
+                while await self.nurse_repo.get_by_code(nurse_code):
+                    nurse_code = generate_nurse_code()
+                nurse = Nurse(
+                    nurse_code=nurse_code,
+                    user_id=user.id,
+                    hospital_id=effective_hospital_id,
+                    license_number=nurse_license or f"PEND-{nurse_code}",
+                    department_id=data.department_id if data.department_id is not None else staff.department_id,
+                    shift=nurse_shift,
+                )
+                await self.nurse_repo.create(nurse)
 
         for key, value in update_dict.items():
             if isinstance(value, Enum):
@@ -378,6 +405,14 @@ class StaffService:
             
         staff.status = status
         await self.repo.update(staff)
+
+        if staff.email:
+            linked_user = await self.db.scalar(
+                select(User).where(func.lower(User.email) == staff.email.lower())
+            )
+            if linked_user:
+                linked_user.is_active = bool(status == 1)
+                await self.db.flush()
         
         # Eager-load relations
         staff = await self.repo.get_by_id(staff_id, hospital_id=target_hospital_id)

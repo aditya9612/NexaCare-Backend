@@ -16,6 +16,7 @@ from app.models.bed_allocation_model import Bed
 from app.repositories.nurse_communication_repository import NurseCommunicationRepository
 from app.schemas.nurse_communication_schema import (
     PatientUpdateCreate,
+    PatientUpdateUpdate,
     PatientUpdateResponse,
     EmergencyAlertCreate,
     EmergencyAlertUpdate,
@@ -196,6 +197,66 @@ class NurseCommunicationService:
             )
         return results
 
+    async def update_patient_update(
+        self,
+        update_id: int,
+        data: PatientUpdateUpdate,
+        current_user: User,
+    ) -> PatientUpdateResponse:
+        patient_update = await self.repo.get_patient_update(update_id)
+        if not patient_update:
+            raise NotFoundException("Patient update not found")
+
+        patient = await self.db.get(Patient, patient_update.patient_id)
+        role_name = current_user.role.name if current_user.role else None
+        if role_name != UserRole.SUPER_ADMIN:
+            user_hosp_id = getattr(current_user, "hospital_id", None)
+            pat_hosp_id = getattr(patient, "hospital_id", None) if patient else None
+            if user_hosp_id is not None and pat_hosp_id is not None and user_hosp_id != pat_hosp_id:
+                raise ForbiddenException("Access denied: cross-tenant access is prohibited")
+
+        if role_name in UserRole.ADMIN_ROLES:
+            pass
+        elif role_name == UserRole.NURSE:
+            nurse = await self._get_nurse_by_user_id(current_user.id)
+            if patient_update.nurse_id != nurse.id:
+                raise ForbiddenException("You can only modify patient updates recorded by you")
+        else:
+            raise ForbiddenException("Requires Nurse or Admin permissions")
+
+        updates = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
+        if not updates:
+            raise BadRequestException("No valid fields provided for update")
+
+        for field, value in updates.items():
+            setattr(patient_update, field, value)
+
+        patient_update = await self.repo.update_patient_update(patient_update)
+
+        from app.repositories.audit_repository import AuditRepository
+        await AuditRepository(self.db).create(
+            action="update",
+            resource="patient_updates",
+            user_id=current_user.id,
+            resource_id=str(patient_update.id),
+            hospital_id=getattr(patient, "hospital_id", None) if patient else None,
+        )
+
+        nurse_name = (
+            patient_update.nurse.user.full_name
+            if patient_update.nurse and patient_update.nurse.user
+            else "Nurse"
+        )
+        return PatientUpdateResponse(
+            update_id=patient_update.id,
+            patient_id=patient_update.patient_id,
+            nurse_name=nurse_name,
+            update_type=patient_update.update_type,
+            message=patient_update.message,
+            severity=patient_update.severity,
+            created_at=patient_update.created_at,
+        )
+
     async def list_patient_updates(
         self,
         user: User,
@@ -238,6 +299,66 @@ class NurseCommunicationService:
                 )
             )
         return results
+
+    async def update_patient_update(
+        self,
+        update_id: int,
+        data: PatientUpdateUpdate,
+        current_user: User,
+    ) -> PatientUpdateResponse:
+        patient_update = await self.repo.get_patient_update(update_id)
+        if not patient_update:
+            raise NotFoundException("Patient update not found")
+
+        patient = await self.db.get(Patient, patient_update.patient_id)
+        role_name = current_user.role.name if current_user.role else None
+        if role_name != UserRole.SUPER_ADMIN:
+            user_hosp_id = getattr(current_user, "hospital_id", None)
+            pat_hosp_id = getattr(patient, "hospital_id", None) if patient else None
+            if user_hosp_id is not None and pat_hosp_id is not None and user_hosp_id != pat_hosp_id:
+                raise ForbiddenException("Access denied: cross-tenant access is prohibited")
+
+        if role_name in UserRole.ADMIN_ROLES:
+            pass
+        elif role_name == UserRole.NURSE:
+            nurse = await self._get_nurse_by_user_id(current_user.id)
+            if patient_update.nurse_id != nurse.id:
+                raise ForbiddenException("You can only modify patient updates recorded by you")
+        else:
+            raise ForbiddenException("Requires Nurse or Admin permissions")
+
+        updates = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
+        if not updates:
+            raise BadRequestException("No valid fields provided for update")
+
+        for field, value in updates.items():
+            setattr(patient_update, field, value)
+
+        patient_update = await self.repo.update_patient_update(patient_update)
+
+        from app.repositories.audit_repository import AuditRepository
+        await AuditRepository(self.db).create(
+            action="update",
+            resource="patient_updates",
+            user_id=current_user.id,
+            resource_id=str(patient_update.id),
+            hospital_id=getattr(patient, "hospital_id", None) if patient else None,
+        )
+
+        nurse_name = (
+            patient_update.nurse.user.full_name
+            if patient_update.nurse and patient_update.nurse.user
+            else "Nurse"
+        )
+        return PatientUpdateResponse(
+            update_id=patient_update.id,
+            patient_id=patient_update.patient_id,
+            nurse_name=nurse_name,
+            update_type=patient_update.update_type,
+            message=patient_update.message,
+            severity=patient_update.severity,
+            created_at=patient_update.created_at,
+        )
 
     async def _build_alert_response(self, alert: EmergencyAlert) -> EmergencyAlertResponse:
         from unittest.mock import AsyncMock

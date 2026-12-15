@@ -1,7 +1,7 @@
 from typing import List, Optional
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, Header, UploadFile, Query, Form, Request, HTTPException
+from fastapi import APIRouter, Depends, File, Header, Path, UploadFile, Query, Form, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
@@ -480,6 +480,30 @@ async def get_patient_id_card(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'{disposition}; filename="patient_id_card_{barcode_val}.pdf"'},
+    )
+
+
+@router.get("/{patient_id}/pdf")
+async def download_patient_registration_pdf(
+    db: DbSession,
+    current_user: CurrentUser,
+    patient_id: int = Path(..., gt=0, description="Saved patient ID"),
+    download: bool = Query(True, description="Set true to download as attachment"),
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    from fastapi.responses import Response
+
+    pdf_bytes, filename = await PatientService(db).generate_patient_registration_pdf(
+        patient_id,
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+    )
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
     )
 
 

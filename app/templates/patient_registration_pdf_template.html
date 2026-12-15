@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Patient Registration</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 12mm 12mm 14mm 12mm;
+    }
+
+    body {
+      font-family: 'Helvetica Neue', Helvetica, Arial, 'DejaVuSans', sans-serif;
+      font-size: 9pt;
+      line-height: 1.38;
+      color: #0f172a;
+      margin: 0;
+      padding: 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .header-table {
+      border-bottom: 2px solid #1d4ed8;
+      margin-bottom: 10px;
+    }
+
+    .header-left {
+      vertical-align: middle;
+      padding-bottom: 8px;
+      width: 65%;
+    }
+
+    .header-right {
+      vertical-align: middle;
+      text-align: right;
+      padding-bottom: 8px;
+      width: 35%;
+    }
+
+    .logo-img {
+      max-height: 44px;
+      max-width: 130px;
+    }
+
+    .nabh-img {
+      max-height: 42px;
+      max-width: 90px;
+      margin-left: 8px;
+    }
+
+    .hospital-title {
+      font-size: 14pt;
+      font-weight: bold;
+      color: #1e3a8a;
+    }
+
+    .hospital-sub {
+      font-size: 8pt;
+      color: #475569;
+      margin-top: 2px;
+    }
+
+    .doc-title {
+      font-size: 12.5pt;
+      font-weight: bold;
+      color: #0f172a;
+    }
+
+    .doc-meta {
+      font-size: 8pt;
+      color: #475569;
+      margin-top: 3px;
+    }
+
+    .id-banner {
+      border: 1.5px solid #2563eb;
+      background-color: #f8fafc;
+      margin-bottom: 10px;
+    }
+
+    .id-banner td {
+      padding: 8px 10px;
+      vertical-align: middle;
+    }
+
+    .uhid-value {
+      font-size: 11.5pt;
+      font-weight: bold;
+      color: #1d4ed8;
+    }
+
+    .patient-name {
+      font-size: 13pt;
+      font-weight: bold;
+      color: #0f172a;
+      margin-bottom: 4px;
+    }
+
+    .status-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      font-size: 8pt;
+      font-weight: bold;
+      color: #166534;
+      background-color: #dcfce7;
+      border: 1px solid #86efac;
+    }
+
+    .section-title {
+      background-color: #e2e8f0;
+      color: #1e293b;
+      font-size: 9.5pt;
+      font-weight: bold;
+      padding: 5px 8px;
+      border-left: 3.5px solid #1d4ed8;
+      margin-top: 8px;
+      margin-bottom: 0;
+    }
+
+    .detail-table {
+      border: 1px solid #cbd5e1;
+      margin-bottom: 8px;
+    }
+
+    .detail-table td {
+      border: 1px solid #e2e8f0;
+      padding: 5px 8px;
+      vertical-align: top;
+      width: 25%;
+    }
+
+    .lbl {
+      font-size: 7.8pt;
+      color: #64748b;
+      font-weight: bold;
+      text-transform: uppercase;
+    }
+
+    .val {
+      font-size: 9pt;
+      color: #0f172a;
+      margin-top: 1px;
+      word-wrap: break-word;
+    }
+
+    .codes-table {
+      border: 1px solid #cbd5e1;
+      background-color: #ffffff;
+      margin-bottom: 10px;
+    }
+
+    .codes-table td {
+      padding: 8px 10px;
+      text-align: center;
+      vertical-align: middle;
+    }
+
+    .barcode-img {
+      max-height: 54px;
+      max-width: 240px;
+    }
+
+    .qr-img {
+      width: 92px;
+      height: 92px;
+    }
+
+    .code-caption {
+      font-size: 7.5pt;
+      color: #64748b;
+      margin-top: 3px;
+    }
+
+    .footer-table {
+      margin-top: 12px;
+      border-top: 1px solid #cbd5e1;
+      padding-top: 6px;
+      font-size: 7.8pt;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <table class="header-table">
+    <tr>
+      <td class="header-left">
+        <table>
+          <tr>
+            {% if hospital_logo %}
+            <td style="width: 1%; padding-right: 10px; vertical-align: middle;">
+              <img src="{{ hospital_logo }}" alt="Hospital Logo" class="logo-img">
+            </td>
+            {% endif %}
+            <td style="vertical-align: middle;">
+              <div class="hospital-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
+              {% if hospital_contact %}
+              <div class="hospital-sub">{{ hospital_contact }}</div>
+              {% endif %}
+            </td>
+          </tr>
+        </table>
+      </td>
+      <td class="header-right">
+        <div class="doc-title">PATIENT REGISTRATION RECORD</div>
+        <div class="doc-meta">Generated: {{ downloaded_at }}</div>
+        {% if is_nabh_accredited and accreditation_logo_data_uri %}
+        <div style="margin-top: 4px;">
+          <img src="{{ accreditation_logo_data_uri }}" alt="NABH" class="nabh-img">
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  <table class="id-banner">
+    <tr>
+      <td style="width: 65%;">
+        <div class="patient-name">{{ patient_name }}</div>
+        <div>
+          <span class="lbl">Patient ID / UHID:</span>
+          <span class="uhid-value">{{ patient_code }}</span>
+          &nbsp;&nbsp;|&nbsp;&nbsp;
+          <span class="lbl">Record ID:</span> <strong>#{{ patient_id }}</strong>
+        </div>
+        <div style="margin-top: 3px;">
+          <span class="lbl">Registration Date:</span> <strong>{{ registration_date_display }}</strong>
+          &nbsp;&nbsp;|&nbsp;&nbsp;
+          <span class="lbl">Status:</span> <span class="status-badge">{{ status_display }}</span>
+        </div>
+      </td>
+      <td style="width: 35%; text-align: right;">
+        {% if qr_data_uri %}
+        <img src="{{ qr_data_uri }}" alt="Patient QR Code" class="qr-img">
+        <div class="code-caption">Scan QR ({{ patient_code }})</div>
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  {% if barcode_data_uri %}
+  <table class="codes-table">
+    <tr>
+      <td>
+        <img src="{{ barcode_data_uri }}" alt="Patient Code 128 Barcode" class="barcode-img">
+        <div class="code-caption">Barcode ID: {{ barcode_number }} &nbsp;|&nbsp; UHID: {{ patient_code }}</div>
+      </td>
+    </tr>
+  </table>
+  {% endif %}
+
+  <div class="section-title">Personal &amp; Contact Information</div>
+  <table class="detail-table">
+    <tr>
+      <td>
+        <div class="lbl">Gender</div>
+        <div class="val">{{ gender_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Date of Birth / Age</div>
+        <div class="val">{{ dob_display }} ({{ age_display }})</div>
+      </td>
+      <td>
+        <div class="lbl">Blood Group</div>
+        <div class="val">{{ blood_group_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Marital Status</div>
+        <div class="val">{{ marital_status_display }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <div class="lbl">Phone</div>
+        <div class="val">{{ phone_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Email</div>
+        <div class="val">{{ email_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Preferred Language</div>
+        <div class="val">{{ preferred_language_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Emergency Contact</div>
+        <div class="val">{{ emergency_contact_display }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td colspan="4">
+        <div class="lbl">Address</div>
+        <div class="val">{{ full_address_display }}</div>
+      </td>
+    </tr>
+  </table>
+
+  <div class="section-title">Clinical &amp; Medical Details</div>
+  <table class="detail-table">
+    <tr>
+      <td colspan="2">
+        <div class="lbl">Diagnosis</div>
+        <div class="val">{{ diagnosis_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Weight</div>
+        <div class="val">{{ weight_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Blood Pressure</div>
+        <div class="val">{{ blood_pressure_display }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td colspan="2">
+        <div class="lbl">Allergies</div>
+        <div class="val">{{ allergies_display }}</div>
+      </td>
+      <td colspan="2">
+        <div class="lbl">Chronic Disease</div>
+        <div class="val">{{ chronic_disease_display }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td colspan="4">
+        <div class="lbl">Medical History</div>
+        <div class="val">{{ medical_history_display }}</div>
+      </td>
+    </tr>
+    <tr>
+      <td colspan="2">
+        <div class="lbl">Personal History</div>
+        <div class="val">{{ personal_history_display }}</div>
+      </td>
+      <td colspan="2">
+        <div class="lbl">Family History</div>
+        <div class="val">{{ family_history_display }}</div>
+      </td>
+    </tr>
+  </table>
+
+  <div class="section-title">Insurance &amp; Referral Details</div>
+  <table class="detail-table">
+    <tr>
+      <td>
+        <div class="lbl">Insurance Provider</div>
+        <div class="val">{{ insurance_provider_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Insurance Number</div>
+        <div class="val">{{ insurance_number_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Referred By</div>
+        <div class="val">{{ referred_by_display }}</div>
+      </td>
+      <td>
+        <div class="lbl">Referral Notes</div>
+        <div class="val">{{ referral_notes_display }}</div>
+      </td>
+    </tr>
+  </table>
+
+  <table class="footer-table">
+    <tr>
+      <td style="text-align: left;">{{ hospital_name | default('NexaCare Hospital', true) }} &bull; Confidential Patient Registration Record</td>
+      <td style="text-align: right;">Downloaded At: {{ downloaded_at }}</td>
+    </tr>
+  </table>
+</body>
+</html>

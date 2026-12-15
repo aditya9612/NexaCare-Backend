@@ -40,14 +40,22 @@ class LetterheadService:
 
         patient_name = "Walk-in Patient"
         patient_code = "-"
+        patient_dob = "-"
         patient_gender_age = "-"
+        patient_blood_group = "-"
         patient_phone = "-"
+        patient_email = "-"
+        patient_address = "-"
+        patient_emergency_contact = "-"
+        patient_status = "-"
         patient_allergies = "-"
         if prescription.patient_id:
             patient = await self.patient_repo.get_by_id(prescription.patient_id)
             if patient:
                 patient_name = f"{patient.first_name} {patient.last_name}".strip() or "Walk-in Patient"
                 patient_code = patient.patient_code or "-"
+                if patient.dob:
+                    patient_dob = patient.dob.strftime("%d-%m-%Y")
                 gender = (patient.gender or "").strip().title()
                 age_str = None
                 if patient.dob:
@@ -57,10 +65,30 @@ class LetterheadService:
                     )
                     age_str = f"{calc_age} Yrs"
                 if gender and age_str:
-                    patient_gender_age = f"{gender} / {age_str}"
+                    patient_gender_age = f"{age_str} / {gender}"
                 elif gender or age_str:
-                    patient_gender_age = gender or age_str
+                    patient_gender_age = age_str or gender
+                patient_blood_group = (getattr(patient, "blood_group", None) or "").strip() or "-"
                 patient_phone = (patient.phone or "").strip() or "-"
+                patient_email = (getattr(patient, "email", None) or "").strip() or "-"
+                addr_parts = [
+                    str(part).strip()
+                    for part in (
+                        getattr(patient, "address", None),
+                        getattr(patient, "city", None),
+                        getattr(patient, "state", None),
+                        getattr(patient, "pincode", None),
+                    )
+                    if part and str(part).strip()
+                ]
+                patient_address = ", ".join(addr_parts) if addr_parts else "-"
+                ec_name = (getattr(patient, "emergency_contact_name", None) or "").strip()
+                ec_num = (getattr(patient, "emergency_contact_number", None) or "").strip()
+                if ec_name and ec_num:
+                    patient_emergency_contact = f"{ec_name} ({ec_num})"
+                elif ec_name or ec_num:
+                    patient_emergency_contact = ec_name or ec_num
+                patient_status = (getattr(patient, "status", None) or "").strip().title() or "-"
                 patient_allergies = (getattr(patient, "allergies", None) or "").strip() or "-"
 
         doctor_name = "Attending Doctor"
@@ -122,8 +150,14 @@ class LetterheadService:
             doctor_license=doctor_license,
             patient_name=patient_name,
             patient_code=patient_code,
+            patient_dob=patient_dob,
             patient_gender_age=patient_gender_age,
+            patient_blood_group=patient_blood_group,
             patient_phone=patient_phone,
+            patient_email=patient_email,
+            patient_address=patient_address,
+            patient_emergency_contact=patient_emergency_contact,
+            patient_status=patient_status,
             patient_allergies=patient_allergies,
         )
 

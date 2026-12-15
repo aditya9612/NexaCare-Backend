@@ -2550,6 +2550,7 @@ class AppointmentService:
             raise BadRequestException("Invalid export format. Allowed formats are 'excel' and 'pdf'")
 
         if clean_format == "excel":
+            import base64
             import openpyxl
             from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
             from openpyxl.utils import get_column_letter
@@ -2558,54 +2559,6 @@ class AppointmentService:
             ws = wb.active
             ws.title = "Appointments Export"
 
-            # Set header rows height
-            ws.row_dimensions[1].height = 24
-            ws.row_dimensions[2].height = 20
-            ws.row_dimensions[3].height = 18
-            ws.row_dimensions[4].height = 12
-            ws.row_dimensions[5].height = 24
-
-            # Row 1: Hospital Name
-            ws.cell(row=1, column=1, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital")).font = Font(size=14, bold=True, color="2563EB")
-
-            # Row 2: Hospital Contact Info
-            sub_info = []
-            if hospital_address:
-                sub_info.append(hospital_address)
-            if hospital_phone:
-                sub_info.append(f"Phone: {hospital_phone}")
-            if hospital_email:
-                sub_info.append(f"Contact: {hospital_email}")
-            ws.cell(row=2, column=1, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Appointment Management System")).font = Font(size=9, italic=True, color="475569")
-
-            # Row 3: Report Title & Timestamp
-            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
-            scope_desc = ""
-            if appointment_date:
-                scope_desc = f" | Date: {appointment_date}"
-            elif filter_start and filter_end:
-                scope_desc = f" | Filter: {filter_start} to {filter_end}"
-            ws.cell(row=3, column=1, value=f"APPOINTMENT MANAGEMENT REPORT  |  Total Records: {len(appointments)}{scope_desc}  |  Generated At: {gen_time}").font = Font(size=10, bold=True, color="1E293B")
-
-            # Add Logo if available
-            if hospital_logo and os.path.exists(hospital_logo):
-                try:
-                    from openpyxl.drawing.image import Image
-                    img = Image(hospital_logo)
-                    orig_w = getattr(img, "width", 0)
-                    orig_h = getattr(img, "height", 0)
-                    max_w, max_h = 160, 65
-                    if orig_w > 0 and orig_h > 0:
-                        scale = min(max_w / orig_w, max_h / orig_h)
-                        img.width = int(orig_w * scale)
-                        img.height = int(orig_h * scale)
-                    else:
-                        img.width = 140
-                        img.height = 65
-                    ws.add_image(img, "L1")
-                except Exception:
-                    pass
-
             # Row 5: Table Headers
             headers = [
                 "Sr. No.", "Appointment Number", "Date", "Time", "Token",
@@ -2613,6 +2566,92 @@ class AppointmentService:
                 "Department", "Type", "Booking Source", "Status",
                 "Queue Status", "Admission Status", "Check-In Time", "Check-Out Time", "Notes"
             ]
+            last_col_letter = get_column_letter(len(headers))
+
+            # Resolve hospital logo (50 mm width at 96 DPI ≈ 189 px, preserving aspect ratio)
+            logo_img = None
+            try:
+                from openpyxl.drawing.image import Image as XLImage
+
+                logo_source = None
+                raw_logo_path = hospital_logo or getattr(branding_ctx, "logo_path", None)
+                raw_data_uri = getattr(branding_ctx, "logo_data_uri", None)
+                if raw_logo_path and os.path.exists(raw_logo_path):
+                    logo_source = raw_logo_path
+                elif raw_data_uri and "," in raw_data_uri:
+                    b64_part = raw_data_uri.split(",", 1)[1].strip()
+                    logo_source = BytesIO(base64.b64decode(b64_part))
+
+                if logo_source is not None:
+                    logo_img = XLImage(logo_source)
+                    target_w_px = round(50 * 96 / 25.4)  # 50 mm -> ~189 px
+                    orig_w = getattr(logo_img, "width", 0) or 0
+                    orig_h = getattr(logo_img, "height", 0) or 0
+                    if orig_w > 0 and orig_h > 0:
+                        scale = target_w_px / orig_w
+                        logo_img.width = target_w_px
+                        logo_img.height = max(1, int(round(orig_h * scale)))
+                    else:
+                        logo_img.width = target_w_px
+                        logo_img.height = 60
+                    ws.add_image(logo_img, "A1")
+            except Exception:
+                logo_img = None
+
+            # Set row dimensions for header area; expand if needed so logo never overlaps Row 5
+            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 12.0
+            if logo_img is not None:
+                needed_pt = (logo_img.height * 72.0 / 96.0) + 6.0
+                current_pt = r1_h + r2_h + r3_h
+                if needed_pt > current_pt:
+                    r4_h = max(r4_h, round(needed_pt - current_pt + 6.0, 1))
+            ws.row_dimensions[1].height = r1_h
+            ws.row_dimensions[2].height = r2_h
+            ws.row_dimensions[3].height = r3_h
+            ws.row_dimensions[4].height = r4_h
+            ws.row_dimensions[5].height = 24
+
+            text_start_col = 3 if logo_img is not None else 1
+            text_start_letter = get_column_letter(text_start_col)
+
+            # Row 1: Hospital Name
+            c1 = ws.cell(row=1, column=text_start_col, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital"))
+            c1.font = Font(size=14, bold=True, color="2563EB")
+            c1.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Row 2: Hospital Address + Phone + Email + Website
+            sub_info = []
+            if hospital_address:
+                sub_info.append(hospital_address)
+            if hospital_phone:
+                sub_info.append(f"Phone: {hospital_phone}")
+            if hospital_email:
+                sub_info.append(f"Email: {hospital_email}")
+            if hospital_website:
+                sub_info.append(f"Web: {hospital_website}")
+            c2 = ws.cell(row=2, column=text_start_col, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Appointment Management System"))
+            c2.font = Font(size=9, italic=True, color="475569")
+            c2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            # Row 3: Report Title & Timestamp & Total Records
+            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+            scope_desc = ""
+            if appointment_date:
+                scope_desc = f" | Date: {appointment_date}"
+            elif filter_start and filter_end:
+                scope_desc = f" | Filter: {filter_start} to {filter_end}"
+            c3 = ws.cell(
+                row=3,
+                column=text_start_col,
+                value=sanitize_excel_cell(f"APPOINTMENTS REPORT  |  Generated At: {gen_time}  |  Total Records: {len(appointments)}{scope_desc}"),
+            )
+            c3.font = Font(size=10, bold=True, color="1E293B")
+            c3.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Merge header text across C-<last> (or A-<last> when no logo)
+            ws.merge_cells(f"{text_start_letter}1:{last_col_letter}1")
+            ws.merge_cells(f"{text_start_letter}2:{last_col_letter}2")
+            ws.merge_cells(f"{text_start_letter}3:{last_col_letter}3")
 
             header_fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
             header_font = Font(color="FFFFFF", bold=True, size=10)
@@ -2676,6 +2715,7 @@ class AppointmentService:
                         cell.alignment = left_align
 
             ws.freeze_panes = "A6"
+            ws.auto_filter.ref = f"A5:{last_col_letter}{ws.max_row}"
 
             # Auto-fit columns
             for col in ws.columns:
@@ -2691,8 +2731,17 @@ class AppointmentService:
                         max_len = max(max_len, len(val_str))
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 11)
 
+            if logo_img is not None:
+                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 12)
+                ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width or 12, 18)
+
             h_name = hospital_name or "NexaCare Hospital"
-            ws.oddFooter.center.text = f"{h_name} - Appointments Report | Page &P of &N"
+            try:
+                ws.print_title_rows = "5:5"
+                ws.sheet_view.showGridLines = True
+                ws.oddFooter.center.text = f"{h_name} - Appointments Report | Page &P of &N"
+            except Exception:
+                pass
 
             stream = BytesIO()
             wb.save(stream)

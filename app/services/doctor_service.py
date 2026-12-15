@@ -26,7 +26,7 @@ from app.schemas.doctor_schema import (
     DoctorScheduleUpdate,
     DoctorUpdate,
 )
-from app.utils.helpers import generate_doctor_code, generate_user_code
+from app.utils.helpers import format_datetime_ist_12h, generate_doctor_code, generate_user_code, utc_now
 from app.utils.pagination import build_paginated_result
 
 
@@ -1018,7 +1018,7 @@ class DoctorService:
         from app.core.dependencies import resolve_tenant_id
         from app.services.branding_resolver_service import BrandingResolverService
         from app.utils.excel_security import sanitize_excel_cell
-        from app.utils.excel_branding import apply_excel_hospital_header, style_excel_header_row, auto_fit_columns
+        from app.utils.excel_branding import auto_fit_columns
         
         if hospital_id is None and current_user is not None:
             role_name = current_user.role.name.lower() if current_user.role and current_user.role.name else ""
@@ -1041,19 +1041,119 @@ class DoctorService:
         rows = result.all()
         
         if format_type == "excel":
+            import base64
+            import os
             import openpyxl
+            from openpyxl.styles import Alignment, Font, PatternFill
+            from openpyxl.utils import get_column_letter
+
             wb = openpyxl.Workbook()
             ws = wb.active
             ws.title = "Doctors Export"
-            
+
             headers = [
-                "Sr. No.", "Doctor Code", "First Name", "Last Name", "Gender", 
-                "Date of Birth", "Phone", "Email", "Specialization", "Qualification", 
-                "Experience", "License Number", "Department Name", "Consultation Fee", 
+                "Sr. No.", "Doctor Code", "First Name", "Last Name", "Gender",
+                "Date of Birth", "Phone", "Email", "Specialization", "Qualification",
+                "Experience", "License Number", "Department Name", "Consultation Fee",
                 "Status", "Created At"
             ]
-            hdr_row = apply_excel_hospital_header(ws, branding, "Doctors Roster Export", total_records=len(rows))
-            style_excel_header_row(ws, headers, header_row_idx=hdr_row)
+            last_col_letter = get_column_letter(len(headers))
+
+            # Resolve hospital logo (50 mm width at 96 DPI ≈ 189 px, preserving aspect ratio)
+            logo_img = None
+            try:
+                from openpyxl.drawing.image import Image as XLImage
+
+                logo_source = None
+                raw_logo_path = getattr(branding, "logo_path", None)
+                raw_data_uri = getattr(branding, "logo_data_uri", None)
+                if raw_logo_path and os.path.exists(raw_logo_path):
+                    logo_source = raw_logo_path
+                elif raw_data_uri and "," in raw_data_uri:
+                    b64_part = raw_data_uri.split(",", 1)[1].strip()
+                    logo_source = BytesIO(base64.b64decode(b64_part))
+
+                if logo_source is not None:
+                    logo_img = XLImage(logo_source)
+                    target_w_px = round(50 * 96 / 25.4)  # 50 mm -> ~189 px
+                    orig_w = getattr(logo_img, "width", 0) or 0
+                    orig_h = getattr(logo_img, "height", 0) or 0
+                    if orig_w > 0 and orig_h > 0:
+                        scale = target_w_px / orig_w
+                        logo_img.width = target_w_px
+                        logo_img.height = max(1, int(round(orig_h * scale)))
+                    else:
+                        logo_img.width = target_w_px
+                        logo_img.height = 60
+                    ws.add_image(logo_img, "A1")
+            except Exception:
+                logo_img = None
+
+            # Set row dimensions for header area; expand if needed so logo never overlaps Row 5
+            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 12.0
+            if logo_img is not None:
+                needed_pt = (logo_img.height * 72.0 / 96.0) + 6.0
+                current_pt = r1_h + r2_h + r3_h
+                if needed_pt > current_pt:
+                    r4_h = max(r4_h, round(needed_pt - current_pt + 6.0, 1))
+            ws.row_dimensions[1].height = r1_h
+            ws.row_dimensions[2].height = r2_h
+            ws.row_dimensions[3].height = r3_h
+            ws.row_dimensions[4].height = r4_h
+
+            text_start_col = 3 if logo_img is not None else 1
+            text_start_letter = get_column_letter(text_start_col)
+
+            hospital_name = getattr(branding, "hospital_name", None) or "NexaCare Hospital"
+            hospital_address = getattr(branding, "hospital_address", None)
+            hospital_phone = getattr(branding, "hospital_phone", None)
+            hospital_email = getattr(branding, "hospital_email", None)
+            hospital_website = getattr(branding, "hospital_website", None)
+
+            # Row 1: Hospital Name
+            c1 = ws.cell(row=1, column=text_start_col, value=sanitize_excel_cell(hospital_name))
+            c1.font = Font(size=14, bold=True, color="2563EB")
+            c1.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Row 2: Hospital Address + Phone + Email + Website
+            sub_info = []
+            if hospital_address:
+                sub_info.append(hospital_address)
+            if hospital_phone:
+                sub_info.append(f"Phone: {hospital_phone}")
+            if hospital_email:
+                sub_info.append(f"Email: {hospital_email}")
+            if hospital_website:
+                sub_info.append(f"Web: {hospital_website}")
+            c2 = ws.cell(row=2, column=text_start_col, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Doctor Management System"))
+            c2.font = Font(size=9, italic=True, color="475569")
+            c2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            # Row 3: Export Title + Generated Date + Total Records
+            gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+            c3 = ws.cell(
+                row=3,
+                column=text_start_col,
+                value=sanitize_excel_cell(f"DOCTORS REPORT  |  Generated At: {gen_time}  |  Total Records: {len(rows)}"),
+            )
+            c3.font = Font(size=10, bold=True, color="1E293B")
+            c3.alignment = Alignment(horizontal="left", vertical="center")
+
+            # Merge header text across C-<last> (or A-<last> when no logo)
+            ws.merge_cells(f"{text_start_letter}1:{last_col_letter}1")
+            ws.merge_cells(f"{text_start_letter}2:{last_col_letter}2")
+            ws.merge_cells(f"{text_start_letter}3:{last_col_letter}3")
+
+            # Row 5: Table Headers (matching Billing Export styling)
+            header_fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
+            header_font = Font(color="FFFFFF", bold=True, size=10)
+            header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            for col_idx, header in enumerate(headers, start=1):
+                cell = ws.cell(row=5, column=col_idx, value=sanitize_excel_cell(header))
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = header_align
+            ws.row_dimensions[5].height = 24
             
             for sr_no, (p, u) in enumerate(rows, start=1):
                 row = [
@@ -1076,8 +1176,21 @@ class DoctorService:
                 ]
                 ws.append(row)
 
+            ws.freeze_panes = "A6"
+            ws.auto_filter.ref = f"A5:{last_col_letter}{ws.max_row}"
+
             auto_fit_columns(ws)
-                
+            if logo_img is not None:
+                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 12)
+                ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width or 12, 18)
+
+            try:
+                ws.print_title_rows = "5:5"
+                ws.sheet_view.showGridLines = True
+                ws.oddFooter.center.text = f"{hospital_name} - Doctors Report | Page &P of &N"
+            except Exception:
+                pass
+
             stream = BytesIO()
             wb.save(stream)
             stream.seek(0)
@@ -1086,7 +1199,6 @@ class DoctorService:
         elif format_type == "pdf":
             from jinja2 import Environment, FileSystemLoader
             from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import format_datetime_ist_12h, utc_now
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
             from xhtml2pdf import default

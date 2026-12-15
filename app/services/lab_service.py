@@ -47,6 +47,9 @@ from app.schemas.lab_schema import (
     TestOrderUpdate,
     TestOrderResponse,
     TestOrderListResponse,
+    GroupedTestOrderListResponse,
+    PatientLabOrderGroup,
+    PatientGroupedTestOrderItem,
     TestOrderStatusCounts,
     TestResultCreate,
     TestResultResponse,
@@ -390,7 +393,7 @@ class LabService:
         user_id: int,
         current_user = None,
         hospital_id: int | None = None,
-    ) -> TestOrderResponse | list[TestOrderResponse]:
+    ) -> list[TestOrderResponse]:
         from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
         target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
         if target_hospital_id is None:
@@ -400,13 +403,7 @@ class LabService:
         hospital_id = target_hospital_id
         from sqlalchemy import select
 
-        raw_test_ids = getattr(data, "lab_test_ids", None)
-        is_multi_request = raw_test_ids is not None
-        requested_test_ids: list[int] = (
-            list(raw_test_ids)
-            if is_multi_request
-            else ([data.lab_test_id] if getattr(data, "lab_test_id", None) is not None else [])
-        )
+        requested_test_ids: list[int] = list(getattr(data, "lab_test_ids", None) or [])
         if not requested_test_ids:
             raise BadRequestException("At least one lab test ID is required.")
         if any(not isinstance(tid, int) or tid <= 0 for tid in requested_test_ids):
@@ -479,28 +476,22 @@ class LabService:
 
         # Resolve and validate ALL selected tests before creating any order
         resolved_tests: list[LabTest] = []
-        if len(requested_test_ids) == 1:
-            test = await self.test_repo.get_by_id(requested_test_ids[0], hospital_id=hospital_id)
-            if not test or not test.is_active:
-                raise NotFoundException("Lab test not found or inactive")
-            resolved_tests = [test]
+        if isinstance(self.test_repo, LabTestRepository):
+            fetched_tests = await self.test_repo.get_by_ids(
+                requested_test_ids, hospital_id=hospital_id
+            )
+            tests_by_id = {t.id: t for t in fetched_tests}
         else:
-            if isinstance(self.test_repo, LabTestRepository):
-                fetched_tests = await self.test_repo.get_by_ids(
-                    requested_test_ids, hospital_id=hospital_id
-                )
-                tests_by_id = {t.id: t for t in fetched_tests}
-            else:
-                tests_by_id = {}
-                for tid in requested_test_ids:
-                    t = await self.test_repo.get_by_id(tid, hospital_id=hospital_id)
-                    if t is not None:
-                        tests_by_id[tid] = t
+            tests_by_id = {}
             for tid in requested_test_ids:
-                t = tests_by_id.get(tid)
-                if not t or not t.is_active:
-                    raise NotFoundException(f"Lab test with ID {tid} not found or inactive")
-                resolved_tests.append(t)
+                t = await self.test_repo.get_by_id(tid, hospital_id=hospital_id)
+                if t is not None:
+                    tests_by_id[tid] = t
+        for tid in requested_test_ids:
+            t = tests_by_id.get(tid)
+            if not t or not t.is_active:
+                raise NotFoundException(f"Lab test with ID {tid} not found or inactive")
+            resolved_tests.append(t)
 
         # Resolve doctor_id to store in all created orders
         resolved_doctor_id = data.doctor_id
@@ -517,45 +508,36 @@ class LabService:
                 seen_department_ids.add(t.department_id)
 
         # Check for existing active/valid orders for this patient across ALL selected lab tests
-        if len(requested_test_ids) == 1:
-            existing_order = await self.order_repo.get_active_order_by_patient_and_test(
+        if isinstance(self.order_repo, TestOrderRepository):
+            existing_orders = await self.order_repo.get_active_orders_by_patient_and_tests(
                 patient_id=data.patient_id,
-                lab_test_id=requested_test_ids[0],
+                lab_test_ids=requested_test_ids,
                 hospital_id=hospital_id,
             )
-            if existing_order:
-                raise BadRequestException("Lab test order already exists for this patient.")
         else:
-            if isinstance(self.order_repo, TestOrderRepository):
-                existing_orders = await self.order_repo.get_active_orders_by_patient_and_tests(
+            existing_orders = []
+            for tid in requested_test_ids:
+                ex = await self.order_repo.get_active_order_by_patient_and_test(
                     patient_id=data.patient_id,
-                    lab_test_ids=requested_test_ids,
+                    lab_test_id=tid,
                     hospital_id=hospital_id,
                 )
-            else:
-                existing_orders = []
-                for tid in requested_test_ids:
-                    ex = await self.order_repo.get_active_order_by_patient_and_test(
-                        patient_id=data.patient_id,
-                        lab_test_id=tid,
-                        hospital_id=hospital_id,
-                    )
-                    if ex is not None:
-                        existing_orders.append(ex)
-            if existing_orders:
-                tests_lookup = {t.id: t for t in resolved_tests}
-                conflict_labels = [
-                    tests_lookup[o.lab_test_id].test_name
-                    if o.lab_test_id in tests_lookup and tests_lookup[o.lab_test_id].test_name
-                    else str(o.lab_test_id)
-                    for o in existing_orders
-                ]
-                raise BadRequestException(
-                    f"Lab test order already exists for this patient ({', '.join(conflict_labels)})."
-                )
+                if ex is not None:
+                    existing_orders.append(ex)
+        if existing_orders:
+            tests_lookup = {t.id: t for t in resolved_tests}
+            conflict_labels = [
+                tests_lookup[o.lab_test_id].test_name
+                if o.lab_test_id in tests_lookup and tests_lookup[o.lab_test_id].test_name
+                else str(o.lab_test_id)
+                for o in existing_orders
+            ]
+            raise BadRequestException(
+                f"Lab test order already exists for this patient ({', '.join(conflict_labels)})."
+            )
 
         # Prepare the shared TestOrder fields and create one TestOrder per selected test
-        base_order_data = data.model_dump(exclude={"hospital_id", "lab_test_id", "lab_test_ids"})
+        base_order_data = data.model_dump(exclude={"hospital_id", "lab_test_ids"})
         base_order_data["doctor_id"] = resolved_doctor_id
 
         used_order_numbers: set[str] = set()
@@ -741,9 +723,6 @@ class LabService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch STAT lab order notification: %s", stat_exc)
 
-        if not is_multi_request:
-            return await self.get_order(created_orders[0].id)
-
         if isinstance(self.order_repo, TestOrderRepository):
             fetched_orders = await self.order_repo.get_by_ids(
                 [o.id for o in created_orders], hospital_id=hospital_id
@@ -755,6 +734,60 @@ class LabService:
                 if o.id in fetched_map
             ]
         return [await self.get_order(o.id) for o in created_orders]
+
+    async def _resolve_order_list_scope(
+        self,
+        patient_id: int | None = None,
+        current_user = None,
+    ) -> tuple[bool, int | list[int] | None, int | None]:
+        scoped_patient_id: int | list[int] | None = patient_id
+        if current_user:
+            role_name = current_user.role.name.lower() if current_user.role else ""
+            clean_role = role_name.strip().lower().replace("_", " ")
+            if clean_role in ["doctor"]:
+                pass
+            elif clean_role in ["patient"]:
+                from app.services.patient_service import PatientService
+                allowed_patient_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
+                if not allowed_patient_ids:
+                    return False, None, None
+                if patient_id is not None:
+                    if patient_id not in allowed_patient_ids:
+                        return False, None, None
+                else:
+                    scoped_patient_id = allowed_patient_ids
+            elif clean_role in [
+                "lab technician", "lab_technician", "lab technician ", "lab user", "lab_user",
+                "lab", "lab staff", "lab_staff", "hospital admin", "hospitaladmin", "admin", "superadmin", "super admin"
+            ]:
+                pass
+            elif clean_role in ["nurse"]:
+                from app.models.nurse_model import Nurse, NursePatientAssignment
+                res = await self.db.execute(select(Nurse).where(Nurse.user_id == current_user.id))
+                nurse = res.scalar_one_or_none()
+                if not nurse:
+                    return False, None, None
+
+                assignment_res = await self.db.execute(
+                    select(NursePatientAssignment.patient_id)
+                    .where(
+                        NursePatientAssignment.nurse_id == nurse.id,
+                        NursePatientAssignment.status == "Active"
+                    )
+                )
+                assigned_patient_ids = [row[0] for row in assignment_res.all()]
+                if not assigned_patient_ids:
+                    return False, None, None
+
+                if patient_id is not None:
+                    if patient_id not in assigned_patient_ids:
+                        return False, None, None
+                else:
+                    scoped_patient_id = assigned_patient_ids
+
+        from app.core.dependencies import resolve_tenant_id
+        hospital_id = resolve_tenant_id(current_user)
+        return True, scoped_patient_id, hospital_id
 
     async def list_orders(
         self,
@@ -769,60 +802,19 @@ class LabService:
         current_user=None,
     ):
         skip = (page - 1) * size
-
-        if current_user:
-            role_name = current_user.role.name.lower() if current_user.role else ""
-            clean_role = role_name.strip().lower().replace("_", " ")
-            if clean_role in ["doctor"]:
-                pass
-            elif clean_role in ["patient"]:
-                from app.services.patient_service import PatientService
-                allowed_patient_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
-                if not allowed_patient_ids:
-                    return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
-                if patient_id is not None:
-                    if patient_id not in allowed_patient_ids:
-                        return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
-                else:
-                    patient_id = allowed_patient_ids
-            elif clean_role in [
-                "lab technician", "lab_technician", "lab technician ", "lab user", "lab_user",
-                "lab", "lab staff", "lab_staff", "hospital admin", "hospitaladmin", "admin", "superadmin", "super admin"
-            ]:
-                pass  # Lab users & Hospital Admins can view all test orders in the hospital!
-            elif clean_role in ["nurse"]:
-                from app.models.nurse_model import Nurse, NursePatientAssignment
-                res = await self.db.execute(select(Nurse).where(Nurse.user_id == current_user.id))
-                nurse = res.scalar_one_or_none()
-                if not nurse:
-                    return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
-
-                # Fetch active assigned patient IDs
-                assignment_res = await self.db.execute(
-                    select(NursePatientAssignment.patient_id)
-                    .where(
-                        NursePatientAssignment.nurse_id == nurse.id,
-                        NursePatientAssignment.status == "Active"
-                    )
-                )
-                assigned_patient_ids = [row[0] for row in assignment_res.all()]
-                if not assigned_patient_ids:
-                    return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
-
-                if patient_id is not None:
-                    if patient_id not in assigned_patient_ids:
-                        return TestOrderListResponse(items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts())
-                else:
-                    patient_id = assigned_patient_ids
-
-        from app.core.dependencies import resolve_tenant_id
-        hospital_id = resolve_tenant_id(current_user)
+        authorized, scoped_patient_id, hospital_id = await self._resolve_order_list_scope(
+            patient_id=patient_id, current_user=current_user
+        )
+        if not authorized:
+            return TestOrderListResponse(
+                items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts()
+            )
 
         items = await self.order_repo.list_all(
             skip=skip,
             limit=size,
             status=status,
-            patient_id=patient_id,
+            patient_id=scoped_patient_id,
             doctor_id=doctor_id,
             department_id=department_id,
             priority=priority,
@@ -831,7 +823,7 @@ class LabService:
         )
         total = await self.order_repo.count_all(
             status=status,
-            patient_id=patient_id,
+            patient_id=scoped_patient_id,
             doctor_id=doctor_id,
             department_id=department_id,
             priority=priority,
@@ -839,7 +831,7 @@ class LabService:
             hospital_id=hospital_id,
         )
         status_counts_dict = await self.order_repo.get_status_counts(
-            patient_id=patient_id,
+            patient_id=scoped_patient_id,
             doctor_id=doctor_id,
             department_id=department_id,
             priority=priority,
@@ -850,6 +842,152 @@ class LabService:
         return TestOrderListResponse(
             items=[self._order_response(o) for o in items],
             total=total,
+            page=page,
+            size=size,
+            pages=pages,
+            status_counts=TestOrderStatusCounts(**status_counts_dict),
+        )
+
+    def _grouped_order_item(self, order: TestOrder) -> PatientGroupedTestOrderItem:
+        resp = self._order_response(order)
+        return PatientGroupedTestOrderItem(
+            test_order_id=resp.id,
+            id=resp.id,
+            order_number=resp.order_number,
+            lab_test_id=resp.lab_test_id,
+            test_name=resp.test_name,
+            test_code=resp.test_code,
+            category=resp.lab_test.category if resp.lab_test else None,
+            sample_type=resp.lab_test.sample_type if resp.lab_test else None,
+            department_id=resp.department_id,
+            department_name=resp.department_name,
+            doctor_id=resp.doctor_id,
+            doctor_name=resp.doctor_name,
+            doctor_code=resp.doctor_code,
+            appointment_id=resp.appointment_id,
+            status=resp.status,
+            priority=resp.priority,
+            notes=resp.notes,
+            ordered_at=resp.ordered_at,
+            completed_at=resp.completed_at,
+            created_by=resp.created_by,
+            created_by_name=resp.created_by_name,
+            created_at=resp.created_at,
+            lab_test=resp.lab_test,
+        )
+
+    async def list_orders_grouped(
+        self,
+        page: int = 1,
+        size: int = 20,
+        status: str | None = None,
+        patient_id: int | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        priority: str | None = None,
+        search: str | None = None,
+        current_user=None,
+    ) -> GroupedTestOrderListResponse:
+        skip = (page - 1) * size
+        authorized, scoped_patient_id, hospital_id = await self._resolve_order_list_scope(
+            patient_id=patient_id, current_user=current_user
+        )
+        if not authorized:
+            return GroupedTestOrderListResponse(
+                items=[], total=0, page=page, size=size, pages=0, status_counts=TestOrderStatusCounts()
+            )
+
+        patient_ids = await self.order_repo.list_grouped_patient_ids(
+            skip=skip,
+            limit=size,
+            status=status,
+            patient_id=scoped_patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        orders = await self.order_repo.list_orders_for_patients(
+            patient_ids=patient_ids,
+            status=status,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        total_patients = await self.order_repo.count_distinct_patients(
+            status=status,
+            patient_id=scoped_patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        status_counts_dict = await self.order_repo.get_status_counts(
+            patient_id=scoped_patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+
+        orders_by_patient: dict[int, list[TestOrder]] = {pid: [] for pid in patient_ids}
+        for order in orders:
+            orders_by_patient.setdefault(order.patient_id, []).append(order)
+
+        grouped_items: list[PatientLabOrderGroup] = []
+        for pid in patient_ids:
+            patient_orders = orders_by_patient.get(pid, [])
+            if not patient_orders:
+                continue
+            first_order = patient_orders[0]
+            patient_name = None
+            patient_code = None
+            if first_order.patient:
+                p_name = f"{first_order.patient.first_name or ''} {first_order.patient.last_name or ''}".strip()
+                patient_name = p_name if p_name else None
+                patient_code = first_order.patient.patient_code
+
+            nested_tests: list[PatientGroupedTestOrderItem] = []
+            pending_cnt = 0
+            in_progress_cnt = 0
+            completed_cnt = 0
+            approved_cnt = 0
+            for ord_obj in patient_orders:
+                nested_tests.append(self._grouped_order_item(ord_obj))
+                st = (ord_obj.status or "").strip().lower()
+                if st in ("ordered", "pending"):
+                    pending_cnt += 1
+                elif st in ("in_progress", "sample_collected", "technician_verified"):
+                    in_progress_cnt += 1
+                elif st == "completed":
+                    completed_cnt += 1
+                elif st == "approved":
+                    approved_cnt += 1
+
+            grouped_items.append(
+                PatientLabOrderGroup(
+                    patient_id=pid,
+                    patient_name=patient_name,
+                    patient_code=patient_code,
+                    total_tests=len(nested_tests),
+                    pending_tests=pending_cnt,
+                    in_progress_tests=in_progress_cnt,
+                    completed_tests=completed_cnt,
+                    approved_tests=approved_cnt,
+                    latest_ordered_at=max((t.ordered_at for t in nested_tests), default=None),
+                    tests=nested_tests,
+                )
+            )
+
+        pages = math.ceil(total_patients / size) if size else 0
+        return GroupedTestOrderListResponse(
+            items=grouped_items,
+            total=total_patients,
             page=page,
             size=size,
             pages=pages,
@@ -3321,7 +3459,7 @@ class LabService:
                 order_create = TestOrderCreate(
                     patient_id=patient_id,
                     doctor_id=doctor_id,
-                    lab_test_id=lab_test_id,
+                    lab_test_ids=[lab_test_id],
                     appointment_id=appointment_id,
                     priority=priority,
                     notes=notes

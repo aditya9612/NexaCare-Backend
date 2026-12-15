@@ -89,6 +89,7 @@ class Sample(Base, TimestampMixin):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     test_order: Mapped["TestOrder"] = relationship(back_populates="samples")
+    collected_by_user = relationship("User", foreign_keys=[collected_by])
 
 
 class TestResult(Base, TimestampMixin):

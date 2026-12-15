@@ -3,6 +3,7 @@ import html
 import os
 import math
 from datetime import datetime, timezone
+from typing import Any
 import aiofiles
 from uuid import uuid4
 from fastapi import UploadFile
@@ -1049,6 +1050,26 @@ class LabService:
         await self.order_repo.soft_delete(order)
         await self.audit_repo.create("delete", "lab_order", user_id=current_user.id, resource_id=str(order.id))
 
+    @staticmethod
+    def _select_latest_collected_sample(samples: list[Any] | None) -> Any | None:
+        """Select the latest collected sample (or latest sample if none is marked collected)."""
+        if not samples:
+            return None
+        collected = [
+            s
+            for s in samples
+            if str(getattr(s, "status", "") or "").strip().lower() == str(SampleStatus.COLLECTED).lower()
+            or getattr(s, "collected_at", None) is not None
+        ]
+        candidates = collected if collected else samples
+        return max(
+            candidates,
+            key=lambda s: (
+                getattr(s, "collected_at", None) or getattr(s, "created_at", None) or datetime.min,
+                getattr(s, "id", 0) or 0,
+            ),
+        )
+
     def _order_response(self, order: TestOrder) -> TestOrderResponse:
         resp = TestOrderResponse.model_validate(order)
         if order.lab_test:
@@ -1068,6 +1089,25 @@ class LabService:
         if order.created_by_user:
             c_name = getattr(order.created_by_user, "full_name", None) or f"{getattr(order.created_by_user, 'first_name', '')} {getattr(order.created_by_user, 'last_name', '')}".strip()
             resp.created_by_name = c_name if c_name else order.created_by_user.email
+
+        # Safely read samples without triggering async lazy-load (MissingGreenlet)
+        if not hasattr(order, "__table__") or "samples" in order.__dict__:
+            raw_samples = getattr(order, "samples", None)
+        else:
+            raw_samples = None
+        latest_sample = self._select_latest_collected_sample(raw_samples)
+        if latest_sample is not None:
+            resp.collected_at = getattr(latest_sample, "collected_at", None)
+            resp.volume = getattr(latest_sample, "volume", None)
+            resp.collected_by = getattr(latest_sample, "collected_by", None)
+            if not hasattr(latest_sample, "__table__") or "collected_by_user" in latest_sample.__dict__:
+                collector = getattr(latest_sample, "collected_by_user", None)
+                if collector is not None:
+                    collector_name = (
+                        getattr(collector, "full_name", None)
+                        or f"{getattr(collector, 'first_name', '') or ''} {getattr(collector, 'last_name', '') or ''}".strip()
+                    )
+                    resp.collected_by_name = collector_name if collector_name else getattr(collector, "email", None)
         return resp
 
     async def get_pending_tests(self, page: int = 1, size: int = 20,  current_user=None):
@@ -3441,7 +3481,7 @@ class LabService:
 
                 priority = "normal"
                 priority_raw = row_dict.get("priority")
-                if priority_raw is not None:
+                if priority_raw is not None and str(priority_raw).strip() != "":
                     priority = str(priority_raw).strip()
 
                 notes = None

@@ -1945,10 +1945,15 @@ class PharmacyService:
 
 
     async def download_invoice(self, invoice_id: int, current_user: Any | None = None):
+        import os
         from fastapi.responses import Response
+        from jinja2 import Environment, FileSystemLoader
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
         from sqlalchemy import select
         from sqlalchemy.orm import selectinload
-        from app.models.pharmacy_model import PharmacyInvoice, PharmacyInvoiceItem
+        from xhtml2pdf import default
+        from app.models.pharmacy_model import Medicine, PharmacyInvoice, PharmacyInvoiceItem, Prescription
         from app.utils.pdf_generator import html_to_pdf
 
         hospital_id = resolve_tenant_id(current_user)
@@ -1959,7 +1964,9 @@ class PharmacyService:
                 PharmacyInvoice.is_deleted.is_(False),
             )
             .options(
-                selectinload(PharmacyInvoice.items).selectinload(PharmacyInvoiceItem.medicine)
+                selectinload(PharmacyInvoice.items)
+                .selectinload(PharmacyInvoiceItem.medicine)
+                .selectinload(Medicine.batches)
             )
         )
         if hospital_id is not None:
@@ -1972,35 +1979,121 @@ class PharmacyService:
 
         patient_name = "Walk-in Patient"
         patient_phone = "-"
+        patient_code = ""
+        patient_email = ""
+        patient_age = ""
+        patient_gender = ""
+        patient_address = ""
         if invoice.patient_id:
             patient = await self.patient_repo.get_by_id(invoice.patient_id)
             if patient:
-                patient_name = f"{patient.first_name} {patient.last_name}".strip()
+                patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() or "Walk-in Patient"
                 patient_phone = patient.phone or "-"
+                patient_code = getattr(patient, "patient_code", None) or getattr(patient, "uhid", None) or ""
+                patient_email = getattr(patient, "email", None) or ""
+                patient_address = getattr(patient, "address", None) or ""
+                if getattr(patient, "gender", None):
+                    patient_gender = str(patient.gender).strip().title()
+                if getattr(patient, "date_of_birth", None):
+                    try:
+                        today = date.today()
+                        dob = patient.date_of_birth
+                        age_yrs = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+                        if age_yrs >= 0:
+                            patient_age = f"{age_yrs} Yrs"
+                    except Exception:
+                        patient_age = ""
 
-        item_rows = ""
-        for idx, item in enumerate(invoice.items, start=1):
-            med_name = item.medicine.name if (item.medicine and item.medicine.name) else f"Medicine #{item.medicine_id}"
+        prescription_number = ""
+        doctor_name = ""
+        doctor_designation = ""
+        doctor_qualification = ""
+        doctor_license_number = ""
+        if getattr(invoice, "prescription_id", None):
+            try:
+                from app.models.doctor_model import Doctor
+                from app.models.department_model import Department
+
+                presc_res = await self.db.execute(
+                    select(Prescription).where(Prescription.id == invoice.prescription_id)
+                )
+                presc = presc_res.scalar_one_or_none()
+                if presc:
+                    prescription_number = presc.prescription_number or f"#{invoice.prescription_id}"
+                    if presc.doctor_id:
+                        doc_res = await self.db.execute(
+                            select(Doctor)
+                            .options(selectinload(Doctor.department))
+                            .where(Doctor.id == presc.doctor_id)
+                        )
+                        doc = doc_res.scalar_one_or_none()
+                        if doc:
+                            full_doc = f"{doc.first_name or ''} {doc.last_name or ''}".strip()
+                            if full_doc:
+                                doctor_name = f"Dr. {full_doc}" if not full_doc.lower().startswith("dr.") else full_doc
+                            dept_name = doc.department.department_name if (getattr(doc, "department", None) and doc.department.department_name) else ""
+                            spec = doc.specialization or ""
+                            if spec and dept_name:
+                                doctor_designation = f"{spec} ({dept_name})"
+                            else:
+                                doctor_designation = spec or dept_name
+                            doctor_qualification = doc.qualification or ""
+                            doctor_license_number = doc.license_number or ""
+            except Exception:
+                prescription_number = prescription_number or f"#{invoice.prescription_id}"
+
+        discount_pct = float(invoice.discount_percentage or 0.0)
+        gst_pct = float(invoice.tax_percentage or 0.0)
+        formatted_items = []
+        for item in invoice.items:
+            med = item.medicine
+            med_name = med.name if (med and med.name) else f"Medicine #{item.medicine_id}"
+            composition = (med.generic_name if med and med.generic_name else None) or "-"
+            batch_no = item.batch_number or (med.batch_number if med and med.batch_number else None) or "-"
+
+            expiry_dt = None
+            if med and getattr(med, "batches", None) and batch_no != "-":
+                for b in med.batches:
+                    if b.batch_number == batch_no and b.expiry_date:
+                        expiry_dt = b.expiry_date
+                        break
+            if expiry_dt is None and med and getattr(med, "expiry_date", None):
+                expiry_dt = med.expiry_date
+            expiry_str = expiry_dt.strftime("%d-%m-%Y") if isinstance(expiry_dt, (date, datetime)) else (str(expiry_dt) if expiry_dt else "-")
+
+            unit_str = (med.unit if med and med.unit else None) or "-"
             unit_price = float(item.unit_price or 0.0)
             line_total = float(item.line_total or 0.0)
-            item_rows += f"""
-            <tr>
-                <td style="padding: 8px; border: 1px solid #ddd; text-align: center;">{idx}</td>
-                <td style="padding: 8px; border: 1px solid #ddd;">{med_name}</td>
-                <td style="padding: 8px; border: 1px solid #ddd; text-align: center;">{item.quantity}</td>
-                <td style="padding: 8px; border: 1px solid #ddd; text-align: right;">{unit_price:.2f}</td>
-                <td style="padding: 8px; border: 1px solid #ddd; text-align: right;">{line_total:.2f}</td>
-            </tr>
-            """
+            item_disc = round(line_total * discount_pct / 100.0, 2) if discount_pct > 0 else 0.0
+            taxable_amt = max(line_total - item_disc, 0.0)
+            item_tax_amt = round(taxable_amt * gst_pct / 100.0, 2) if gst_pct > 0 else 0.0
+
+            formatted_items.append({
+                "name": med_name,
+                "composition": composition,
+                "batch_number": batch_no,
+                "expiry_date": expiry_str,
+                "quantity": item.quantity,
+                "unit": unit_str,
+                "mrp": f"{unit_price:.2f}",
+                "discount": f"{item_disc:.2f}",
+                "tax_percent": f"{gst_pct:.1f}%",
+                "tax_amount": f"{item_tax_amt:.2f}",
+                "amount": f"{line_total:.2f}",
+            })
 
         payment_mode_str = invoice.payment_mode or "Cash"
         created_str = format_datetime_ist_12h(invoice.created_at, assume_utc_if_naive=True)
-        downloaded_str = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
 
         subtotal = float(invoice.subtotal or 0.0)
         discount_amount = float(invoice.discount_amount or 0.0)
-        tax_amount = float(invoice.tax_amount or 0.0)
+        raw_gst_amount = float(getattr(invoice, "gst_amount", 0.0) or 0.0)
+        raw_tax_amount = float(invoice.tax_amount or 0.0)
+        effective_gst_amount = raw_gst_amount if raw_gst_amount > 0 else raw_tax_amount
         total_amount = float(invoice.total_amount or 0.0)
+        paid_amount = float(getattr(invoice, "paid_amount", 0.0) or 0.0)
+        balance_amount = max(total_amount - paid_amount, 0.0)
+        status_label = str(invoice.status or "Pending").replace("_", " ").title()
 
         from app.services.branding_resolver_service import BrandingResolverService
         branding = await BrandingResolverService.resolve_branding(
@@ -2008,102 +2101,53 @@ class PharmacyService:
             current_user,
             hospital_id=invoice.hospital_id or hospital_id,
         )
-        has_custom_logo = (
-            branding.logo_data_uri
-            and not branding.is_platform_branding
-            and not (branding.logo_path and ("app/static" in str(branding.logo_path) or "static/images" in str(branding.logo_path)))
+
+        font_path = os.path.abspath("app/static/fonts/DejaVuSans.ttf")
+        if "DejaVuSans" not in pdfmetrics.getRegisteredFontNames() and os.path.exists(font_path):
+            pdfmetrics.registerFont(TTFont("DejaVuSans", font_path))
+        default.DEFAULT_FONT["dejavusans"] = "DejaVuSans"
+        default.DEFAULT_FONT["dejavusans-bold"] = "DejaVuSans"
+        default.DEFAULT_FONT["dejavusans-oblique"] = "DejaVuSans"
+        default.DEFAULT_FONT["dejavusans-boldoblique"] = "DejaVuSans"
+
+        env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = env.get_template("pharmacy_invoice_template.html")
+        html_content = template.render(
+            invoice_number=invoice.invoice_number,
+            created_at=created_str,
+            prescription_number=prescription_number,
+            hospital_name=branding.hospital_name,
+            hospital_address=branding.hospital_address,
+            hospital_phone=branding.hospital_phone,
+            hospital_email=branding.hospital_email,
+            logo_data_uri=branding.logo_data_uri,
+            logo_base64=branding.logo_base64,
+            is_nabh_accredited=branding.is_nabh_accredited,
+            accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
+            doctor_name=doctor_name,
+            doctor_designation=doctor_designation,
+            doctor_qualification=doctor_qualification,
+            doctor_license_number=doctor_license_number,
+            patient_name=patient_name,
+            patient_code=patient_code,
+            patient_phone=patient_phone,
+            patient_email=patient_email,
+            patient_age=patient_age,
+            patient_gender=patient_gender,
+            patient_address=patient_address,
+            status=status_label,
+            payment_mode=payment_mode_str,
+            items=formatted_items,
+            subtotal=f"{subtotal:.2f}",
+            discount_percent=f"{discount_pct:.1f}",
+            discount_amount=f"{discount_amount:.2f}",
+            gst_rate=f"{gst_pct:.1f}",
+            gst_amount=f"{effective_gst_amount:.2f}",
+            tax_amount=f"{raw_tax_amount:.2f}",
+            total_amount=f"{total_amount:.2f}",
+            paid_amount=f"{paid_amount:.2f}",
+            balance_amount=f"{balance_amount:.2f}",
         )
-        logo_html = f'<img src="{branding.logo_data_uri}" style="max-height: 52px; max-width: 150px; object-fit: contain; vertical-align: middle; margin-right: 12px;" />' if has_custom_logo else ""
-        hosp_name = (branding.hospital_name if not branding.is_platform_branding else None) or "Hospital"
-        contact_line = branding.contact_line or "Advanced Healthcare & Pharmacy Billing"
-
-        html_content = f"""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>Pharmacy Invoice #{invoice.invoice_number}</title>
-    <style>
-        body {{ font-family: Arial, sans-serif; margin: 20px; color: #333; }}
-        h1 {{ color: #2563eb; margin-bottom: 5px; }}
-        .header {{ width: 100%; border-bottom: 2px solid #2563eb; padding-bottom: 10px; margin-bottom: 20px; }}
-        .meta-table {{ width: 100%; margin-bottom: 20px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; }}
-        .items-table {{ width: 100%; border-collapse: collapse; margin-bottom: 20px; }}
-        .items-table th {{ background: #2563eb; color: #ffffff; padding: 8px; border: 1px solid #2563eb; text-align: left; }}
-        .totals-table {{ width: 300px; float: right; border-collapse: collapse; margin-top: 10px; }}
-        .totals-table td {{ padding: 6px; }}
-        .grand-total {{ font-weight: bold; font-size: 16px; color: #2563eb; border-top: 2px solid #333; border-bottom: 2px solid #333; }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <table style="width: 100%; border: none;">
-            <tr>
-                <td style="border: none; padding: 0; vertical-align: middle;">
-                    {logo_html}
-                    <span style="font-size: 20pt; font-weight: bold; color: #2563eb; vertical-align: middle;">{hosp_name}</span>
-                    <p style="margin: 4px 0 0 0; color: #4b5563; font-size: 9pt;">{contact_line}</p>
-                </td>
-                <td style="border: none; padding: 0; text-align: right; vertical-align: middle;">
-                    <h3 style="margin: 0; color: #1e293b;">INVOICE #{invoice.invoice_number}</h3>
-                    <p style="margin: 4px 0 0 0; color: #64748b; font-size: 9pt;">Date: {created_str}</p>
-                    <p style="margin: 2px 0 0 0; color: #64748b; font-size: 9pt;">Downloaded At: {downloaded_str}</p>
-                </td>
-            </tr>
-        </table>
-    </div>
-
-    <table class="meta-table">
-        <tr>
-            <td style="vertical-align: top;">
-                <strong>Patient Name:</strong> {patient_name}<br>
-                <strong>Phone:</strong> {patient_phone}
-            </td>
-            <td style="vertical-align: top; text-align: right;">
-                <strong>Status:</strong> {invoice.status}<br>
-                <strong>Payment Mode:</strong> {payment_mode_str}
-            </td>
-        </tr>
-    </table>
-
-    <table class="items-table">
-        <thead>
-            <tr>
-                <th style="text-align: center; width: 40px;">#</th>
-                <th>Medicine Name</th>
-                <th style="text-align: center; width: 60px;">Qty</th>
-                <th style="text-align: right; width: 100px;">Unit Price</th>
-                <th style="text-align: right; width: 100px;">Line Total</th>
-            </tr>
-        </thead>
-        <tbody>
-            {item_rows}
-        </tbody>
-    </table>
-
-    <table class="totals-table">
-        <tr>
-            <td>Subtotal:</td>
-            <td style="text-align: right;">{subtotal:.2f}</td>
-        </tr>
-        <tr>
-            <td>Discount ({invoice.discount_percentage or 0}%):</td>
-            <td style="text-align: right;">-{discount_amount:.2f}</td>
-        </tr>
-        <tr>
-            <td>GST / Tax ({invoice.tax_percentage or 0}%):</td>
-            <td style="text-align: right;">+{tax_amount:.2f}</td>
-        </tr>
-        <tr class="grand-total">
-            <td>Total Amount:</td>
-            <td style="text-align: right;">{total_amount:.2f}</td>
-        </tr>
-    </table>
-
-    <div style="clear: both; padding-top: 40px; text-align: center; color: #777;">
-        <p>Thank you for choosing {hosp_name}! Wish you good health.</p>
-    </div>
-</body>
-</html>"""
 
         try:
             pdf_bytes = html_to_pdf(html_content)
@@ -3435,6 +3479,13 @@ class PharmacyService:
                     # Create the linked inventory item
                     from app.models.inventory_model import InventoryItem, WarehouseStock, Warehouse
                     sku = generate_medicine_sku()
+                    val_dict = validated_data.model_dump()
+                    val_dict.pop("hospital_id", None)
+                    purchase_cost = val_dict.pop("purchase_cost", None)
+                    avg_cost = None
+                    if purchase_cost is not None and (validated_data.stock_quantity or 0) > 0:
+                        avg_cost = float(purchase_cost)
+
                     inv_item = InventoryItem(
                         name=validated_data.name,
                         sku=sku,
@@ -3442,7 +3493,7 @@ class PharmacyService:
                         category=validated_data.category,
                         quantity=validated_data.stock_quantity if validated_data.stock_quantity is not None else 0,
                         unit=validated_data.unit,
-                        unit_cost=validated_data.unit_price or 0.0,
+                        unit_cost=avg_cost if avg_cost is not None else (validated_data.unit_price or 0.0),
                         reorder_level=validated_data.reorder_level if validated_data.reorder_level is not None else 10,
                         expiry_date=validated_data.expiry_date,
                         hospital_id=hospital_id,
@@ -3451,9 +3502,13 @@ class PharmacyService:
                     await self.db.flush()
 
                     # Create the medicine
-                    val_dict = validated_data.model_dump()
-                    val_dict.pop("hospital_id", None)
-                    medicine = Medicine(hospital_id=hospital_id, sku=sku, inventory_item_id=inv_item.id, **val_dict)
+                    medicine = Medicine(
+                        hospital_id=hospital_id,
+                        sku=sku,
+                        inventory_item_id=inv_item.id,
+                        average_unit_cost=avg_cost,
+                        **val_dict,
+                    )
                     medicine = await self.medicine_repo.create(medicine)
 
                     if hospital_id is not None and (medicine.stock_quantity or 0) > 0:

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 from pydantic import ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -89,9 +89,19 @@ class TestOrderCreate(BaseSchema):
         description="List of LabTest IDs (use a 1-element list like [1] for a single test)",
     )
     appointment_id: int | None = None
-    priority: str = "normal"
+    priority: Literal["low", "normal", "high", "urgent"]
     notes: str | None = None
     hospital_id: int | None = None
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def validate_priority(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Priority must be one of: low, normal, high, urgent")
+        cleaned = v.strip().lower()
+        if cleaned not in {"low", "normal", "high", "urgent"}:
+            raise ValueError("Priority must be one of: low, normal, high, urgent")
+        return cleaned
 
     @model_validator(mode="after")
     def validate_test_selection(self) -> "TestOrderCreate":
@@ -135,6 +145,12 @@ class TestOrderResponse(BaseSchema):
     test_code: str | None = None
     department_name: str | None = None
     created_by_name: str | None = None
+
+    # Sample collection details (populated from latest collected sample when available)
+    collected_at: datetime | None = None
+    volume: str | None = None
+    collected_by: int | None = None
+    collected_by_name: str | None = None
 
 
 class TestOrderStatusCounts(BaseSchema):

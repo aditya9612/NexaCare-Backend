@@ -133,6 +133,7 @@ class TestOrderRepository:
                 selectinload(TestOrder.doctor),
                 selectinload(TestOrder.department),
                 selectinload(TestOrder.created_by_user),
+                selectinload(TestOrder.samples).selectinload(Sample.collected_by_user),
             )
         )
         if hospital_id is not None:

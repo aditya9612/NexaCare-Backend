@@ -1,9 +1,10 @@
 from datetime import date, datetime, time
 from enum import Enum
+from typing import Any
 
 from pydantic import Field, field_validator, model_validator
 
-from app.core.constants import BookingSource, AppointmentType
+from app.core.constants import BookingSource, AppointmentType, ConsultationType
 from app.schemas.common_schema import BaseSchema, PaginatedResponse
 
 
@@ -39,6 +40,26 @@ def normalize_booking_source_value(v):
     return v
 
 
+def normalize_and_validate_consultation_type(v: Any) -> ConsultationType | None:
+    if v is None:
+        return None
+    if isinstance(v, ConsultationType):
+        return v
+    if isinstance(v, str):
+        clean = v.strip()
+        if not clean:
+            return None
+        for option in ConsultationType:
+            if clean == option.value:
+                return option
+        allowed = ", ".join(opt.value for opt in ConsultationType)
+        raise ValueError(
+            f"Invalid consultation_type: '{clean}'. Allowed options are: {allowed}"
+        )
+    allowed = ", ".join(opt.value for opt in ConsultationType)
+    raise ValueError(f"Invalid consultation_type. Allowed options are: {allowed}")
+
+
 class AppointmentCreate(BaseSchema):
     patient_id: int
     doctor_id: int
@@ -52,7 +73,13 @@ class AppointmentCreate(BaseSchema):
     )
     symptoms: str | None = None
     notes: str | None = None
-    consultation_type: str | None = None
+    consultation_type: ConsultationType | None = Field(
+        default=None,
+        description=(
+            "Predefined consultation type: New Consultation, Follow-up Consultation, "
+            "Emergency Consultation, Teleconsultation, or Second Opinion"
+        ),
+    )
     patient_name: str | None = None
     age: int | None = None
     patient_mobile_number: str | None = None
@@ -80,6 +107,11 @@ class AppointmentCreate(BaseSchema):
     @classmethod
     def normalize_booking_source(cls, v):
         return normalize_booking_source_value(v)
+
+    @field_validator("consultation_type", mode="before")
+    @classmethod
+    def validate_consultation_type(cls, v):
+        return normalize_and_validate_consultation_type(v)
 
     @field_validator("appointment_time", mode="before")
     @classmethod
@@ -110,7 +142,13 @@ class AppointmentUpdate(BaseSchema):
     appointment_status: str | None = None
     symptoms: str | None = None
     notes: str | None = None
-    consultation_type: str | None = None
+    consultation_type: ConsultationType | None = Field(
+        default=None,
+        description=(
+            "Predefined consultation type: New Consultation, Follow-up Consultation, "
+            "Emergency Consultation, Teleconsultation, or Second Opinion"
+        ),
+    )
     admission_status: str | None = None
     admission_recommended: bool | None = None
     admission_reason: str | None = None
@@ -135,6 +173,11 @@ class AppointmentUpdate(BaseSchema):
     @classmethod
     def normalize_booking_source(cls, v):
         return normalize_booking_source_value(v)
+
+    @field_validator("consultation_type", mode="before")
+    @classmethod
+    def validate_consultation_type(cls, v):
+        return normalize_and_validate_consultation_type(v)
 
     @field_validator("appointment_time", mode="before")
     @classmethod

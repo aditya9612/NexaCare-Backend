@@ -55,34 +55,56 @@ def upgrade() -> None:
         sub_cols = {c["name"] for c in insp.get_columns("subscriptions")}
         if "hospital_id" not in sub_cols:
             op.add_column("subscriptions", sa.Column("hospital_id", sa.Integer(), nullable=True))
-            # Attempt deterministic backfill ONLY from audit_logs -> users without guessing
-            if "audit_logs" in existing_tables and "users" in existing_tables:
-                conn.execute(
-                    sa.text(
-                        """
-                        UPDATE subscriptions s
-                        JOIN (
-                            SELECT CAST(a.resource_id AS UNSIGNED) AS sub_id, MIN(u.hospital_id) AS hosp_id
-                            FROM audit_logs a
-                            JOIN users u ON a.user_id = u.id
-                            WHERE a.table_name = 'subscriptions'
-                              AND u.hospital_id IS NOT NULL
-                            GROUP BY CAST(a.resource_id AS UNSIGNED)
-                            HAVING COUNT(DISTINCT u.hospital_id) = 1
-                        ) m ON m.sub_id = s.id
-                        SET s.hospital_id = m.hosp_id
-                        WHERE s.hospital_id IS NULL
-                        """
+
+        # Attempt deterministic backfill ONLY from audit_logs -> users without guessing
+        if "audit_logs" in existing_tables and "users" in existing_tables:
+            audit_cols = {c["name"] for c in insp.get_columns("audit_logs")}
+            entity_col = "resource" if "resource" in audit_cols else ("table_name" if "table_name" in audit_cols else None)
+            if entity_col and "resource_id" in audit_cols:
+                has_hosp_col = "hospital_id" in audit_cols
+                has_user_col = "user_id" in audit_cols
+                if has_hosp_col and has_user_col:
+                    hosp_expr = "COALESCE(a.hospital_id, u.hospital_id)"
+                    join_clause = "LEFT JOIN users u ON a.user_id = u.id"
+                elif has_hosp_col:
+                    hosp_expr = "a.hospital_id"
+                    join_clause = ""
+                elif has_user_col:
+                    hosp_expr = "u.hospital_id"
+                    join_clause = "JOIN users u ON a.user_id = u.id"
+                else:
+                    hosp_expr = None
+                    join_clause = ""
+
+                if hosp_expr:
+                    conn.execute(
+                        sa.text(
+                            f"""
+                            UPDATE subscriptions s
+                            JOIN (
+                                SELECT CAST(a.resource_id AS UNSIGNED) AS sub_id, MIN({hosp_expr}) AS hosp_id
+                                FROM audit_logs a
+                                {join_clause}
+                                WHERE a.{entity_col} = 'subscriptions'
+                                  AND a.resource_id REGEXP '^[0-9]+$'
+                                  AND {hosp_expr} IS NOT NULL
+                                GROUP BY CAST(a.resource_id AS UNSIGNED)
+                                HAVING COUNT(DISTINCT {hosp_expr}) = 1
+                            ) m ON m.sub_id = s.id
+                            SET s.hospital_id = m.hosp_id
+                            WHERE s.hospital_id IS NULL
+                            """
+                        )
                     )
-                )
-            unmapped_count = conn.execute(
-                sa.text("SELECT COUNT(*) FROM subscriptions WHERE hospital_id IS NULL")
-            ).scalar() or 0
-            if unmapped_count > 0:
-                logger.warning(
-                    "Leaving %s legacy subscription row(s) with hospital_id=NULL rather than guessing.",
-                    unmapped_count,
-                )
+
+        unmapped_count = conn.execute(
+            sa.text("SELECT COUNT(*) FROM subscriptions WHERE hospital_id IS NULL")
+        ).scalar() or 0
+        if unmapped_count > 0:
+            logger.warning(
+                "Leaving %s legacy subscription row(s) with hospital_id=NULL rather than guessing.",
+                unmapped_count,
+            )
 
         # Refresh inspector after potential column additions
         insp = sa.inspect(conn)

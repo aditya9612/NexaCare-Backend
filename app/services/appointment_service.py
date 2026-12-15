@@ -608,6 +608,8 @@ class AppointmentService:
         queue_tok = await self.repo.get_next_queue_token(data.appointment_date)
         requested_bed_id = getattr(data, "bed_id", None)
         appointment_data = data.model_dump(exclude={"patient_name", "age", "patient_mobile_number", "bed_id"})
+        if hasattr(appointment_data.get("consultation_type"), "value"):
+            appointment_data["consultation_type"] = appointment_data["consultation_type"].value
         appointment_data["booking_source"] = self._resolve_booking_source(
             appointment_data.get("booking_source"),
             current_user,
@@ -713,6 +715,8 @@ class AppointmentService:
                 raise ForbiddenException("You do not have permission to access or update this appointment")
 
         update_data = data.model_dump(exclude_unset=True)
+        if hasattr(update_data.get("consultation_type"), "value"):
+            update_data["consultation_type"] = update_data["consultation_type"].value
 
         old_status_norm = str(appointment.appointment_status or "").strip().lower()
         was_no_show = old_status_norm in ("no show", "no-show", "no_show")

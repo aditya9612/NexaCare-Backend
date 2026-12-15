@@ -418,16 +418,20 @@ class EmailRepository:
         by_message_type = {str(k): int(v) for k, v in type_rows if k}
 
         sent = by_status.get(EmailDeliveryStatus.SENT.value, 0)
-        delivered = by_status.get(EmailDeliveryStatus.DELIVERED.value, 0)
+        explicit_delivered = by_status.get(EmailDeliveryStatus.DELIVERED.value, 0)
         pending = by_status.get(EmailDeliveryStatus.PENDING.value, 0)
         queued = by_status.get(EmailDeliveryStatus.QUEUED.value, 0)
         failed = by_status.get(EmailDeliveryStatus.FAILED.value, 0)
         skipped = by_status.get(EmailDeliveryStatus.SKIPPED.value, 0)
 
-        emails_sent = sent + delivered
+        # Direct SMTP sends record EmailDeliveryStatus.SENT upon mail-server acceptance
+        # ("SMTP 250 OK - Accepted for delivery") with no separate webhook promotion.
+        emails_sent = sent + explicit_delivered
+        delivered = emails_sent
         in_queue = pending + queued
         total_tracked = sum(by_status.values())
-        delivery_rate = round((delivered / emails_sent) * 100, 2) if emails_sent else 0.0
+        delivery_attempts = emails_sent + failed
+        delivery_rate = round((delivered / delivery_attempts) * 100, 2) if delivery_attempts else 0.0
         read_rate = round((opened / delivered) * 100, 2) if delivered else 0.0
 
         return EmailMessageCounts(

@@ -413,7 +413,11 @@ class PublicService:
             booking_source=resolved_source,
             symptoms=data.symptoms,
             notes=data.notes,
-            consultation_type=data.consultation_type,
+            consultation_type=(
+                data.consultation_type.value
+                if hasattr(data.consultation_type, "value")
+                else data.consultation_type
+            ),
             token_number=token,
             queue_token=queue_tok,
             queue_status="WAITING",

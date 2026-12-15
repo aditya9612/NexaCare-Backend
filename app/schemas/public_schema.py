@@ -2,9 +2,10 @@ from datetime import date, time
 from typing import Any, List, Optional
 from pydantic import Field, field_validator, model_validator
 
-from app.core.constants import BookingSource
+from app.core.constants import BookingSource, ConsultationType
 from app.schemas.appointment_schema import (
     normalize_and_validate_appointment_type,
+    normalize_and_validate_consultation_type,
     normalize_booking_source_value,
 )
 from app.schemas.common_schema import BaseSchema
@@ -63,7 +64,13 @@ class QuickBookingRequest(BaseSchema):
     )
     symptoms: Optional[str] = None
     notes: Optional[str] = None
-    consultation_type: Optional[str] = None
+    consultation_type: Optional[ConsultationType] = Field(
+        default=None,
+        description=(
+            "Predefined consultation type: New Consultation, Follow-up Consultation, "
+            "Emergency Consultation, Teleconsultation, or Second Opinion"
+        ),
+    )
     admission_status: Optional[str] = None
     admission_recommended: Optional[bool] = False
     admission_reason: Optional[str] = None
@@ -100,6 +107,11 @@ class QuickBookingRequest(BaseSchema):
     @classmethod
     def normalize_booking_source(cls, v: Any) -> Any:
         return normalize_booking_source_value(v)
+
+    @field_validator("consultation_type", mode="before")
+    @classmethod
+    def validate_consultation_type(cls, v: Any) -> Any:
+        return normalize_and_validate_consultation_type(v)
 
     @field_validator("appointment_time", mode="before")
     @classmethod

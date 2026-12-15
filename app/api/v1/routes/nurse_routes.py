@@ -63,6 +63,7 @@ from app.schemas.nurse_communication_schema import (
     EmergencyAlertCreate,
     EmergencyAlertUpdate,
     EmergencyAlertResponse,
+    EmergencyAlertListResponse,
 )
 from typing import List, Optional
 from app.utils.pagination import PaginatedResult
@@ -1323,12 +1324,43 @@ async def create_emergency_alert(
     return APIResponse(message="Emergency alert recorded successfully", data=result)
 
 
-@singular_router.get("/emergency-alerts", response_model=APIResponse[List[EmergencyAlertResponse]])
+@singular_router.get("/emergency-alerts", response_model=APIResponse[EmergencyAlertListResponse])
 async def list_nurse_emergency_alerts(
     db: DbSession,
     current_user: CurrentUser,
+    search: str | None = Query(
+        None,
+        description="Search by patient name, patient ID, alert ID, or nurse name",
+    ),
+    date_filter: str | None = Query(
+        None,
+        description="Date filter preset: today, yesterday, last_7_days, custom",
+    ),
+    start_date: date | None = Query(None, description="Custom start date (YYYY-MM-DD)"),
+    end_date: date | None = Query(None, description="Custom end date (YYYY-MM-DD)"),
+    nurse_id: int | None = Query(
+        None, gt=0, description="Filter by Nurse ID (omit for all nurses)"
+    ),
+    sort_by: str = Query(
+        "pending",
+        description="Sort alerts: pending (default, pending first), pending_first, created_at, acknowledged_at, status",
+    ),
+    sort_order: str = Query("desc", description="Sort order: asc or desc"),
+    x_hospital_id: Optional[int] = Header(
+        None, alias="X-Hospital-Id", description="Tenant Hospital ID (Super Admin override)"
+    ),
 ):
-    result = await NurseCommunicationService(db).get_nurse_emergency_alerts(current_user.id)
+    result = await NurseCommunicationService(db).list_emergency_alerts(
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+        search=search,
+        date_filter=date_filter,
+        start_date=start_date,
+        end_date=end_date,
+        nurse_id=nurse_id,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
     return APIResponse(message="Emergency alerts retrieved successfully", data=result)
 
 

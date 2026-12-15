@@ -120,6 +120,21 @@ class AppointmentService:
         if status not in ("available", "busy"):
             raise ConflictException("Doctor is not available for appointments")
 
+    async def _deactivate_nurse_assignments_if_discharged(self, appointment: Appointment) -> None:
+        if (appointment.admission_status or "").strip().lower() != "discharged":
+            return
+        from app.models.nurse_model import NursePatientAssignment
+        from sqlalchemy import func, update
+
+        await self.db.execute(
+            update(NursePatientAssignment)
+            .where(
+                NursePatientAssignment.patient_id == appointment.patient_id,
+                func.lower(func.trim(NursePatientAssignment.status)) == "active",
+            )
+            .values(status="Inactive", patient_status="Discharged")
+        )
+
 
 
     async def _resolve_and_validate_tenant_id(
@@ -832,17 +847,7 @@ class AppointmentService:
                 appointment.queue_status = "COMPLETED"
         elif appointment.appointment_status in (AppointmentStatus.NO_SHOW, "No Show", "no-show", "no_show"):
             appointment.queue_status = "SKIPPED"
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -895,17 +900,7 @@ class AppointmentService:
         appointment.appointment_status = AppointmentStatus.PENDING
         if data.notes:
             appointment.notes = data.notes
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("reschedule", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -963,17 +958,7 @@ class AppointmentService:
         appointment.queue_status = "CANCELLED"
         if data.reason:
             appointment.notes = data.reason
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("cancel", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
 
@@ -1032,17 +1017,7 @@ class AppointmentService:
             raise BadRequestException("Cannot confirm a no-show appointment")
             
         appointment.appointment_status = AppointmentStatus.CONFIRMED
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("confirm", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         await self._notify_confirmation_safely(appointment, user_id)
@@ -2166,17 +2141,7 @@ class AppointmentService:
         appointment.triage_level = data.triage_level
         if data.triage_notes is not None:
             appointment.triage_notes = data.triage_notes
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_triage", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)
@@ -2201,17 +2166,7 @@ class AppointmentService:
             appointment.referral_reason = data.referral_reason
         if data.notes:
             appointment.notes = f"{appointment.notes or ''}\n[Disposition Notes]: {data.notes}".strip()
-        if (appointment.admission_status or "").strip().lower() == "discharged":
-            from app.models.nurse_model import NursePatientAssignment
-            from sqlalchemy import update
-            await self.db.execute(
-                update(NursePatientAssignment)
-                .where(
-                    NursePatientAssignment.patient_id == appointment.patient_id,
-                    NursePatientAssignment.status == "Active",
-                )
-                .values(status="Inactive")
-            )
+        await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_disposition", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         return AppointmentResponse.model_validate(appointment)

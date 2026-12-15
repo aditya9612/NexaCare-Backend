@@ -128,18 +128,39 @@ class DashboardService:
         )
 
     async def doctor_dashboard(self, user: User) -> DoctorDashboardResponse:
-        from app.models.lab_model import TestOrder
-        from app.core.constants import LabOrderStatus
-        from app.schemas.dashboard_schema import PendingLabReportsSummary, PendingLabReportItem, PrescriptionSummary
+        from app.core.constants import LabOrderStatus, LabReportStatus, PharmacyStatus, UserRole
+        from app.core.dependencies import resolve_tenant_id
+        from app.core.exceptions import NotFoundException
+        from app.models.lab_model import LabReport, TestOrder
         from app.models.pharmacy_model import Prescription
-        from app.schemas.pharmacy_schema import PrescriptionResponse, PrescriptionItemResponse
+        from app.repositories.lab_repository import LabReportRepository
+        from app.schemas.dashboard_schema import PendingLabReportItem, PendingLabReportsSummary, PrescriptionSummary
+        from app.schemas.lab_schema import LabReportResponse
+        from app.schemas.pharmacy_schema import PrescriptionItemResponse, PrescriptionResponse
         from sqlalchemy.orm import selectinload
 
-        doctor_result = await self.db.execute(
-            select(Doctor).where(Doctor.user_id == user.id, Doctor.is_deleted.is_(False))
+        hospital_id = resolve_tenant_id(user)
+
+        doctor_query = select(Doctor).where(
+            Doctor.user_id == user.id,
+            Doctor.is_deleted.is_(False),
         )
+        if hospital_id is not None:
+            doctor_query = doctor_query.where(Doctor.hospital_id == hospital_id)
+
+        doctor_result = await self.db.execute(doctor_query)
         doctor = doctor_result.scalar_one_or_none()
         if not doctor:
+            role_name = user.role.name if user.role and user.role.name else ""
+            base_role = getattr(user.role, "base_role_type", None) or ""
+            is_doctor_user = (
+                role_name.strip().lower() == UserRole.DOCTOR.lower()
+                or base_role.strip().upper() == "DOCTOR"
+            )
+            if is_doctor_user:
+                raise NotFoundException(
+                    "Doctor profile not found for this user. Please contact Hospital Admin to onboard or link your doctor profile."
+                )
             return DoctorDashboardResponse(
                 today_patients=0,
                 upcoming_appointments=[],
@@ -156,43 +177,52 @@ class DashboardService:
         from app.utils.helpers import get_today_ist
         today = get_today_ist()
 
-        today_appts = await self.appointment_repo.list_all(
-            doctor_id=doctor.id, appointment_date=today, limit=100
+        excluded_today_statuses = ["cancelled", "canceled", "no show", "no-show"]
+        today_patients_q = (
+            select(func.count(func.distinct(Appointment.patient_id)))
+            .select_from(Appointment)
+            .join(Patient, Appointment.patient_id == Patient.id)
+            .where(
+                Appointment.doctor_id == doctor.id,
+                Appointment.appointment_date == today,
+                Patient.is_deleted.is_(False),
+                func.lower(func.coalesce(Appointment.appointment_status, "")).notin_(excluded_today_statuses),
+            )
         )
-        patient_ids = {a.patient_id for a in today_appts}
+        if hospital_id is not None:
+            today_patients_q = today_patients_q.where(Appointment.hospital_id == hospital_id)
+        today_patients_count = await self.db.scalar(today_patients_q) or 0
 
         upcoming = await self.appointment_repo.get_upcoming_appointments(
-            doctor_id=doctor.id, limit=10
+            doctor_id=doctor.id, limit=10, hospital_id=hospital_id
         )
 
         completed = await self.appointment_repo.count_all(
-            doctor_id=doctor.id, status=AppointmentStatus.COMPLETED
+            doctor_id=doctor.id, status=AppointmentStatus.COMPLETED, hospital_id=hospital_id
         )
 
         pending_statuses = [LabOrderStatus.ORDERED, LabOrderStatus.SAMPLE_COLLECTED, LabOrderStatus.IN_PROGRESS]
+        pending_lab_filters = [
+            TestOrder.doctor_id == doctor.id,
+            TestOrder.is_deleted.is_(False),
+            Patient.is_deleted.is_(False),
+            TestOrder.status.in_(pending_statuses),
+        ]
+        if hospital_id is not None:
+            pending_lab_filters.append(TestOrder.hospital_id == hospital_id)
 
         # Count total pending test orders (excluding soft-deleted patients)
         total_pending_labs = await self.db.scalar(
             select(func.count()).select_from(TestOrder)
             .join(Patient, TestOrder.patient_id == Patient.id)
-            .where(
-                TestOrder.doctor_id == doctor.id,
-                TestOrder.is_deleted.is_(False),
-                Patient.is_deleted.is_(False),
-                TestOrder.status.in_(pending_statuses)
-            )
+            .where(*pending_lab_filters)
         ) or 0
 
         # Fetch pending test orders (excluding soft-deleted patients)
         recent_labs_result = await self.db.execute(
             select(TestOrder)
             .join(Patient, TestOrder.patient_id == Patient.id)
-            .where(
-                TestOrder.doctor_id == doctor.id,
-                TestOrder.is_deleted.is_(False),
-                Patient.is_deleted.is_(False),
-                TestOrder.status.in_(pending_statuses)
-            )
+            .where(*pending_lab_filters)
             .order_by(TestOrder.created_at.desc())
         )
         recent_labs = list(recent_labs_result.scalars().all())
@@ -211,36 +241,35 @@ class DashboardService:
         ]
 
         # Lifetime prescription summary for this doctor (not limited to today)
+        prescription_filters = [
+            Prescription.doctor_id == doctor.id,
+            Prescription.is_deleted.is_(False),
+        ]
+        if hospital_id is not None:
+            prescription_filters.append(Prescription.hospital_id == hospital_id)
+
         total_prescriptions = await self.db.scalar(
-            select(func.count(Prescription.id)).where(
-                Prescription.doctor_id == doctor.id,
-                Prescription.is_deleted.is_(False)
-            )
+            select(func.count(Prescription.id)).where(*prescription_filters)
         ) or 0
 
         pending_prescriptions = await self.db.scalar(
             select(func.count(Prescription.id)).where(
-                Prescription.doctor_id == doctor.id,
-                Prescription.status == "pending",
-                Prescription.is_deleted.is_(False)
+                *prescription_filters,
+                func.lower(Prescription.status) == PharmacyStatus.PENDING.lower(),
             )
         ) or 0
 
         dispensed_prescriptions = await self.db.scalar(
             select(func.count(Prescription.id)).where(
-                Prescription.doctor_id == doctor.id,
-                Prescription.status == "dispensed",
-                Prescription.is_deleted.is_(False)
+                *prescription_filters,
+                func.lower(Prescription.status) == PharmacyStatus.DISPENSED.lower(),
             )
         ) or 0
 
         recent_prescriptions_result = await self.db.execute(
             select(Prescription)
             .options(selectinload(Prescription.items))
-            .where(
-                Prescription.doctor_id == doctor.id,
-                Prescription.is_deleted.is_(False)
-            )
+            .where(*prescription_filters)
             .order_by(Prescription.created_at.desc())
             .limit(5)
         )
@@ -252,31 +281,30 @@ class DashboardService:
             resp.items = [PrescriptionItemResponse.model_validate(i) for i in p.items]
             recent_prescriptions.append(resp)
 
-        from app.repositories.lab_repository import LabReportRepository
-        from app.schemas.lab_schema import LabReportResponse
-        from app.models.lab_model import LabReport
-        from app.core.constants import LabReportStatus
-
         upcoming_labs = await LabReportRepository(self.db).get_upcoming_lab_reports(
-            doctor_id=doctor.id, limit=10
+            doctor_id=doctor.id, limit=10, hospital_id=hospital_id
         )
         lab_reports_list = [LabReportResponse.model_validate(r) for r in upcoming_labs]
+
+        pending_report_filters = [
+            TestOrder.doctor_id == doctor.id,
+            TestOrder.is_deleted.is_(False),
+            Patient.is_deleted.is_(False),
+            LabReport.status == LabReportStatus.PENDING_APPROVAL,
+        ]
+        if hospital_id is not None:
+            pending_report_filters.append(TestOrder.hospital_id == hospital_id)
 
         pending_labs_count_val = await self.db.scalar(
             select(func.count(LabReport.id))
             .select_from(LabReport)
             .join(TestOrder, LabReport.test_order_id == TestOrder.id)
             .join(Patient, TestOrder.patient_id == Patient.id)
-            .where(
-                TestOrder.doctor_id == doctor.id,
-                TestOrder.is_deleted.is_(False),
-                Patient.is_deleted.is_(False),
-                LabReport.status == LabReportStatus.PENDING_APPROVAL,
-            )
-        ) or len(lab_reports_list)
+            .where(*pending_report_filters)
+        ) or 0
 
         return DoctorDashboardResponse(
-            today_patients=len(patient_ids),
+            today_patients=today_patients_count,
             upcoming_appointments=[AppointmentResponse.model_validate(a) for a in upcoming],
             completed_consultations=completed,
             pending_lab_reports=PendingLabReportsSummary(

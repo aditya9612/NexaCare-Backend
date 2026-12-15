@@ -560,6 +560,7 @@ class ExpenseService:
         hospital_id = resolve_tenant_id(current_user)
 
         summary = await self.expense_repo.get_summary(start_date, end_date, hospital_id=hospital_id)
+        summary["total_vendors"] = await self.vendor_repo.count_all(hospital_id=hospital_id)
 
         # Now query and aggregate pharmacy purchases (expenses)
         from app.models.pharmacy_model import Purchase, Supplier
@@ -684,14 +685,6 @@ class ExpenseService:
                         "count": cnt
                     })
             summary["by_status"] = by_status
-
-            # Count distinct suppliers from purchases in addition to general vendors
-            distinct_supplier_stmt = select(
-                func.count(func.distinct(Purchase.supplier_id))
-            ).where(*purchase_filter, Purchase.supplier_id.isnot(None))
-            distinct_supp_res = await self.db.execute(distinct_supplier_stmt)
-            pharm_vendors_count = int(distinct_supp_res.scalar() or 0)
-            summary["total_vendors"] = summary.get("total_vendors", 0) + pharm_vendors_count
 
             # 4. Monthly summary
             monthly_summary = list(summary.get("monthly_summary", []))

@@ -65,11 +65,11 @@
 
     .hospital-logo {
       display: block;
-      max-height: 42px;
-      max-width: 108px;
-      height: 42px;
-      width: auto;
-      object-fit: contain;
+      width: 50mm;
+      min-width: 50mm;
+      max-width: 50mm;
+      max-height: none;
+      height: auto;
     }
 
     .brand-title {
@@ -274,7 +274,7 @@
     }
 
     .suggestions-body {
-      min-height: 605px;
+      min-height: 540px;
       padding: 10px;
       background-color: #ffffff;
     }
@@ -431,7 +431,7 @@
     </table>
   </div>
 
-  <!-- 3. Doctor Details & Patient Details -->
+  <!-- 3. Patient Details -->
   <div class="meta-box">
     <table class="meta-table">
       <colgroup>
@@ -440,25 +440,27 @@
       </colgroup>
       <thead>
         <tr>
-          <th class="meta-col-head meta-col-head-left" style="width: 50%;">Doctor Details</th>
-          <th class="meta-col-head" style="width: 50%;">Patient Details</th>
+          <th class="meta-col-head" colspan="2">Patient Details</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td class="meta-col meta-col-left" style="width: 50%;">
-            <div><span class="lbl">Doctor Name:</span> {{ doctor_name | default('-', true) }}</div>
-            <div><span class="lbl">Qualification / Specialization:</span> {{ doctor_spec_qual | default('-', true) }}
-            </div>
-            <div><span class="lbl">Department:</span> {{ department_name | default('-', true) }}</div>
-            <div><span class="lbl">Medical Reg. No:</span> {{ doctor_license | default('-', true) }}</div>
+            <div><span class="lbl">UHID / Patient ID:</span> {{ patient_code | default('-', true) }}</div>
+            <div><span class="lbl">Full Name:</span> {{ patient_name | default('-', true) }}</div>
+            <div><span class="lbl">Date of Birth:</span> {{ patient_dob | default('-', true) }}</div>
+            <div><span class="lbl">Age / Gender:</span> {{ patient_gender_age | default('-', true) }}</div>
+            <div><span class="lbl">Blood Group:</span> {{ patient_blood_group | default('-', true) }}</div>
           </td>
           <td class="meta-col" style="width: 50%;">
-            <div><span class="lbl">Patient Name:</span> {{ patient_name | default('-', true) }}</div>
-            <div><span class="lbl">UHID / Patient Code:</span> {{ patient_code | default('-', true) }}</div>
-            <div><span class="lbl">Gender / Age:</span> {{ patient_gender_age | default('-', true) }}</div>
             <div><span class="lbl">Phone:</span> {{ patient_phone | default('-', true) }}</div>
-            <div><span class="lbl">Known Allergies:</span> {{ patient_allergies | default('-', true) }}</div>
+            <div><span class="lbl">Email:</span> {{ patient_email | default('-', true) }}</div>
+            <div><span class="lbl">Address:</span> {{ patient_address | default('-', true) }}</div>
+            <div><span class="lbl">Emergency Contact:</span> {{ patient_emergency_contact | default('-', true) }}</div>
+            <div><span class="lbl">Patient Status:</span> {{ patient_status | default('-', true) }}</div>
+            {% if patient_allergies and patient_allergies != '-' %}
+            <div><span class="lbl">Known Allergies:</span> {{ patient_allergies }}</div>
+            {% endif %}
           </td>
         </tr>
       </tbody>

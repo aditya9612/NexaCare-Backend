@@ -963,6 +963,7 @@ class PatientService:
                     )
 
         if format_type == "excel":
+            import base64
             import openpyxl
             from openpyxl.styles import Alignment, Font, PatternFill
             from openpyxl.utils import get_column_letter
@@ -971,58 +972,84 @@ class PatientService:
             ws = wb.active
             ws.title = "Patients Export"
 
-            # Set row dimensions for header area to ensure proper logo spacing
-            ws.row_dimensions[1].height = 24
-            ws.row_dimensions[2].height = 20
-            ws.row_dimensions[3].height = 18
-            ws.row_dimensions[4].height = 12
+            # Resolve hospital logo (50 mm width at 96 DPI ≈ 189 px, preserving aspect ratio)
+            logo_img = None
+            try:
+                from openpyxl.drawing.image import Image as XLImage
+
+                logo_source = None
+                raw_data_uri = getattr(branding, "logo_data_uri", None)
+                if hospital_logo and os.path.exists(hospital_logo):
+                    logo_source = hospital_logo
+                elif raw_data_uri and "," in raw_data_uri:
+                    b64_part = raw_data_uri.split(",", 1)[1].strip()
+                    logo_source = BytesIO(base64.b64decode(b64_part))
+
+                if logo_source is not None:
+                    logo_img = XLImage(logo_source)
+                    target_w_px = round(50 * 96 / 25.4)  # 50 mm -> ~189 px
+                    orig_w = getattr(logo_img, "width", 0) or 0
+                    orig_h = getattr(logo_img, "height", 0) or 0
+                    if orig_w > 0 and orig_h > 0:
+                        scale = target_w_px / orig_w
+                        logo_img.width = target_w_px
+                        logo_img.height = max(1, int(round(orig_h * scale)))
+                    else:
+                        logo_img.width = target_w_px
+                        logo_img.height = 60
+                    ws.add_image(logo_img, "A1")
+            except Exception:
+                logo_img = None
+
+            # Set row dimensions for header area; expand if needed so logo never overlaps Row 5
+            r1_h, r2_h, r3_h, r4_h = 26.0, 22.0, 20.0, 12.0
+            if logo_img is not None:
+                needed_pt = (logo_img.height * 72.0 / 96.0) + 6.0
+                current_pt = r1_h + r2_h + r3_h
+                if needed_pt > current_pt:
+                    r4_h = max(r4_h, round(needed_pt - current_pt + 6.0, 1))
+            ws.row_dimensions[1].height = r1_h
+            ws.row_dimensions[2].height = r2_h
+            ws.row_dimensions[3].height = r3_h
+            ws.row_dimensions[4].height = r4_h
+
+            text_start_col = 3 if logo_img is not None else 1
+            text_start_letter = get_column_letter(text_start_col)
 
             # Row 1: Hospital Name
-            c1 = ws.cell(row=1, column=1, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital"))
+            c1 = ws.cell(row=1, column=text_start_col, value=sanitize_excel_cell(hospital_name or "NexaCare Hospital"))
             c1.font = Font(size=14, bold=True, color="2563EB")
             c1.alignment = Alignment(horizontal="left", vertical="center")
 
-            # Row 2: Hospital Address + Phone + Email
+            # Row 2: Hospital Address + Phone + Email + Website
+            hospital_website = getattr(branding, "hospital_website", None)
             sub_info = []
             if hospital_address:
                 sub_info.append(hospital_address)
             if hospital_phone:
                 sub_info.append(f"Phone: {hospital_phone}")
             if hospital_email:
-                sub_info.append(f"Contact: {hospital_email}")
-            c2 = ws.cell(row=2, column=1, value=" | ".join(sub_info) if sub_info else "Patient Management System")
+                sub_info.append(f"Email: {hospital_email}")
+            if hospital_website:
+                sub_info.append(f"Web: {hospital_website}")
+            c2 = ws.cell(row=2, column=text_start_col, value=sanitize_excel_cell(" | ".join(sub_info) if sub_info else "Patient Management System"))
             c2.font = Font(size=9, italic=True, color="475569")
-            c2.alignment = Alignment(horizontal="left", vertical="center")
+            c2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-            # Row 3: Patients Report + Generated timestamp
+            # Row 3: Export Title + Generated Date + Total Records
             gen_time = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
-            c3 = ws.cell(row=3, column=1, value=f"PATIENTS REPORT  |  Total Records: {len(patients)}  |  Generated At: {gen_time}")
+            c3 = ws.cell(
+                row=3,
+                column=text_start_col,
+                value=sanitize_excel_cell(f"PATIENTS REPORT  |  Generated At: {gen_time}  |  Total Records: {len(patients)}"),
+            )
             c3.font = Font(size=10, bold=True, color="1E293B")
             c3.alignment = Alignment(horizontal="left", vertical="center")
 
-            # Merge header text across A-M (cols 1-13) so it never overlaps the logo in N-P (cols 14-16)
-            ws.merge_cells("A1:M1")
-            ws.merge_cells("A2:M2")
-            ws.merge_cells("A3:M3")
-
-            # Embed logo if available (preserve aspect ratio and anchor neatly in top-right header area)
-            if hospital_logo and os.path.exists(hospital_logo):
-                try:
-                    from openpyxl.drawing.image import Image
-                    img = Image(hospital_logo)
-                    orig_w = getattr(img, "width", 0)
-                    orig_h = getattr(img, "height", 0)
-                    max_w, max_h = 160, 70
-                    if orig_w > 0 and orig_h > 0:
-                        scale = min(max_w / orig_w, max_h / orig_h)
-                        img.width = int(orig_w * scale)
-                        img.height = int(orig_h * scale)
-                    else:
-                        img.width = 140
-                        img.height = 70
-                    ws.add_image(img, "N1")
-                except Exception:
-                    pass
+            # Merge header text across C-P (or A-P when no logo) so text aligns cleanly to the right of the 50mm logo
+            ws.merge_cells(f"{text_start_letter}1:P1")
+            ws.merge_cells(f"{text_start_letter}2:P2")
+            ws.merge_cells(f"{text_start_letter}3:P3")
 
             # Row 4: Blank spacing
 
@@ -1074,8 +1101,9 @@ class PatientService:
                     else:
                         cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
-            # Freeze panes at A6 so table headers remain visible
+            # Freeze panes at A6 and enable auto-filter on Row 5 table headers
             ws.freeze_panes = "A6"
+            ws.auto_filter.ref = f"A5:P{len(patients) + 5}"
 
             # Auto-fit column widths with reasonable padding and min/max limits
             for col in ws.columns:
@@ -1091,6 +1119,10 @@ class PatientService:
                     else:
                         max_len = max(max_len, len(val_str))
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
+            if logo_img is not None:
+                # Ensure Columns A+B together are at least ~200 px wide so 50mm (~189px) logo never overlaps Column C text
+                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 12)
+                ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width or 12, 18)
             ws.column_dimensions["J"].width = 25  # Email
             ws.column_dimensions["K"].width = 30  # Full Address
             ws.column_dimensions["L"].width = 22  # Emergency Contact

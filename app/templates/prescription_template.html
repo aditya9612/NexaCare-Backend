@@ -23,30 +23,31 @@
       background: #ffffff;
     }
 
-    /* Header Section */
+    /* Header Section (Aligned with Billing Invoice PDF) */
     .header-table {
       width: 100%;
       border-collapse: collapse;
-      border-bottom: 1.5px solid #334155;
-      margin-bottom: 12px;
+      border-bottom: 1.5px solid #2563eb;
+      margin-bottom: 8px;
     }
 
     .header-left-cell {
       border: none;
-      padding: 0 10px 8px 0;
+      padding: 0 12px 8px 0;
       vertical-align: middle;
     }
 
     .header-logo-cell {
       border: none;
-      border-right: 1px solid #94a3b8;
-      padding: 0 10px 0 0;
+      border-right: 1px solid #cbd5e1;
+      padding: 0 12px 0 0;
       vertical-align: middle;
+      width: 1px;
     }
 
     .header-info-cell {
       border: none;
-      padding: 0 0 0 10px;
+      padding: 0 0 0 12px;
       vertical-align: middle;
     }
 
@@ -58,26 +59,21 @@
 
     .hospital-logo {
       display: block;
-      max-height: 48px;
-      max-width: 120px;
-      height: 48px;
+      max-width: 50mm;
+      max-height: 18mm;
       width: auto;
+      height: auto;
       object-fit: contain;
     }
 
     .brand-title {
-      font-size: 13.5pt;
+      font-size: 14pt;
       font-weight: bold;
       color: #111111;
-      letter-spacing: 0.3px;
-      line-height: 1.2;
-    }
-
-    .brand-sub {
-      font-size: 7.8pt;
-      color: #334155;
-      margin-top: 2px;
-      line-height: 1.35;
+      line-height: 1.15;
+      margin: 0;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
     }
 
     .header-right-cell {
@@ -101,24 +97,17 @@
     }
 
     .report-title {
-      font-size: 12pt;
+      font-size: 13pt;
       font-weight: bold;
       color: #111111;
       text-align: right;
       text-transform: uppercase;
       letter-spacing: 0.4px;
-      line-height: 1.2;
-    }
-
-    .meta-info {
-      font-size: 8pt;
-      color: #334155;
-      text-align: right;
-      margin-top: 3px;
-      line-height: 1.35;
+      line-height: 1.15;
     }
 
     .rh-nabh-cell {
+      width: 1px;
       vertical-align: middle;
       text-align: right;
       padding: 0 0 0 10px;
@@ -128,21 +117,86 @@
     .accreditation-logo {
       display: inline-block;
       max-height: 44px;
-      max-width: 66px;
+      max-width: 68px;
       height: auto;
       width: auto;
       object-fit: contain;
     }
 
-    /* Doctor & Patient Details Box */
-    .meta-box {
+    /* Two-Row Two-Column Info Boxes (Aligned with Billing Invoice PDF) */
+    .rh-doc-hosp-box {
       border: 1px solid #334155;
       background-color: #ffffff;
       border-radius: 5px;
-      padding: 9px 11px;
-      margin-bottom: 13px;
+      overflow: hidden;
+      margin-bottom: 6px;
       page-break-inside: avoid;
       break-inside: avoid;
+    }
+
+    .rh-patient-box {
+      border: 1px solid #334155;
+      background-color: #ffffff;
+      border-radius: 5px;
+      overflow: hidden;
+      margin-bottom: 10px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .rh-doc-hosp-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 9pt;
+      line-height: 1.34;
+      color: #111111;
+      background-color: #ffffff;
+    }
+
+    .rh-box-head {
+      background-color: #ffffff;
+      color: #111111;
+      font-size: 8.2pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.25px;
+      padding: 4px 9px;
+      border-bottom: 1px solid #cbd5e1;
+      text-align: left;
+    }
+
+    .rh-box-head-left {
+      border-right: 1px solid #94a3b8;
+    }
+
+    .rh-doc-col {
+      vertical-align: top;
+      padding: 5px 9px;
+      border: none;
+      border-right: 1px solid #94a3b8;
+      background-color: #ffffff;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .rh-hosp-col {
+      vertical-align: top;
+      padding: 5px 9px;
+      border: none;
+      background-color: #ffffff;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .rh-doc-name {
+      font-weight: bold;
+      font-size: 10pt;
+      color: #111111;
+    }
+
+    .rh-hosp-row-gap {
+      margin-top: 1.5px;
     }
 
     .meta-table {
@@ -323,7 +377,7 @@
 </head>
 <body>
 
-  <!-- Header Section -->
+  <!-- Header Section (Aligned with Billing Invoice PDF) -->
   <table class="header-table">
     <tr>
       <td class="header-left-cell">
@@ -331,28 +385,18 @@
           <tr>
             {% if logo_data_uri %}
             <td class="header-logo-cell">
-              <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Logo" />
+              <img src="{{ logo_data_uri }}" class="hospital-logo" alt="Hospital Logo" />
             </td>
             <td class="header-info-cell">
             {% elif logo_base64 %}
             <td class="header-logo-cell">
-              <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
+              <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Hospital Logo" />
             </td>
             <td class="header-info-cell">
             {% else %}
             <td class="header-info-cell-nologo">
             {% endif %}
               <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
-              <div class="brand-sub">
-                {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
-                {% if hospital_phone or hospital_email or hospital_website %}
-                <div>
-                  {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
-                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%- endif -%}
-                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{ hospital_website }}{%- endif -%}
-                </div>
-                {% endif %}
-              </div>
             </td>
           </tr>
         </table>
@@ -362,10 +406,6 @@
           <tr>
             <td class="rh-report-meta-cell">
               <div class="report-title">MEDICAL PRESCRIPTION</div>
-              <div class="meta-info">
-                <div><strong>Rx No:</strong> {{ prescription_number | default('-', true) }}</div>
-                <div><strong>Date:</strong> {{ created_str | default('-', true) }}</div>
-              </div>
             </td>
             {% if is_nabh_accredited and accreditation_logo_data_uri %}
             <td class="rh-nabh-cell">
@@ -378,30 +418,66 @@
     </tr>
   </table>
 
-  <!-- Doctor Details & Patient Details -->
-  <div class="meta-box">
-    <table class="meta-table">
-      <colgroup>
-        <col style="width: 50%;" />
-        <col style="width: 50%;" />
-      </colgroup>
-      <tr>
-        <td class="meta-col" style="width: 50%;">
-          <div class="meta-heading">DOCTOR DETAILS</div>
-          <div><span class="lbl">{{ doctor_name | default('-', true) }}</span></div>
-          <div>{{ doctor_spec_qual | default('-', true) }}</div>
-          <div><span class="lbl">Department:</span> {{ department_name | default('-', true) }}</div>
-          <div><span class="lbl">Medical Reg. No:</span> {{ doctor_license | default('-', true) }}</div>
-        </td>
-        <td class="meta-col-right" style="width: 50%;">
-          <div class="meta-heading">PATIENT DETAILS</div>
-          <div><span class="lbl">Name:</span> {{ patient_name | default('-', true) }}</div>
-          <div><span class="lbl">UHID / Patient Code:</span> {{ patient_code | default('-', true) }}</div>
-          <div><span class="lbl">Gender / Age:</span> {{ patient_gender_age | default('-', true) }}</div>
-          <div><span class="lbl">Phone:</span> {{ patient_phone | default('-', true) }}</div>
-          <div><span class="lbl">Known Allergies:</span> {{ patient_allergies | default('-', true) }}</div>
-        </td>
-      </tr>
+  <!-- First Row: Doctor Information & Hospital Information -->
+  <div class="rh-doc-hosp-box">
+    <table class="rh-doc-hosp-table">
+      <thead>
+        <tr>
+          <th class="rh-box-head rh-box-head-left" style="width: 58%;">Doctor Information</th>
+          <th class="rh-box-head" style="width: 42%;">Hospital Information</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="rh-doc-col" style="width: 58%;">
+            <div class="rh-doc-name">{{ doctor_name | default('-', true) }}</div>
+            <div>{{ doctor_spec_qual | default('-', true) }}</div>
+            <div><strong>Department :</strong> {{ department_name | default('-', true) }}</div>
+            <div><strong>Medical Reg. No :</strong> {{ doctor_license | default('-', true) }}</div>
+          </td>
+          <td class="rh-hosp-col" style="width: 42%;">
+            {% if hospital_name %}
+            <div><strong>Hospital :</strong> <span style="text-transform: uppercase;">{{ hospital_name }}</span></div>
+            {% endif %}
+            {% if hospital_address %}
+            <div><strong>Address :</strong> {{ hospital_address }}</div>
+            {% endif %}
+            {% if hospital_phone %}
+            <div class="rh-hosp-row-gap"><strong>Phone :</strong> {{ hospital_phone }}</div>
+            {% endif %}
+            {% if hospital_email %}
+            <div class="rh-hosp-row-gap"><strong>Email :</strong> {{ hospital_email }}</div>
+            {% endif %}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Second Row: Patient Information & Prescription Information -->
+  <div class="rh-patient-box">
+    <table class="rh-doc-hosp-table">
+      <thead>
+        <tr>
+          <th class="rh-box-head rh-box-head-left" style="width: 58%;">Patient Information</th>
+          <th class="rh-box-head" style="width: 42%;">Prescription Information</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="rh-doc-col" style="width: 58%;">
+            <div><strong>Name :</strong> {{ patient_name | default('-', true) }}</div>
+            <div><strong>UHID / Patient Code :</strong> {{ patient_code | default('-', true) }}</div>
+            <div><strong>Gender / Age :</strong> {{ patient_gender_age | default('-', true) }}</div>
+            <div><strong>Phone :</strong> {{ patient_phone | default('-', true) }}</div>
+            <div><strong>Known Allergies :</strong> {{ patient_allergies | default('-', true) }}</div>
+          </td>
+          <td class="rh-hosp-col" style="width: 42%;">
+            <div><strong>Rx Number :</strong> <strong>{{ prescription_number | default('-', true) }}</strong></div>
+            <div class="rh-hosp-row-gap"><strong>Date / Time :</strong> {{ created_str | default('-', true) }}</div>
+          </td>
+        </tr>
+      </tbody>
     </table>
   </div>
 

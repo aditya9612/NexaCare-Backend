@@ -17,6 +17,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/api/v1/auth/verify-otp",
         "/api/v1/auth/activate",
         "/api/v1/auth/refresh-token",
+        "/api/v1/subscriptions/webhooks/razorpay",
     }
 
     PUBLIC_PREFIXES = (

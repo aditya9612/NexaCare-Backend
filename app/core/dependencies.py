@@ -151,7 +151,15 @@ async def get_current_user(
                 raise UnauthorizedException("Token has been revoked by logout")
 
     role_name = user.role.name.lower() if user.role and user.role.name else ""
-    if x_hospital_id is not None and role_name in ("super admin", "super_admin"):
+    role_norm = role_name.replace("_", " ").strip()
+    if role_norm != "super admin":
+        user_hosp_id = _extract_user_attr(user, "hospital_id")
+        if user_hosp_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            await SubscriptionService(db).validate_hospital_access(int(user_hosp_id))
+
+    if x_hospital_id is not None and role_norm in ("super admin",):
         try:
             user.active_hospital_id = int(x_hospital_id)
         except (ValueError, TypeError):
@@ -214,8 +222,16 @@ def require_module(module_code: str) -> Callable:
 
         # Platform Super Admin operating globally bypasses module check
         tenant_id = resolve_tenant_id(user, x_hospital_id)
-        if tenant_id is None and role_name_norm in ("super admin",):
+        if role_name_norm in ("super admin",):
             return True
+
+        if tenant_id is not None:
+            from app.services.subscription_service import SubscriptionService
+
+            if not await SubscriptionService(db).is_module_entitled(tenant_id, module_code):
+                raise ForbiddenException(
+                    f"Module '{module_code}' is not included in your hospital's current subscription plan.",
+                )
 
         from app.services.module_service import ModuleService
         module_service = ModuleService(db)
@@ -259,6 +275,12 @@ def require_permission(resource: str, action: str) -> Callable:
             or ModuleService.get_module_for_resource(resource)
         )
         if governing_module and tenant_id:
+            from app.services.subscription_service import SubscriptionService
+
+            if not await SubscriptionService(db).is_module_entitled(tenant_id, governing_module):
+                raise ForbiddenException(
+                    f"Module '{governing_module}' is not included in your hospital's current subscription plan.",
+                )
             module_service = ModuleService(db)
             if not await module_service.is_module_active(tenant_id, governing_module):
                 raise ForbiddenException(

@@ -360,6 +360,7 @@
     .items-table {
       width: 100%;
       border-collapse: collapse;
+      table-layout: fixed;
       margin-bottom: 20px;
     }
 
@@ -375,6 +376,8 @@
     .td-item {
       padding: 8px 10px;
       border: 1px solid #64748b;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
 
     /* Summary & Totals Section */
@@ -850,16 +853,22 @@
   <table class="items-table">
     <thead>
       <tr>
-        <th class="th-header" style="width: 10%; text-align: center;"><strong>Sr. No.</strong></th>
-        <th class="th-header" style="width: 68%; text-align: left;"><strong>Description</strong></th>
-        <th class="th-header" style="width: 22%; text-align: right;"><strong>Total (Rs.)</strong></th>
+        <th class="th-header" style="width: 9%; text-align: center; white-space: nowrap;"><strong>Sr. No.</strong></th>
+        <th class="th-header" style="width: 43%; text-align: left;"><strong>Description</strong></th>
+        <th class="th-header" style="width: 14%; text-align: center;"><strong>Quantity</strong></th>
+        <th class="th-header" style="width: 16%; text-align: right;"><strong>Rate (₹)</strong></th>
+        <th class="th-header" style="width: 18%; text-align: right;"><strong>Amount (₹)</strong></th>
       </tr>
     </thead>
     <tbody>
       {% for item in items %}
+      {% set _qty = item.quantity if (item.quantity is defined and item.quantity is not none) else '' %}
+      {% set _rate = item.unit_price if (item.unit_price is defined and item.unit_price is not none and item.unit_price != '') else (item.line_total if item.line_total is defined and item.line_total is not none else '-') %}
       <tr>
         <td class="td-item" style="text-align: center; color: #000000;">{{ loop.index }}</td>
         <td class="td-item">{{ item.description }}</td>
+        <td class="td-item" style="text-align: center;">{% if _qty != '' %}{{ _qty }}{% if item.unit %} {{ item.unit }}{% endif %}{% else %}-{% endif %}</td>
+        <td class="td-item" style="text-align: right;">{{ _rate }}</td>
         <td class="td-item" style="text-align: right; font-weight: bold;">{{ item.line_total }}</td>
       </tr>
       {% endfor %}

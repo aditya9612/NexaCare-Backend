@@ -125,6 +125,7 @@ class TestOrderResponse(BaseSchema):
     ordered_at: datetime
     completed_at: datetime | None = None
     lab_test: LabTestResponse | None = None
+    billing_id: int | None = None
     created_by: int | None = None
     created_at: datetime
 

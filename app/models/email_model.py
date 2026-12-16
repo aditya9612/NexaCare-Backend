@@ -40,6 +40,7 @@ class EmailCampaign(Base, TimestampMixin):
         Integer, ForeignKey("email_templates.id", ondelete="SET NULL"), nullable=True, index=True
     )
     message_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recipient_emails: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(
         String(50), default=EmailCampaignStatus.DRAFT, index=True, nullable=False
     )

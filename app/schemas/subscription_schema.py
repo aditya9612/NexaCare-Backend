@@ -210,3 +210,54 @@ class SubscriptionResponse(BaseSchema):
     max_patients: int | None = None
     features: str | None = None
     is_currently_valid: bool = False
+
+
+class SubscriptionExpiryReminderDispatchRequest(BaseSchema):
+    hospital_id: int | None = Field(default=None, gt=0)
+    dry_run: bool = False
+
+
+class SubscriptionExpiryReminderDeliveryResponse(BaseSchema):
+    id: int
+    reminder_id: int
+    hospital_id: int
+    channel: str
+    recipient_user_id: int | None = None
+    recipient_address: str
+    status: str
+    provider_message_id: str | None = None
+    error_message: str | None = None
+    attempt_count: int
+    last_attempt_at: datetime | None = None
+    sent_at: datetime | None = None
+
+
+class SubscriptionExpiryReminderResponse(BaseSchema):
+    id: int
+    subscription_id: int
+    hospital_id: int
+    days_before: int
+    target_expiry_at: datetime
+    status: str
+    in_app_status: str
+    email_status: str
+    whatsapp_status: str
+    attempt_count: int
+    last_error: str | None = None
+    last_attempt_at: datetime
+    completed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    deliveries: list[SubscriptionExpiryReminderDeliveryResponse] = []
+
+
+class SubscriptionExpiryReminderDispatchSummaryResponse(BaseSchema):
+    dry_run: bool
+    scanned: int
+    matched: int
+    retried: int
+    reminders_sent: int
+    reminders_partial: int
+    reminders_failed: int
+    skipped_already_sent: int
+    details: list[dict[str, Any]] = []

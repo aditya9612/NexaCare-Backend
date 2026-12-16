@@ -28,6 +28,7 @@ from app.schemas.billing_schema import (
     BillingSummary,
     BillingUpdate,
     DailyCollectionSummary,
+    LabOrderBillCreate,
     PaymentCreate,
     PaymentResponse,
     RefundCreate,
@@ -128,6 +129,21 @@ async def create_billing(
     validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)
     billing = await BillingService(db).create(data, current_user.id, current_user=current_user, hospital_id=hospital_id)
     return APIResponse(message="Bill created successfully", data=billing)
+
+
+@router.post("/lab-orders", response_model=APIResponse[BillingResponse], status_code=201)
+async def create_lab_order_bill(
+    data: LabOrderBillCreate,
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: TenantWriteHospitalId = None,
+    _: User = Depends(require_permission("billing", "create")),
+):
+    validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)
+    billing = await BillingService(db).create_lab_order_bill(
+        data, current_user.id, current_user=current_user, hospital_id=hospital_id
+    )
+    return APIResponse(message="Lab order bill created successfully", data=billing)
 
 
 from app.core.exceptions import BadRequestException

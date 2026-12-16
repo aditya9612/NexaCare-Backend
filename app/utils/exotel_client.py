@@ -32,8 +32,13 @@ class ExotelClient:
         to: str,
         body: str,
         media_url: Optional[str] = None,
+        *,
+        template_name: Optional[str] = None,
+        template_params: Optional[list[str]] = None,
+        template_language: str = "en",
+        allow_sms_fallback: bool = True,
     ) -> Dict[str, Any]:
-        """Send WhatsApp message using Exotel WhatsApp API."""
+        """Send WhatsApp message using Exotel WhatsApp V2 API (supports approved templates)."""
         clean_to = to.replace("whatsapp:", "").replace("+", "").strip()
         from_num = (self.whatsapp_number or self.from_number or "").replace("whatsapp:", "").replace("+", "").strip()
 
@@ -52,19 +57,38 @@ class ExotelClient:
         if not clean_to.startswith("91") and len(clean_to) == 10:
             clean_to = f"91{clean_to}"
 
-        msg_content: Dict[str, Any] = {
-            "type": "text",
-            "text": {
-                "body": body
+        if template_name:
+            template_obj: Dict[str, Any] = {
+                "name": template_name,
+                "language": {
+                    "policy": "deterministic",
+                    "code": template_language or "en",
+                },
             }
-        }
-
-        if media_url:
+            if template_params:
+                template_obj["components"] = [
+                    {
+                        "type": "body",
+                        "parameters": [{"type": "text", "text": str(p)} for p in template_params],
+                    }
+                ]
+            msg_content: Dict[str, Any] = {
+                "type": "template",
+                "template": template_obj,
+            }
+        elif media_url:
             msg_content = {
                 "type": "media",
                 "media": {
                     "url": media_url,
                     "caption": body
+                }
+            }
+        else:
+            msg_content = {
+                "type": "text",
+                "text": {
+                    "body": body
                 }
             }
 
@@ -81,7 +105,7 @@ class ExotelClient:
         }
 
         logger.info("========== EXOTEL WHATSAPP REQUEST ==========")
-        logger.info("TO: %s | FROM: %s | URL: %s", clean_to, from_num, url)
+        logger.info("TO: %s | FROM: %s | URL: %s | TEMPLATE: %s", clean_to, from_num, url, template_name)
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -104,6 +128,12 @@ class ExotelClient:
                         "raw": resp_data,
                     }
                 else:
+                    if not allow_sms_fallback:
+                        return {
+                            "sid": "",
+                            "status": "failed",
+                            "error": f"Exotel HTTP {response.status_code}: {response.text[:300]}",
+                        }
                     # Fallback to SMS if WhatsApp service is not enabled on account
                     logger.warning("Exotel WhatsApp endpoint returned %s; falling back to Exotel SMS", response.status_code)
                     try:
@@ -116,6 +146,12 @@ class ExotelClient:
                             "error": response.text,
                         }
         except Exception as exc:
+            if not allow_sms_fallback:
+                return {
+                    "sid": "",
+                    "status": "failed",
+                    "error": str(exc),
+                }
             logger.error("Exotel WhatsApp dispatch error: %s; falling back to SMS", exc)
             try:
                 return await self.send_sms(to=to, body=body)

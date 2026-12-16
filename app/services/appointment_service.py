@@ -101,10 +101,27 @@ class AppointmentService:
 
         return appointment_date, appointment_time
 
-    async def _validate_entities(self, patient_id: int, doctor_id: int, hospital_id: int | None = None) -> None:
-        patient = await self.patient_repo.get_by_id(patient_id, hospital_id=hospital_id)
+    async def _validate_entities(
+        self,
+        patient_id: int,
+        doctor_id: int,
+        hospital_id: int | None = None,
+        *,
+        allow_unscoped_patient: bool = False,
+    ) -> None:
+        patient = await self.patient_repo.get_by_id(
+            patient_id,
+            hospital_id=None if allow_unscoped_patient else hospital_id,
+        )
         if not patient:
             raise NotFoundException("Patient not found")
+        if (
+            allow_unscoped_patient
+            and hospital_id is not None
+            and patient.hospital_id is not None
+            and patient.hospital_id != hospital_id
+        ):
+            raise BadRequestException("Doctor and Patient belong to different hospitals")
 
         from app.core.constants import PatientStatus
         if patient.status == PatientStatus.INACTIVE:
@@ -591,17 +608,75 @@ class AppointmentService:
             return raw
         return role_source
 
+    @staticmethod
+    def _is_patient_role(current_user) -> bool:
+        if not current_user:
+            return False
+        role = getattr(current_user, "role", None)
+        if isinstance(role, str):
+            return role.strip().lower() == "patient"
+        if role is not None:
+            rname = (getattr(role, "name", None) or "").strip().lower()
+            btype = (getattr(role, "base_role_type", None) or "").strip().lower()
+            return rname == "patient" or btype == "patient"
+        return False
+
     async def create(self, data: AppointmentCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id, validate_tenant_body_match
+
+        is_patient = self._is_patient_role(current_user)
+        if is_patient:
+            from app.services.patient_service import PatientService
+            allowed_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
+            if not allowed_ids or data.patient_id not in allowed_ids:
+                raise ForbiddenException(
+                    "You can only book appointments for your own patient profile or linked family members"
+                )
+
         target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None and is_patient:
+            body_hospital_id = getattr(data, "hospital_id", None)
+            if body_hospital_id is not None:
+                if body_hospital_id <= 0:
+                    raise BadRequestException("Invalid hospital_id provided")
+                target_hospital_id = body_hospital_id
+            else:
+                doc = await self.doctor_repo.get_by_id(data.doctor_id)
+                if doc and getattr(doc, "hospital_id", None):
+                    target_hospital_id = doc.hospital_id
+
         if target_hospital_id is None:
             raise BadRequestException("Target hospital tenant must be specified for appointment creation.")
         if getattr(data, "hospital_id", None) is not None:
             validate_tenant_body_match(data.hospital_id, target_hospital_id)
+
+        if is_patient and getattr(current_user, "hospital_id", None) is None:
+            from app.models.hospital_model import Hospital
+            from app.services.module_service import ModuleService
+            from app.services.subscription_service import SubscriptionService
+
+            hospital = await self.db.get(Hospital, target_hospital_id)
+            if not hospital or not getattr(hospital, "is_active", True) or getattr(hospital, "is_deleted", False):
+                raise NotFoundException(f"Hospital with ID {target_hospital_id} does not exist or is inactive.")
+            await SubscriptionService(self.db).validate_hospital_access(int(target_hospital_id))
+            if not await SubscriptionService(self.db).is_module_entitled(int(target_hospital_id), "APPOINTMENTS"):
+                raise ForbiddenException(
+                    "Module 'APPOINTMENTS' is not included in your hospital's current subscription plan."
+                )
+            if not await ModuleService(self.db).is_module_active(int(target_hospital_id), "APPOINTMENTS"):
+                raise ForbiddenException(
+                    "Module 'APPOINTMENTS' is not activated for this hospital."
+                )
+
         hospital_id = target_hospital_id
 
         data.appointment_date, data.appointment_time = self._validate_future_datetime(data.appointment_date, data.appointment_time)
-        await self._validate_entities(data.patient_id, data.doctor_id, hospital_id=hospital_id)
+        await self._validate_entities(
+            data.patient_id,
+            data.doctor_id,
+            hospital_id=hospital_id,
+            allow_unscoped_patient=is_patient,
+        )
         rules = await self.validation_service.validate(data.doctor_id, data.appointment_date, data.appointment_time)
 
         token = await self.repo.get_next_token(data.doctor_id, data.appointment_date)

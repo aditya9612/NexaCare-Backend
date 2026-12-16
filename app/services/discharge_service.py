@@ -519,11 +519,20 @@ class DischargeService:
             )
 
         # 3d. Integrate Applicable Lab & Radiology Charges (avoid double-counting)
+        from sqlalchemy import or_ as sa_or_
+        active_lab_bill_subq = select(Billing.id).where(
+            Billing.is_deleted == False,
+            Billing.status != "cancelled",
+        )
         lab_stmt = (
             select(TestOrder)
             .options(selectinload(TestOrder.lab_test))
             .where(
                 TestOrder.is_deleted == False,
+                sa_or_(
+                    TestOrder.billing_id.is_(None),
+                    ~TestOrder.billing_id.in_(active_lab_bill_subq),
+                ),
                 (
                     (TestOrder.appointment_id == discharge.appointment_id)
                     | (

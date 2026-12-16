@@ -20,6 +20,8 @@ from app.schemas.billing_schema import (
     BillingUpdate,
     BillItemResponse,
     DailyCollectionSummary,
+    LabOrderBillCreate,
+    LabOrderBillItemCreate,
     ReceptionCollectionSummary,
     PharmacyCollectionSummary,
     InsuranceClaimCreate,
@@ -424,6 +426,264 @@ class BillingService:
 
         return self._to_response(billing)
 
+    async def create_lab_order_bill(
+        self,
+        data: LabOrderBillCreate,
+        user_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> BillingResponse:
+        """Create an explicit test-wise Billing record (LAB-...) for selected lab tests/orders."""
+        from datetime import timezone as py_timezone
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        from app.models.appointment_model import Appointment
+        from app.models.lab_model import LabTest, TestOrder
+        from app.services.transaction_history_service import TransactionHistoryService
+        from app.utils.helpers import generate_code
+
+        target_hospital_id = hospital_id if hospital_id is not None else resolve_tenant_id(current_user)
+        if target_hospital_id is None:
+            raise BadRequestException("Target hospital tenant must be specified for lab billing creation.")
+        if getattr(data, "hospital_id", None) is not None and data.hospital_id != target_hospital_id:
+            raise BadRequestException(
+                f"Conflicting hospital_id in request body ({data.hospital_id}) "
+                f"does not match authorized hospital context ({target_hospital_id})"
+            )
+        hospital_id = target_hospital_id
+
+        patient = await self.patient_repo.get_by_id(data.patient_id, hospital_id=hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        appointment_id = data.appointment_id if (data.appointment_id and data.appointment_id > 0) else None
+        if appointment_id is not None:
+            appt_stmt = select(Appointment).where(
+                Appointment.id == appointment_id,
+                Appointment.hospital_id == hospital_id,
+            )
+            appointment = (await self.db.execute(appt_stmt)).scalar_one_or_none()
+            if not appointment:
+                raise NotFoundException(f"Appointment with ID {appointment_id} not found")
+            if appointment.patient_id != data.patient_id:
+                raise BadRequestException("Appointment does not belong to the supplied patient")
+            if appointment.appointment_status == AppointmentStatus.CANCELLED:
+                raise BadRequestException("Lab billing cannot be created for a cancelled appointment.")
+
+        requested_items: list[LabOrderBillItemCreate] = (
+            list(data.tests)
+            if data.tests
+            else [LabOrderBillItemCreate(test_order_id=oid, gst_rate=data.gst_rate) for oid in (data.test_order_ids or [])]
+        )
+
+        requested_order_ids = [it.test_order_id for it in requested_items if it.test_order_id is not None]
+        orders_by_id: dict[int, TestOrder] = {}
+        if requested_order_ids:
+            order_stmt = (
+                select(TestOrder)
+                .options(selectinload(TestOrder.lab_test))
+                .where(
+                    TestOrder.id.in_(requested_order_ids),
+                    TestOrder.is_deleted.is_(False),
+                    TestOrder.hospital_id == hospital_id,
+                )
+                .with_for_update()
+            )
+            locked_orders = (await self.db.execute(order_stmt)).scalars().unique().all()
+            orders_by_id = {o.id: o for o in locked_orders}
+
+            missing_order_ids = [oid for oid in requested_order_ids if oid not in orders_by_id]
+            if missing_order_ids:
+                raise NotFoundException(
+                    f"Lab test order(s) not found: {', '.join(str(oid) for oid in missing_order_ids)}"
+                )
+
+            existing_billing_ids = {
+                o.billing_id for o in locked_orders if getattr(o, "billing_id", None) is not None
+            }
+            active_billings_by_id: dict[int, Billing] = {}
+            if existing_billing_ids:
+                bill_res = await self.db.execute(
+                    select(Billing).where(
+                        Billing.id.in_(list(existing_billing_ids)),
+                        Billing.is_deleted.is_(False),
+                        Billing.status != BillingStatus.CANCELLED,
+                    )
+                )
+                active_billings_by_id = {b.id: b for b in bill_res.scalars().all()}
+
+            order_appt_ids: set[int] = set()
+            for oid in requested_order_ids:
+                order = orders_by_id[oid]
+                if order.patient_id != data.patient_id:
+                    raise BadRequestException(
+                        f"Lab test order #{order.order_number} does not belong to the supplied patient"
+                    )
+                if str(order.status or "").strip().lower() == "cancelled":
+                    raise BadRequestException(
+                        f"Cannot create bill for cancelled lab test order #{order.order_number}"
+                    )
+                if (
+                    appointment_id is not None
+                    and order.appointment_id is not None
+                    and order.appointment_id != appointment_id
+                ):
+                    raise BadRequestException(
+                        f"Lab test order #{order.order_number} belongs to a different appointment"
+                    )
+                if order.billing_id is not None and order.billing_id in active_billings_by_id:
+                    existing_bill = active_billings_by_id[order.billing_id]
+                    raise ConflictException(
+                        f"Lab test order #{order.order_number} is already billed under bill #{existing_bill.bill_number}"
+                    )
+                if order.appointment_id is not None:
+                    order_appt_ids.add(order.appointment_id)
+
+            if appointment_id is None and len(order_appt_ids) == 1 and not any(
+                it.test_order_id is None for it in requested_items
+            ):
+                appointment_id = next(iter(order_appt_ids))
+
+        direct_test_ids = [
+            it.lab_test_id for it in requested_items if it.test_order_id is None and it.lab_test_id is not None
+        ]
+        fallback_test_ids = [
+            orders_by_id[it.test_order_id].lab_test_id
+            for it in requested_items
+            if it.test_order_id is not None and orders_by_id[it.test_order_id].lab_test is None
+        ]
+        all_needed_test_ids = list({*direct_test_ids, *fallback_test_ids})
+        tests_by_id: dict[int, LabTest] = {}
+        if all_needed_test_ids:
+            t_stmt = select(LabTest).where(
+                LabTest.id.in_(all_needed_test_ids),
+                LabTest.is_deleted.is_(False),
+                LabTest.hospital_id == hospital_id,
+            )
+            fetched_tests = (await self.db.execute(t_stmt)).scalars().all()
+            tests_by_id = {t.id: t for t in fetched_tests}
+
+        resolved_lines: list[tuple[TestOrder | None, LabTest, LabOrderBillItemCreate]] = []
+        for it in requested_items:
+            order = orders_by_id.get(it.test_order_id) if it.test_order_id is not None else None
+            if order is not None:
+                if it.lab_test_id is not None and order.lab_test_id != it.lab_test_id:
+                    raise BadRequestException(
+                        f"lab_test_id {it.lab_test_id} does not match test order #{order.order_number}"
+                    )
+                test = order.lab_test or tests_by_id.get(order.lab_test_id)
+                if not test:
+                    raise NotFoundException(f"Lab test for order #{order.order_number} not found")
+            else:
+                test = tests_by_id.get(it.lab_test_id) if it.lab_test_id is not None else None
+                if not test or not test.is_active:
+                    raise NotFoundException(f"Lab test with ID {it.lab_test_id} not found or inactive")
+            resolved_lines.append((order, test, it))
+
+        due_date = data.due_date
+        if due_date and due_date.tzinfo is not None:
+            due_date = due_date.astimezone(py_timezone.utc).replace(tzinfo=None)
+
+        billing = Billing(
+            patient_id=data.patient_id,
+            hospital_id=hospital_id,
+            bill_number=generate_code("LAB"),
+            discount_percent=data.discount_percent,
+            discount_amount=data.discount_amount,
+            gst_rate=data.gst_rate,
+            due_date=due_date,
+            notes=data.notes or "Lab Order Bill",
+            insurance_id=None,
+            appointment_id=appointment_id,
+            created_by=user_id,
+        )
+        billing = await self.repo.create(billing)
+
+        subtotal = 0.0
+        for order, test, it in resolved_lines:
+            unit_price = float(it.unit_price) if it.unit_price is not None else float(test.price or 0.0)
+            cat = str(getattr(test, "category", "") or "").lower()
+            is_radiology = any(
+                r in cat
+                for r in ["radiology", "imaging", "x-ray", "xray", "mri", "ct", "ultrasound", "usg", "scan"]
+            )
+            item_type = "radiology_order" if is_radiology else "lab_test"
+            prefix = "Radiology" if is_radiology else "Lab Test"
+            if it.description and it.description.strip():
+                desc = it.description.strip()
+            elif order is not None:
+                desc = f"{prefix}: {test.test_name} (Order #{order.order_number})"
+            else:
+                desc = f"{prefix}: {test.test_name}"
+
+            _, gst_amt, line_total = calculate_line_total(it.quantity, unit_price, it.gst_rate)
+            item = BillItem(
+                billing_id=billing.id,
+                description=desc[:255],
+                quantity=it.quantity,
+                unit_price=unit_price,
+                gst_rate=it.gst_rate,
+                gst_amount=gst_amt,
+                line_total=line_total,
+                item_type=item_type,
+            )
+            await self.repo.add_item(item)
+            subtotal += it.quantity * unit_price
+
+            if order is not None:
+                order.billing_id = billing.id
+
+        await self.db.flush()
+
+        billing.subtotal = subtotal
+        billing = await self._recalculate_billing(billing)
+        billing = await self.repo.get_by_id(billing.id)
+        await self.audit_repo.create("create", "billing", user_id=user_id, resource_id=str(billing.id))
+
+        await TransactionHistoryService(self.db).create_event(
+            event_type="INVOICE_CREATED",
+            reference_no=billing.bill_number,
+            description=f"Lab Order Bill Created: {billing.notes or ''}",
+            amount=billing.total_amount,
+            source_module="billing",
+            source_id=billing.id,
+            status="completed",
+            user_id=user_id,
+            hospital_id=billing.hospital_id,
+        )
+
+        try:
+            from app.services.notification_service import NotificationService
+
+            if patient and patient.user_id:
+                await NotificationService(self.db).dispatch_notification(
+                    user_id=patient.user_id,
+                    title="Lab Invoice Generated",
+                    message=f"A lab invoice ({billing.bill_number}) of {billing.total_amount} has been generated.",
+                    notification_type="INVOICE_CREATED",
+                    reference_type="BILLING",
+                    reference_id=billing.id,
+                    priority="NORMAL",
+                    email=patient.email,
+                    phone=patient.phone,
+                )
+
+            patient_name = f"{patient.first_name} {patient.last_name}".strip() if patient else "Patient"
+            await NotificationService(self.db).notify_accountants(
+                hospital_id=billing.hospital_id,
+                title="New Lab Bill Generated",
+                message=f"Lab bill ({billing.bill_number}) of ₹{billing.total_amount:,.2f} generated for {patient_name}.",
+                notification_type="INVOICE_CREATED",
+                reference_type="BILLING",
+                reference_id=billing.id,
+                priority="NORMAL",
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to dispatch lab invoice notification: %s", exc)
+
+        return self._to_response(billing)
+
     async def _paginate_combined_billings(
         self,
         page: int,
@@ -440,7 +700,6 @@ class BillingService:
     ):
         from app.models.billing_model import Billing
         from app.models.pharmacy_model import PharmacyInvoice, PharmacyInvoiceItem
-        from app.models.lab_model import TestOrder, LabTest
         from app.core.dependencies import resolve_tenant_id
         from sqlalchemy import select, or_, not_, func, union_all
         from sqlalchemy.sql.expression import literal
@@ -450,20 +709,16 @@ class BillingService:
 
         sort_field_b = None
         sort_field_p = None
-        sort_field_l = None
         
         if sort_by in ["created_at", "status", "total_amount"]:
             sort_field_b = getattr(Billing, sort_by)
             sort_field_p = getattr(PharmacyInvoice, sort_by)
-            sort_field_l = TestOrder.ordered_at if sort_by == "created_at" else (TestOrder.status if sort_by == "status" else TestOrder.id)
         elif sort_by == "bill_number":
             sort_field_b = Billing.bill_number
             sort_field_p = PharmacyInvoice.invoice_number
-            sort_field_l = TestOrder.order_number
         else:
             sort_field_b = Billing.created_at
             sort_field_p = PharmacyInvoice.created_at
-            sort_field_l = TestOrder.ordered_at
 
         b_query = select(
             Billing.id.label("id"),
@@ -479,39 +734,24 @@ class BillingService:
             PharmacyInvoice.id.label("tie_breaker")
         ).where(PharmacyInvoice.is_deleted == False)
 
-        l_query = select(
-            TestOrder.id.label("id"),
-            literal("lab").label("source"),
-            sort_field_l.label("sort_val"),
-            TestOrder.id.label("tie_breaker")
-        ).where(TestOrder.is_deleted == False)
-
         if hospital_id is not None:
             b_query = b_query.where(Billing.hospital_id == hospital_id)
             p_query = p_query.where(PharmacyInvoice.hospital_id == hospital_id)
-            l_query = l_query.where(TestOrder.hospital_id == hospital_id)
 
         if status:
             b_query = b_query.where(Billing.status == status)
             p_query = p_query.where(PharmacyInvoice.status == status)
-            if status.lower() == "paid":
-                l_query = l_query.where(func.lower(TestOrder.status).in_(["completed", "verified", "approved"]))
-            elif status.lower() in ("pending", "unpaid"):
-                l_query = l_query.where(not_(func.lower(TestOrder.status).in_(["completed", "verified", "approved"])))
         if patient_id:
             b_query = b_query.where(Billing.patient_id == patient_id)
             p_query = p_query.where(PharmacyInvoice.patient_id == patient_id)
-            l_query = l_query.where(TestOrder.patient_id == patient_id)
         if start_date:
             start_datetime = datetime.combine(start_date, datetime.min.time())
             b_query = b_query.where(Billing.created_at >= start_datetime)
             p_query = p_query.where(PharmacyInvoice.created_at >= start_datetime)
-            l_query = l_query.where(TestOrder.ordered_at >= start_datetime)
         if end_date:
             end_datetime = datetime.combine(end_date, datetime.max.time())
             b_query = b_query.where(Billing.created_at <= end_datetime)
             p_query = p_query.where(PharmacyInvoice.created_at <= end_datetime)
-            l_query = l_query.where(TestOrder.ordered_at <= end_datetime)
         if bill_type:
             bt_val = bill_type.value if hasattr(bill_type, "value") else str(bill_type).lower().strip()
             if bt_val == "pharmacy":
@@ -522,11 +762,9 @@ class BillingService:
                     )
                 )
                 p_query = p_query.where(PharmacyInvoice.id > 0)
-                l_query = l_query.where(TestOrder.id == -1)
             elif bt_val == "lab":
                 b_query = b_query.where(func.lower(Billing.bill_number).like("lab%"))
                 p_query = p_query.where(PharmacyInvoice.id == -1)
-                l_query = l_query.where(TestOrder.id > 0)
             elif bt_val in ("consultation", "consult"):
                 b_query = b_query.where(
                     not_(func.lower(Billing.bill_number).like("ipd%")),
@@ -535,11 +773,9 @@ class BillingService:
                     not_(func.lower(Billing.bill_number).like("lab%")),
                 )
                 p_query = p_query.where(PharmacyInvoice.id == -1)
-                l_query = l_query.where(TestOrder.id == -1)
             elif bt_val in ("ipd", "final_bill"):
                 b_query = b_query.where(func.lower(Billing.bill_number).like("ipd%"))
                 p_query = p_query.where(PharmacyInvoice.id == -1)
-                l_query = l_query.where(TestOrder.id == -1)
         if q:
             pattern = f"%{q.lower()}%"
             b_query = b_query.where(
@@ -551,14 +787,8 @@ class BillingService:
             p_query = p_query.where(
                 func.lower(PharmacyInvoice.invoice_number).like(pattern)
             )
-            l_query = l_query.where(
-                or_(
-                    func.lower(TestOrder.order_number).like(pattern),
-                    func.lower(TestOrder.notes).like(pattern),
-                )
-            )
 
-        combined_query = union_all(b_query, p_query, l_query)
+        combined_query = union_all(b_query, p_query)
 
         subq = combined_query.subquery()
         count_query = select(func.count()).select_from(subq)
@@ -576,7 +806,6 @@ class BillingService:
         
         billing_ids = [r[0] for r in id_source_list if r[1] == "billing"]
         pharmacy_ids = [r[0] for r in id_source_list if r[1] == "pharmacy"]
-        lab_ids = [r[0] for r in id_source_list if r[1] == "lab"]
 
         billing_map = {}
         if billing_ids:
@@ -598,24 +827,12 @@ class BillingService:
             for p in p_full.scalars().unique().all():
                 pharmacy_map[p.id] = self._pharmacy_invoice_to_billing_response(p)
 
-        lab_map = {}
-        if lab_ids:
-            l_full = await self.db.execute(
-                select(TestOrder).where(TestOrder.id.in_(lab_ids)).options(
-                    selectinload(TestOrder.lab_test)
-                )
-            )
-            for o in l_full.scalars().unique().all():
-                lab_map[o.id] = self._test_order_to_billing_response(o)
-
         ordered_items = []
         for r_id, r_source in id_source_list:
             if r_source == "billing" and r_id in billing_map:
                 ordered_items.append(billing_map[r_id])
             elif r_source == "pharmacy" and r_id in pharmacy_map:
                 ordered_items.append(pharmacy_map[r_id])
-            elif r_source == "lab" and r_id in lab_map:
-                ordered_items.append(lab_map[r_id])
 
         return build_paginated_result(ordered_items, total, page, size)
 
@@ -706,17 +923,6 @@ class BillingService:
             res = await self.db.execute(stmt)
             invoice = res.scalar_one_or_none()
             if not invoice:
-                from app.models.lab_model import TestOrder, LabTest
-                stmt_lab = select(TestOrder).where(
-                    TestOrder.id == billing_id,
-                    TestOrder.is_deleted == False
-                ).options(selectinload(TestOrder.lab_test))
-                if hospital_id is not None:
-                    stmt_lab = stmt_lab.where(TestOrder.hospital_id == hospital_id)
-                res_lab = await self.db.execute(stmt_lab)
-                test_order = res_lab.scalar_one_or_none()
-                if test_order:
-                    return self._test_order_to_billing_response(test_order)
                 raise NotFoundException("Billing record not found")
             return self._pharmacy_invoice_to_billing_response(invoice)
         return self._to_response(billing)
@@ -879,6 +1085,11 @@ class BillingService:
             raise BadRequestException("Cannot cancel a billing record that has received payments. Process a refund instead.")
             
         billing.status = BillingStatus.CANCELLED
+        from sqlalchemy import update
+        from app.models.lab_model import TestOrder
+        await self.db.execute(
+            update(TestOrder).where(TestOrder.billing_id == billing.id).values(billing_id=None)
+        )
         await self.db.flush()
         await self.audit_repo.create("cancel", "billing", user_id=user_id, resource_id=str(billing.id))
 
@@ -920,6 +1131,12 @@ class BillingService:
             await self.audit_repo.create("delete", "pharmacy_invoice", user_id=user_id, resource_id=str(billing_id))
             return
         await self.repo.soft_delete(billing)
+        from sqlalchemy import update
+        from app.models.lab_model import TestOrder
+        await self.db.execute(
+            update(TestOrder).where(TestOrder.billing_id == billing.id).values(billing_id=None)
+        )
+        await self.db.flush()
         await self.audit_repo.create("delete", "billing", user_id=user_id, resource_id=str(billing.id))
 
     async def collect_payment(self, billing_id: int, data: PaymentCreate, user_id: int, current_user = None, hospital_id: int | None = None) -> PaymentResponse:
@@ -1780,7 +1997,7 @@ class BillingService:
             if not billing:
                 raise NotFoundException("Billing record not found")
         else:
-            # Fallback across billing -> pharmacy -> lab
+            # Fallback across billing -> pharmacy
             billing = await self.repo.get_by_id(billing_id, hospital_id=hospital_id)
             if not billing:
                 from app.models.pharmacy_model import PharmacyInvoice, PharmacyInvoiceItem
@@ -1797,17 +2014,7 @@ class BillingService:
                 res = await self.db.execute(stmt)
                 invoice = res.scalar_one_or_none()
                 if not invoice:
-                    from app.models.lab_model import TestOrder, LabTest
-                    stmt_lab = select(TestOrder).where(
-                        TestOrder.id == billing_id,
-                        TestOrder.is_deleted == False
-                    ).options(selectinload(TestOrder.lab_test))
-                    if hospital_id is not None:
-                        stmt_lab = stmt_lab.where(TestOrder.hospital_id == hospital_id)
-                    res_lab = await self.db.execute(stmt_lab)
-                    test_order = res_lab.scalar_one_or_none()
-                    if not test_order:
-                        raise NotFoundException("Billing record not found")
+                    raise NotFoundException("Billing record not found")
 
         if test_order:
             issuing_hospital_id = getattr(test_order, "hospital_id", None) or hospital_id

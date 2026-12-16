@@ -124,7 +124,7 @@ class NotificationRepository:
             )
         elif cat == "system":
             query = query.where(
-                Notification.notification_type.in_(["SYSTEM", "QUEUE_ALERT"])
+                Notification.notification_type.in_(["SYSTEM", "QUEUE_ALERT", "SUBSCRIPTION_EXPIRING_SOON"])
             )
         elif cat == "unread":
             query = query.where(Notification.is_read.is_(False))

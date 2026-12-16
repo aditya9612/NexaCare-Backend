@@ -449,3 +449,33 @@ async def get_tenant_write_hospital_id(
 
 TenantWriteHospitalId = Annotated[int, Depends(get_tenant_write_hospital_id)]
 
+
+async def get_optional_patient_tenant_write_hospital_id(
+    db: DbSession,
+    user: CurrentUser,
+    x_hospital_id: Annotated[
+        int | None,
+        Header(
+            alias="X-Hospital-Id",
+            description="Tenant Hospital ID (Required for Super Admin writes; optional for self-registered Patients specifying hospital_id in body)",
+        ),
+    ] = None,
+) -> int | None:
+    """
+    Resolves hospital_id for appointment write routes where Patient portal users
+    may book, reschedule, or cancel without having user.hospital_id pre-assigned.
+    - Non-patient roles and assigned patients keep strict get_tenant_write_hospital_id checks.
+    - Unassigned Patient users (user.hospital_id is None) may omit X-Hospital-Id so the
+      route/service can resolve and validate hospital_id from request body / doctor / appointment.
+    """
+    role_name = _extract_user_role_name(user)
+    user_hospital_id = _extract_user_attr(user, "hospital_id")
+    if role_name == "patient" and not user_hospital_id and x_hospital_id is None:
+        return None
+    return await get_tenant_write_hospital_id(db=db, user=user, x_hospital_id=x_hospital_id)
+
+
+AppointmentTenantWriteHospitalId = Annotated[
+    int | None, Depends(get_optional_patient_tenant_write_hospital_id)
+]
+

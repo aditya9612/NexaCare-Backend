@@ -270,13 +270,12 @@ async def _check_due_campaigns() -> None:
             due_campaigns = await service.repo.get_due_scheduled_campaigns(now)
             for campaign in due_campaigns:
                 logger.info("Triggering due scheduled email campaign %s (%s)", campaign.id, campaign.campaign_name)
-                # Mark queued and trigger broadcast
+                # Keep status QUEUED until execution worker atomically claims RUNNING
                 campaign.status = "QUEUED"
                 await db.flush()
-                # For broadcast campaign, we trigger execution
                 broadcast_email_campaign_task.delay(
                     campaign_id=campaign.id,
-                    emails=[],  # will fetch from campaign or recipients
+                    emails=list(getattr(campaign, "recipient_emails", None) or []),
                     hospital_id=campaign.hospital_id,
                 )
             await db.commit()

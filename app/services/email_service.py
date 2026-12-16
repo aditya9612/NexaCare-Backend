@@ -1,4 +1,5 @@
-from datetime import date, datetime, timezone
+import asyncio
+from datetime import date, datetime, timedelta, timezone
 import os
 import re
 import tempfile
@@ -38,7 +39,10 @@ from app.schemas.email_schema import (
 )
 from app.utils.email_sender import send_email
 from app.utils.helpers import utc_now
-from app.utils.redis_service import acquire_lock, release_lock
+from app.utils.redis_service import acquire_lock, get_redis, release_lock
+
+_IST_TZ = timezone(timedelta(hours=5, minutes=30))
+_pending_broadcast_tasks: set[asyncio.Task] = set()
 
 
 class EmailService:
@@ -959,13 +963,20 @@ class EmailService:
         if scheduled_at is not None:
             if scheduled_at.tzinfo is not None:
                 scheduled_at = scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+            else:
+                # Interpret naive datetime from Swagger/UI as Asia/Kolkata (IST)
+                scheduled_at = scheduled_at.replace(tzinfo=_IST_TZ).astimezone(timezone.utc).replace(tzinfo=None)
 
         now_utc = utc_now()
         is_scheduled = scheduled_at is not None and scheduled_at > now_utc
 
+        cleaned_emails = list(
+            dict.fromkeys(str(e).strip().lower() for e in request.emails if str(e).strip())
+        )
+
         template_id: int | None = None
-        if request.template_name:
-            tpl = await self.repo.get_template_by_name(request.template_name, hospital_id)
+        if request.template_name and request.template_name.strip():
+            tpl = await self.repo.get_template_by_name(request.template_name.strip(), hospital_id)
             if tpl:
                 template_id = tpl.id
 
@@ -976,9 +987,10 @@ class EmailService:
             campaign_name=request.campaign_name,
             template_id=template_id,
             message_content=request.message_content,
+            recipient_emails=cleaned_emails,
             status=status,
             scheduled_at=scheduled_at if is_scheduled else None,
-            total_recipients=len(request.emails),
+            total_recipients=len(cleaned_emails),
             created_by=created_by,
         )
         await self.repo.create_campaign(campaign)
@@ -989,7 +1001,7 @@ class EmailService:
                 from app.tasks.email_tasks import broadcast_email_campaign_task
                 broadcast_email_campaign_task.delay(
                     campaign_id=campaign.id,
-                    emails=[str(e) for e in request.emails],
+                    emails=cleaned_emails,
                     hospital_id=hospital_id,
                 )
             except Exception as exc:
@@ -998,24 +1010,59 @@ class EmailService:
                     exc,
                     campaign.id,
                 )
-                import asyncio
-                from app.core.database import AsyncSessionLocal
-
-                async def _run_direct_broadcast(cid: int, ems: list[str], hid: int | None):
-                    async with AsyncSessionLocal() as bg_db:
-                        bg_service = EmailService(bg_db)
-                        await bg_service.execute_broadcast_campaign(cid, ems, hid)
-
-                asyncio.create_task(_run_direct_broadcast(campaign.id, [str(e) for e in request.emails], hospital_id))
+                self._spawn_broadcast_background_task(campaign.id, cleaned_emails, hospital_id, delay_seconds=0.0)
+        else:
+            # If Redis/Celery Beat is not available (e.g., local uvicorn dev), schedule in-process delayed execution.
+            redis = await get_redis()
+            if redis is None:
+                delay_seconds = max(0.0, (scheduled_at - now_utc).total_seconds())
+                if delay_seconds <= 86400:
+                    logger.info(
+                        "Redis/Celery unavailable; scheduling in-process delivery for campaign %s in %.1fs",
+                        campaign.id,
+                        delay_seconds,
+                    )
+                    self._spawn_broadcast_background_task(
+                        campaign.id, cleaned_emails, hospital_id, delay_seconds=delay_seconds
+                    )
 
         return BroadcastResponse(
             campaign_id=campaign.id,
             campaign_name=campaign.campaign_name,
             status=status,
             scheduled_at=campaign.scheduled_at,
-            total_recipients=len(request.emails),
+            total_recipients=len(cleaned_emails),
             message="Campaign scheduled successfully" if is_scheduled else "Broadcast campaign queued for delivery",
         )
+
+    @staticmethod
+    def _spawn_broadcast_background_task(
+        campaign_id: int,
+        emails: list[str],
+        hospital_id: int | None,
+        *,
+        delay_seconds: float = 0.0,
+    ) -> None:
+        from app.core.database import AsyncSessionLocal
+
+        async def _runner() -> None:
+            try:
+                if delay_seconds > 0:
+                    await asyncio.sleep(delay_seconds)
+                async with AsyncSessionLocal() as bg_db:
+                    bg_service = EmailService(bg_db)
+                    await bg_service.execute_broadcast_campaign(campaign_id, emails, hospital_id)
+            except Exception as exc:
+                logger.error(
+                    "Background broadcast runner failed for campaign %s: %s",
+                    campaign_id,
+                    exc,
+                    exc_info=True,
+                )
+
+        task = asyncio.create_task(_runner())
+        _pending_broadcast_tasks.add(task)
+        task.add_done_callback(_pending_broadcast_tasks.discard)
 
     async def execute_broadcast_campaign(
         self,
@@ -1028,18 +1075,61 @@ class EmailService:
             logger.error("Campaign %s not found for broadcast execution", campaign_id)
             return
 
-        campaign.status = EmailCampaignStatus.RUNNING
-        campaign.started_at = utc_now()
-        await self.db.flush()
+        if campaign.status not in (EmailCampaignStatus.SCHEDULED, EmailCampaignStatus.QUEUED):
+            logger.info("Skipping broadcast campaign %s with status %s", campaign_id, campaign.status)
+            return
+
+        claimed = await self.repo.claim_campaign_for_execution(campaign.id, utc_now())
+        if not claimed:
+            logger.info("Broadcast campaign %s already claimed by another worker", campaign_id)
+            return
+        await self.db.commit()
+
+        target_emails = list(emails) if emails else list(getattr(campaign, "recipient_emails", None) or [])
+        target_emails = list(dict.fromkeys(str(e).strip().lower() for e in target_emails if str(e).strip()))
+
+        tpl: EmailTemplate | None = None
+        if campaign.template_id:
+            tpl = await self.repo.get_template_by_id(campaign.template_id, hospital_id)
+
+        hospital_name = "NexaCare HMS"
+        if hospital_id:
+            hosp = await self.repo.get_hospital(hospital_id)
+            if hosp and hosp.name:
+                hospital_name = hosp.name
 
         sent_count = 0
         failed_count = 0
-        subject = campaign.campaign_name
-        body = campaign.message_content or f"<p>{campaign.campaign_name}</p>"
 
-        for email in emails:
+        for email in target_emails:
             try:
-                success = await send_email(to=email, subject=subject, body=body)
+                if tpl:
+                    fallback_name = email.split("@", 1)[0].replace(".", " ").title()
+                    vars_map = {
+                        "hospital_name": hospital_name,
+                        "clinic": hospital_name,
+                        "patient_name": fallback_name,
+                        "message": campaign.message_content or "",
+                        "message_content": campaign.message_content or "",
+                    }
+                    subject = self._render_template_string(tpl.subject, vars_map)
+                    body_html = self._render_template_string(tpl.body_html, vars_map)
+                    body_text = (
+                        self._render_template_string(tpl.body_text, vars_map) if tpl.body_text else None
+                    )
+                    msg_type = EmailMessageType.TEMPLATE
+                else:
+                    subject = campaign.campaign_name
+                    body_html = campaign.message_content or f"<p>{campaign.campaign_name}</p>"
+                    body_text = None
+                    msg_type = EmailMessageType.HTML
+
+                success = await send_email(
+                    to=email,
+                    subject=subject,
+                    body=body_html,
+                    plain_body=body_text,
+                )
                 status = EmailDeliveryStatus.SENT if success else EmailDeliveryStatus.FAILED
 
                 msg = EmailMessage(
@@ -1047,10 +1137,12 @@ class EmailService:
                     campaign_id=campaign.id,
                     recipient_email=email,
                     subject=subject,
-                    body_html=body,
-                    message_type=EmailMessageType.HTML,
+                    body_html=body_html,
+                    body_text=body_text,
+                    message_type=msg_type,
                     source_type=EmailSourceType.CAMPAIGN,
                     status=status,
+                    failure_reason=None if success else "SMTP delivery error",
                     sent_at=utc_now() if success else None,
                 )
                 await self.repo.create_message(msg)
@@ -1064,10 +1156,12 @@ class EmailService:
                 logger.error("Failed to broadcast email to %s: %s", email, exc)
                 failed_count += 1
 
-        campaign.sent_count = sent_count
-        campaign.failed_count = failed_count
-        campaign.status = EmailCampaignStatus.COMPLETED
-        campaign.completed_at = utc_now()
+        campaign = await self.repo.get_campaign(campaign_id, hospital_id)
+        if campaign:
+            campaign.sent_count = sent_count
+            campaign.failed_count = failed_count
+            campaign.status = EmailCampaignStatus.COMPLETED
+            campaign.completed_at = utc_now()
         await self.db.commit()
 
     # ─────────────────────────────────────────────────────────────────────────────

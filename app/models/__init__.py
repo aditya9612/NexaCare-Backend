@@ -56,7 +56,13 @@ from app.models.whatsapp_model import (
 from app.models.bed_allocation_model import Bed, BedActivityLog, Floor, Room
 from app.models.icu_telemetry_model import IcuDevice, IcuTelemetryAlert, IcuVitalReading
 from app.models.hospital_model import Hospital
-from app.models.subscription_model import Subscription, SubscriptionPayment, SubscriptionPlan
+from app.models.subscription_model import (
+    Subscription,
+    SubscriptionExpiryReminder,
+    SubscriptionExpiryReminderDelivery,
+    SubscriptionPayment,
+    SubscriptionPlan,
+)
 from app.models.ai_config_model import AIConfiguration
 from app.models.security_model import LoginHistory
 from app.models.clinical_record_model import ClinicalRecord
@@ -109,6 +115,8 @@ __all__ = [
     "SubscriptionPlan",
     "Subscription",
     "SubscriptionPayment",
+    "SubscriptionExpiryReminder",
+    "SubscriptionExpiryReminderDelivery",
     "AIConfiguration",
     "LoginHistory",
     "User",

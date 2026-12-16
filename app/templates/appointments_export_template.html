@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <title>{{ hospital_name | default('NexaCare Hospital', true) }} - Appointments Report</title>
@@ -82,7 +83,8 @@
       page-break-inside: avoid;
     }
 
-    th, td {
+    th,
+    td {
       border: 0.5px solid #cbd5e1;
       padding: 4px 5px;
       text-align: left;
@@ -115,27 +117,87 @@
       text-align: center;
     }
 
+    .v-middle {
+      vertical-align: middle;
+    }
+
     /* Status Badges */
     .badge {
       display: inline-block;
+      max-width: 100%;
+      box-sizing: border-box;
+      white-space: normal;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
       padding: 1.5px 4px;
       border-radius: 3px;
       font-size: 6.5pt;
       font-weight: bold;
       text-align: center;
       text-transform: capitalize;
+      line-height: 1.2;
     }
 
-    .badge-confirmed { background-color: #dcfce7; color: #15803d; border: 0.5px solid #bbf7d0; }
-    .badge-pending { background-color: #fef9c3; color: #a16207; border: 0.5px solid #fef08a; }
-    .badge-completed { background-color: #e0f2fe; color: #0369a1; border: 0.5px solid #bae6fd; }
-    .badge-cancelled, .badge-no-show { background-color: #fee2e2; color: #b91c1c; border: 0.5px solid #fecaca; }
-    .badge-checked-in { background-color: #ffedd5; color: #c2410c; border: 0.5px solid #fed7aa; }
-    .badge-checked-out { background-color: #f1f5f9; color: #475569; border: 0.5px solid #e2e8f0; }
-    .badge-in-progress { background-color: #ede9fe; color: #6d28d9; border: 0.5px solid #ddd6fe; }
-    .badge-admitted { background-color: #fce7f3; color: #be185d; border: 0.5px solid #fbcfe8; }
-    .badge-waiting { background-color: #fef3c7; color: #b45309; border: 0.5px solid #fde68a; }
-    .badge-default { background-color: #f1f5f9; color: #334155; border: 0.5px solid #cbd5e1; }
+    .badge-confirmed {
+      background-color: #dcfce7;
+      color: #15803d;
+      border: 0.5px solid #bbf7d0;
+    }
+
+    .badge-pending {
+      background-color: #fef9c3;
+      color: #a16207;
+      border: 0.5px solid #fef08a;
+    }
+
+    .badge-completed {
+      background-color: #e0f2fe;
+      color: #0369a1;
+      border: 0.5px solid #bae6fd;
+    }
+
+    .badge-cancelled,
+    .badge-no-show {
+      background-color: #fee2e2;
+      color: #b91c1c;
+      border: 0.5px solid #fecaca;
+    }
+
+    .badge-checked-in {
+      background-color: #ffedd5;
+      color: #c2410c;
+      border: 0.5px solid #fed7aa;
+    }
+
+    .badge-checked-out {
+      background-color: #f1f5f9;
+      color: #475569;
+      border: 0.5px solid #e2e8f0;
+    }
+
+    .badge-in-progress {
+      background-color: #ede9fe;
+      color: #6d28d9;
+      border: 0.5px solid #ddd6fe;
+    }
+
+    .badge-admitted {
+      background-color: #fce7f3;
+      color: #be185d;
+      border: 0.5px solid #fbcfe8;
+    }
+
+    .badge-waiting {
+      background-color: #fef3c7;
+      color: #b45309;
+      border: 0.5px solid #fde68a;
+    }
+
+    .badge-default {
+      background-color: #f1f5f9;
+      color: #334155;
+      border: 0.5px solid #cbd5e1;
+    }
 
     /* Footer / Page Numbering */
     .footer-table {
@@ -155,6 +217,7 @@
     }
   </style>
 </head>
+
 <body>
   <!-- Header -->
   <table class="header-table" cellpadding="0" cellspacing="0">
@@ -174,7 +237,7 @@
             <td style="border: none; padding: 0; vertical-align: middle;">
               <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
               <div class="brand-sub">
-                {% if hospital_address %}{{ hospital_address }}<br/>{% endif %}
+                {% if hospital_address %}{{ hospital_address }}<br />{% endif %}
                 {% if hospital_phone %}Phone: {{ hospital_phone }}{% endif %}
                 {% if hospital_email %} | Email: {{ hospital_email }}{% endif %}
               </div>
@@ -186,7 +249,7 @@
         <div class="report-title">APPOINTMENT MANAGEMENT REPORT</div>
         <div class="meta-info">
           {% if date_range_label %}<strong>Scope:</strong> {{ date_range_label }} | {% endif %}
-          <strong>Total Records:</strong> {{ appointments|length }}<br/>
+          <strong>Total Records:</strong> {{ appointments|length }}<br />
           <strong>Generated At:</strong> {{ generated_at }}
         </div>
       </td>
@@ -197,18 +260,18 @@
   <table class="data-table">
     <thead>
       <tr>
-        <th class="center" style="width: 3%;">#</th>
+        <th class="center" style="width: 4%;">Sr. No.</th>
         <th style="width: 9%;">Appt. Number</th>
         <th style="width: 9%;">Date & Time</th>
         <th class="center" style="width: 5%;">Token</th>
-        <th style="width: 15%;">Patient Details</th>
-        <th style="width: 13%;">Doctor</th>
-        <th style="width: 10%;">Department</th>
+        <th style="width: 13%;">Patient Details</th>
+        <th style="width: 12%;">Doctor</th>
+        <th style="width: 9%;">Department</th>
         <th style="width: 8%;">Type / Source</th>
         <th class="center" style="width: 9%;">Status</th>
         <th class="center" style="width: 7%;">Queue</th>
-        <th style="width: 7%;">Check-In/Out</th>
-        <th class="center" style="width: 5%;">Admission</th>
+        <th class="center v-middle" style="width: 8%;">Check-In/Out</th>
+        <th class="center v-middle" style="width: 7%;">Admission</th>
       </tr>
     </thead>
     <tbody>
@@ -217,14 +280,14 @@
         <td class="center">{{ loop.index }}</td>
         <td class="wrap-col" style="font-weight: bold; color: #1e40af;">{{ a.appointment_number }}</td>
         <td class="nowrap-col">
-          {{ a.appointment_date }}<br/>
+          {{ a.appointment_date }}<br />
           <span style="color: #64748b;">{{ a.appointment_time }}</span>
         </td>
         <td class="center" style="font-weight: bold;">{{ a.queue_token or a.token_number or "-" }}</td>
         <td class="wrap-col">
           <strong>{{ a.patient_name or "-" }}</strong>
-          {% if a.patient_code %}<br/><span style="color: #64748b;">Code: {{ a.patient_code }}</span>{% endif %}
-          {% if a.patient_phone %}<br/><span style="color: #64748b;">Ph: {{ a.patient_phone }}</span>{% endif %}
+          {% if a.patient_code %}<br /><span style="color: #64748b;">Code: {{ a.patient_code }}</span>{% endif %}
+          {% if a.patient_phone %}<br /><span style="color: #64748b;">Ph: {{ a.patient_phone }}</span>{% endif %}
         </td>
         <td class="wrap-col">
           {% if a.doctor_name %}Dr. {{ a.doctor_name }}{% else %}-{% endif %}
@@ -232,66 +295,68 @@
         <td class="wrap-col">{{ a.department_name or "-" }}</td>
         <td class="wrap-col">
           {{ a.appointment_type or "OPD" }}
-          {% if a.booking_source %}<br/><span style="color: #64748b; font-size: 6.5pt;">({{ a.booking_source }})</span>{% endif %}
+          {% if a.booking_source %}<br /><span style="color: #64748b; font-size: 6.5pt;">({{ a.booking_source
+            }})</span>{% endif %}
         </td>
         <td class="center">
           {% set st = (a.appointment_status or "Pending")|lower %}
           {% if 'confirmed' in st %}
-            <span class="badge badge-confirmed">{{ a.appointment_status }}</span>
+          <span class="badge badge-confirmed">{{ a.appointment_status }}</span>
           {% elif 'completed' in st %}
-            <span class="badge badge-completed">{{ a.appointment_status }}</span>
+          <span class="badge badge-completed">{{ a.appointment_status }}</span>
           {% elif 'cancel' in st or 'no show' in st %}
-            <span class="badge badge-cancelled">{{ a.appointment_status }}</span>
+          <span class="badge badge-cancelled">{{ a.appointment_status }}</span>
           {% elif 'checked-in' in st or 'check-in' in st %}
-            <span class="badge badge-checked-in">{{ a.appointment_status }}</span>
+          <span class="badge badge-checked-in">{{ a.appointment_status }}</span>
           {% elif 'checked-out' in st or 'check-out' in st %}
-            <span class="badge badge-checked-out">{{ a.appointment_status }}</span>
+          <span class="badge badge-checked-out">{{ a.appointment_status }}</span>
           {% elif 'progress' in st or 'consultation' in st %}
-            <span class="badge badge-in-progress">{{ a.appointment_status }}</span>
+          <span class="badge badge-in-progress">{{ a.appointment_status }}</span>
           {% elif 'admitted' in st %}
-            <span class="badge badge-admitted">{{ a.appointment_status }}</span>
+          <span class="badge badge-admitted">{{ a.appointment_status }}</span>
           {% else %}
-            <span class="badge badge-pending">{{ a.appointment_status }}</span>
+          <span class="badge badge-pending">{{ a.appointment_status }}</span>
           {% endif %}
         </td>
         <td class="center">
           {% if a.queue_status %}
-            {% set qs = a.queue_status|upper %}
-            {% if qs == 'WAITING' %}
-              <span class="badge badge-waiting">WAITING</span>
-            {% elif qs in ['CALLED', 'IN_PROGRESS', 'IN_CONSULTATION'] %}
-              <span class="badge badge-in-progress">{{ qs }}</span>
-            {% elif qs == 'COMPLETED' %}
-              <span class="badge badge-completed">DONE</span>
-            {% elif qs == 'SKIPPED' %}
-              <span class="badge badge-default">SKIPPED</span>
-            {% elif qs == 'CANCELLED' %}
-              <span class="badge badge-cancelled">CANCELLED</span>
-            {% else %}
-              <span class="badge badge-default">{{ a.queue_status }}</span>
-            {% endif %}
+          {% set qs = a.queue_status|upper %}
+          {% if qs == 'WAITING' %}
+          <span class="badge badge-waiting">WAITING</span>
+          {% elif qs in ['CALLED', 'IN_PROGRESS', 'IN_CONSULTATION'] %}
+          <span class="badge badge-in-progress">{{ qs }}</span>
+          {% elif qs == 'COMPLETED' %}
+          <span class="badge badge-completed">DONE</span>
+          {% elif qs == 'SKIPPED' %}
+          <span class="badge badge-default">SKIPPED</span>
+          {% elif qs == 'CANCELLED' %}
+          <span class="badge badge-cancelled">CANCELLED</span>
           {% else %}
-            <span style="color: #94a3b8;">-</span>
+          <span class="badge badge-default">{{ a.queue_status }}</span>
+          {% endif %}
+          {% else %}
+          <span style="color: #94a3b8;">-</span>
           {% endif %}
         </td>
-        <td class="nowrap-col" style="font-size: 6.5pt;">
-          {% if a.check_in_time %}In: {{ a.check_in_time }}<br/>{% endif %}
+        <td class="center v-middle wrap-col" style="font-size: 6.5pt;">
+          {% if a.check_in_time %}In: {{ a.check_in_time }}<br />{% endif %}
           {% if a.check_out_time %}Out: {{ a.check_out_time }}{% endif %}
           {% if not a.check_in_time and not a.check_out_time %}-{% endif %}
         </td>
-        <td class="center">
+        <td class="center v-middle wrap-col">
           {% if a.admission_status %}
-            <span class="badge badge-admitted">{{ a.admission_status }}</span>
+          <span class="badge badge-admitted">{{ a.admission_status }}</span>
           {% elif a.admission_recommended %}
-            <span class="badge badge-pending">Rec.</span>
+          <span class="badge badge-pending">Rec.</span>
           {% else %}
-            <span style="color: #94a3b8;">-</span>
+          <span style="color: #94a3b8;">-</span>
           {% endif %}
         </td>
       </tr>
       {% else %}
       <tr>
-        <td colspan="12" class="center" style="padding: 15px; color: #64748b;">No appointment records found matching the specified criteria.</td>
+        <td colspan="12" class="center" style="padding: 15px; color: #64748b;">No appointment records found matching the
+          specified criteria.</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -305,4 +370,5 @@
     </tr>
   </table>
 </body>
+
 </html>

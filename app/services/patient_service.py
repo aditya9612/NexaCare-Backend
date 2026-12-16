@@ -287,7 +287,13 @@ class PatientService:
         return res
 
     async def create(
-        self, data: PatientCreate, user_id: int, consent_file: UploadFile | None = None, current_user = None, hospital_id: int | None = None
+        self,
+        data: PatientCreate,
+        user_id: int,
+        consent_file: UploadFile | None = None,
+        current_user = None,
+        hospital_id: int | None = None,
+        notify_admins: bool = False,
     ) -> PatientCreateResponse:
         from app.core.constants import UserRole
         from app.core.dependencies import validate_tenant_body_match
@@ -370,6 +376,25 @@ class PatientService:
             )
             await self.repo.add_document(doc)
         await self.audit_repo.create("create", "patients", user_id=user_id, resource_id=str(patient.id))
+        if notify_admins and hospital_id is not None:
+            try:
+                from app.services.notification_service import NotificationService
+
+                full_name = f"{patient.first_name} {patient.last_name}".strip() or patient.patient_code
+                await NotificationService(self.db).notify_patient_registered(
+                    hospital_id=hospital_id,
+                    patient_id=patient.id,
+                    patient_name=full_name,
+                    patient_code=patient.patient_code,
+                )
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Failed to dispatch patient registration notification for patient %s: %s",
+                    patient.id,
+                    exc,
+                )
         return PatientCreateResponse.model_validate(patient)
 
     async def update(self, patient_id: int, data: PatientUpdate, user_id: int, current_user = None, hospital_id: int | None = None) -> PatientResponse:

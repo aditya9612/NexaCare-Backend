@@ -30,7 +30,7 @@ from app.schemas.appointment_schema import (
     EmergencyTriageRequest,
     EmergencyDispositionRequest,
 )
-from app.utils.helpers import generate_appointment_number
+from app.utils.helpers import generate_appointment_number, utc_now
 from app.utils.pagination import build_paginated_result
 
 _EXCEL_CONTROL_AND_WS = "".join(chr(c) for c in range(33)) + "\x7f"
@@ -1259,7 +1259,7 @@ class AppointmentService:
         if appointment.appointment_status not in (AppointmentStatus.CONFIRMED, "Confirmed", "confirmed"):
             raise BadRequestException("Appointment must be confirmed before check-in.")
         appointment.appointment_status = "Checked-In"
-        appointment.check_in_time = datetime.now()
+        appointment.check_in_time = utc_now()
         if not appointment.queue_token:
             appointment.queue_token = await self.repo.get_next_queue_token(appointment.appointment_date, hospital_id=hospital_id)
             if not appointment.token_number:
@@ -1309,7 +1309,7 @@ class AppointmentService:
 
         if appointment.appointment_status not in (AppointmentStatus.ADMITTED, "Admitted"):
             appointment.appointment_status = AppointmentStatus.COMPLETED
-        appointment.check_out_time = datetime.now()
+        appointment.check_out_time = utc_now()
         if not appointment.queue_status or appointment.queue_status in ("WAITING", "CALLED", "IN_PROGRESS", "IN_CONSULTATION"):
             appointment.queue_status = "COMPLETED"
 

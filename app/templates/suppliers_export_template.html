@@ -29,6 +29,7 @@
       border-collapse: collapse;
       border-bottom: 1.5px solid #2563eb;
       margin-bottom: 8px;
+      table-layout: auto;
     }
 
     .header-left-cell {
@@ -58,10 +59,10 @@
 
     .hospital-logo {
       display: block;
-      max-height: 50px;
-      max-width: 130px;
-      height: 50px;
+      max-width: 50mm;
+      max-height: 18mm;
       width: auto;
+      height: auto;
       object-fit: contain;
     }
 
@@ -253,6 +254,11 @@
             {% elif logo_base64 %}
             <td class="header-logo-cell">
               <img src="data:image/png;base64,{{ logo_base64 }}" class="hospital-logo" alt="Logo" />
+            </td>
+            <td class="header-info-cell">
+            {% elif hospital_logo %}
+            <td class="header-logo-cell">
+              <img src="{{ hospital_logo }}" class="hospital-logo" alt="Logo" />
             </td>
             <td class="header-info-cell">
             {% else %}

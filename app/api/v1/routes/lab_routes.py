@@ -35,6 +35,7 @@ from app.schemas.lab_schema import (
     TestOrderCreate,
     TestOrderResponse,
     TestOrderListResponse,
+    GroupedTestOrderListResponse,
     TestOrderUpdate,
     TestResultCreate,
     TestResultUpdate,
@@ -215,7 +216,7 @@ async def export_lab_orders(
 
 @router.post(
     "/orders",
-    response_model=APIResponse[TestOrderResponse | list[TestOrderResponse]],
+    response_model=APIResponse[list[TestOrderResponse]],
     status_code=201,
 )
 async def create_test_order(
@@ -229,11 +230,11 @@ async def create_test_order(
     result = await LabService(db).create_order(
         data, current_user.id, current_user=current_user, hospital_id=hospital_id
     )
-    msg = "Test orders created" if isinstance(result, list) else "Test order created"
+    msg = "Test orders created" if len(result) > 1 else "Test order created"
     return APIResponse(message=msg, data=result)
 
 
-@router.get("/orders", response_model=APIResponse[TestOrderListResponse])
+@router.get("/orders", response_model=APIResponse[GroupedTestOrderListResponse])
 async def list_test_orders(
     db: DbSession,
     current_user: CurrentUser,
@@ -249,7 +250,7 @@ async def list_test_orders(
     _: User = Depends(require_permission("lab", "read")),
 ):
     search_term = search or q
-    result = await LabService(db).list_orders(
+    result = await LabService(db).list_orders_grouped(
         page=page,
         size=size,
         status=status,

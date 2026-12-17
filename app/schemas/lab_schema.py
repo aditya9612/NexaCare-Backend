@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, List, Literal, Optional
 
-from pydantic import EmailStr, Field, field_validator, model_validator
+from pydantic import ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.core.constants import SampleStatus
 from app.schemas.common_schema import BaseSchema
@@ -78,14 +78,15 @@ class LabTestResponse(BaseSchema):
 
 
 class TestOrderCreate(BaseSchema):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
     patient_id: int
     doctor_id: int | None = None
-    lab_test_id: int | None = Field(None, gt=0)
-    lab_test_ids: list[int] | None = Field(
-        None,
+    lab_test_ids: list[int] = Field(
+        ...,
         min_length=1,
         max_length=50,
-        description="List of LabTest IDs to create multiple test orders for the same patient",
+        description="List of LabTest IDs (use a 1-element list like [1] for a single test)",
     )
     appointment_id: int | None = None
     priority: Literal["low", "normal", "high", "urgent"]
@@ -104,15 +105,12 @@ class TestOrderCreate(BaseSchema):
 
     @model_validator(mode="after")
     def validate_test_selection(self) -> "TestOrderCreate":
-        if self.lab_test_id is None and self.lab_test_ids is None:
-            raise ValueError("Either lab_test_id or lab_test_ids is required")
-        if self.lab_test_id is not None and self.lab_test_ids is not None:
-            raise ValueError("Provide either lab_test_id or lab_test_ids, not both")
-        if self.lab_test_ids is not None:
-            if any(tid <= 0 for tid in self.lab_test_ids):
-                raise ValueError("All lab_test_ids must be positive integers")
-            if len(set(self.lab_test_ids)) != len(self.lab_test_ids):
-                raise ValueError("Duplicate test IDs are not allowed in lab_test_ids")
+        if not self.lab_test_ids:
+            raise ValueError("lab_test_ids must contain at least one test ID")
+        if any(tid <= 0 for tid in self.lab_test_ids):
+            raise ValueError("All lab_test_ids must be positive integers")
+        if len(set(self.lab_test_ids)) != len(self.lab_test_ids):
+            raise ValueError("Duplicate test IDs are not allowed in lab_test_ids")
         return self
 
 class TestOrderUpdate(BaseSchema):
@@ -163,6 +161,49 @@ class TestOrderStatusCounts(BaseSchema):
 
 
 class TestOrderListResponse(PaginatedResult[TestOrderResponse]):
+    status_counts: TestOrderStatusCounts = Field(default_factory=TestOrderStatusCounts)
+
+
+class PatientGroupedTestOrderItem(BaseSchema):
+    test_order_id: int
+    id: int
+    order_number: str
+    lab_test_id: int
+    test_name: str | None = None
+    test_code: str | None = None
+    category: str | None = None
+    sample_type: str | None = None
+    department_id: int | None = None
+    department_name: str | None = None
+    doctor_id: int | None = None
+    doctor_name: str | None = None
+    doctor_code: str | None = None
+    appointment_id: int | None = None
+    status: str
+    priority: str
+    notes: str | None = None
+    ordered_at: datetime
+    completed_at: datetime | None = None
+    created_by: int | None = None
+    created_by_name: str | None = None
+    created_at: datetime
+    lab_test: LabTestResponse | None = None
+
+
+class PatientLabOrderGroup(BaseSchema):
+    patient_id: int
+    patient_name: str | None = None
+    patient_code: str | None = None
+    total_tests: int = 0
+    pending_tests: int = 0
+    in_progress_tests: int = 0
+    completed_tests: int = 0
+    approved_tests: int = 0
+    latest_ordered_at: datetime | None = None
+    tests: list[PatientGroupedTestOrderItem] = Field(default_factory=list)
+
+
+class GroupedTestOrderListResponse(PaginatedResult[PatientLabOrderGroup]):
     status_counts: TestOrderStatusCounts = Field(default_factory=TestOrderStatusCounts)
 
 

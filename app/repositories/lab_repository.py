@@ -140,10 +140,10 @@ class TestOrderRepository:
             query = query.where(TestOrder.hospital_id == hospital_id)
         return query
 
-    async def list_all(
+    def _apply_order_filters(
         self,
-        skip: int = 0,
-        limit: int = 20,
+        query,
+        *,
         status: str | None = None,
         patient_id: int | list[int] | None = None,
         doctor_id: int | None = None,
@@ -151,14 +151,19 @@ class TestOrderRepository:
         priority: str | None = None,
         search: str | None = None,
         hospital_id: int | None = None,
-    ) -> list[TestOrder]:
-        query = self._base_query(hospital_id=hospital_id)
+    ):
+        if hospital_id is not None:
+            query = query.where(TestOrder.hospital_id == hospital_id)
         if status:
             s_clean = status.strip().lower()
             if s_clean == "pending":
                 query = query.where(func.lower(TestOrder.status).in_(["pending", "ordered"]))
             elif s_clean == "in_progress":
-                query = query.where(func.lower(TestOrder.status).in_(["in_progress", "sample_collected", "technician_verified"]))
+                query = query.where(
+                    func.lower(TestOrder.status).in_(
+                        ["in_progress", "sample_collected", "technician_verified"]
+                    )
+                )
             else:
                 query = query.where(func.lower(TestOrder.status) == s_clean)
         if patient_id is not None:
@@ -176,6 +181,7 @@ class TestOrderRepository:
             s = f"%{search.strip()}%"
             from app.models.patient_model import Patient
             from app.models.lab_model import LabTest
+
             query = query.outerjoin(Patient, TestOrder.patient_id == Patient.id).outerjoin(
                 LabTest, TestOrder.lab_test_id == LabTest.id
             ).where(
@@ -186,6 +192,30 @@ class TestOrderRepository:
                 | (LabTest.test_name.ilike(s))
                 | (LabTest.test_code.ilike(s))
             )
+        return query
+
+    async def list_all(
+        self,
+        skip: int = 0,
+        limit: int = 20,
+        status: str | None = None,
+        patient_id: int | list[int] | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        priority: str | None = None,
+        search: str | None = None,
+        hospital_id: int | None = None,
+    ) -> list[TestOrder]:
+        query = self._apply_order_filters(
+            self._base_query(),
+            status=status,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
         result = await self.db.execute(
             query.order_by(TestOrder.ordered_at.desc(), TestOrder.id.desc())
             .offset(skip)
@@ -203,43 +233,111 @@ class TestOrderRepository:
         search: str | None = None,
         hospital_id: int | None = None,
     ) -> int:
-        from app.models.patient_model import Patient
-        from app.models.lab_model import LabTest
-        query = select(func.count(func.distinct(TestOrder.id))).select_from(TestOrder).where(TestOrder.is_deleted.is_(False))
-        if hospital_id is not None:
-            query = query.where(TestOrder.hospital_id == hospital_id)
-        if status:
-            s_clean = status.strip().lower()
-            if s_clean == "pending":
-                query = query.where(func.lower(TestOrder.status).in_(["pending", "ordered"]))
-            elif s_clean == "in_progress":
-                query = query.where(func.lower(TestOrder.status).in_(["in_progress", "sample_collected", "technician_verified"]))
-            else:
-                query = query.where(func.lower(TestOrder.status) == s_clean)
-        if patient_id is not None:
-            if isinstance(patient_id, list):
-                query = query.where(TestOrder.patient_id.in_(patient_id))
-            else:
-                query = query.where(TestOrder.patient_id == patient_id)
-        if doctor_id is not None:
-            query = query.where(TestOrder.doctor_id == doctor_id)
-        if department_id is not None:
-            query = query.where(TestOrder.department_id == department_id)
-        if priority:
-            query = query.where(TestOrder.priority == priority)
-        if search:
-            s = f"%{search.strip()}%"
-            query = query.outerjoin(Patient, TestOrder.patient_id == Patient.id).outerjoin(
-                LabTest, TestOrder.lab_test_id == LabTest.id
-            ).where(
-                (TestOrder.order_number.ilike(s))
-                | (Patient.first_name.ilike(s))
-                | (Patient.last_name.ilike(s))
-                | (Patient.patient_code.ilike(s))
-                | (LabTest.test_name.ilike(s))
-                | (LabTest.test_code.ilike(s))
-            )
+        query = select(func.count(func.distinct(TestOrder.id))).select_from(TestOrder).where(
+            TestOrder.is_deleted.is_(False)
+        )
+        query = self._apply_order_filters(
+            query,
+            status=status,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
         return (await self.db.scalar(query)) or 0
+
+    async def count_distinct_patients(
+        self,
+        status: str | None = None,
+        patient_id: int | list[int] | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        priority: str | None = None,
+        search: str | None = None,
+        hospital_id: int | None = None,
+    ) -> int:
+        query = select(func.count(func.distinct(TestOrder.patient_id))).select_from(TestOrder).where(
+            TestOrder.is_deleted.is_(False)
+        )
+        query = self._apply_order_filters(
+            query,
+            status=status,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        return int((await self.db.scalar(query)) or 0)
+
+    async def list_grouped_patient_ids(
+        self,
+        skip: int = 0,
+        limit: int = 20,
+        status: str | None = None,
+        patient_id: int | list[int] | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        priority: str | None = None,
+        search: str | None = None,
+        hospital_id: int | None = None,
+    ) -> list[int]:
+        latest_ordered = func.max(TestOrder.ordered_at).label("latest_ordered_at")
+        latest_id = func.max(TestOrder.id).label("latest_order_id")
+        query = (
+            select(TestOrder.patient_id, latest_ordered, latest_id)
+            .select_from(TestOrder)
+            .where(TestOrder.is_deleted.is_(False))
+        )
+        query = self._apply_order_filters(
+            query,
+            status=status,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        query = (
+            query.group_by(TestOrder.patient_id)
+            .order_by(latest_ordered.desc(), latest_id.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        res = await self.db.execute(query)
+        return [int(row[0]) for row in res.all()]
+
+    async def list_orders_for_patients(
+        self,
+        patient_ids: list[int],
+        *,
+        status: str | None = None,
+        doctor_id: int | None = None,
+        department_id: int | None = None,
+        priority: str | None = None,
+        search: str | None = None,
+        hospital_id: int | None = None,
+    ) -> list[TestOrder]:
+        if not patient_ids:
+            return []
+        query = self._apply_order_filters(
+            self._base_query(),
+            status=status,
+            patient_id=patient_ids,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
+        result = await self.db.execute(
+            query.order_by(TestOrder.ordered_at.desc(), TestOrder.id.desc())
+        )
+        return list(result.scalars().unique().all())
 
     async def get_status_counts(
         self,
@@ -250,9 +348,6 @@ class TestOrderRepository:
         search: str | None = None,
         hospital_id: int | None = None,
     ) -> dict[str, int]:
-        from app.models.patient_model import Patient
-        from app.models.lab_model import LabTest
-
         status_lower = func.lower(TestOrder.status)
         query = (
             select(
@@ -276,31 +371,15 @@ class TestOrderRepository:
             .select_from(TestOrder)
             .where(TestOrder.is_deleted.is_(False))
         )
-        if hospital_id is not None:
-            query = query.where(TestOrder.hospital_id == hospital_id)
-        if patient_id is not None:
-            if isinstance(patient_id, list):
-                query = query.where(TestOrder.patient_id.in_(patient_id))
-            else:
-                query = query.where(TestOrder.patient_id == patient_id)
-        if doctor_id is not None:
-            query = query.where(TestOrder.doctor_id == doctor_id)
-        if department_id is not None:
-            query = query.where(TestOrder.department_id == department_id)
-        if priority:
-            query = query.where(TestOrder.priority == priority)
-        if search:
-            s = f"%{search.strip()}%"
-            query = query.outerjoin(Patient, TestOrder.patient_id == Patient.id).outerjoin(
-                LabTest, TestOrder.lab_test_id == LabTest.id
-            ).where(
-                (TestOrder.order_number.ilike(s))
-                | (Patient.first_name.ilike(s))
-                | (Patient.last_name.ilike(s))
-                | (Patient.patient_code.ilike(s))
-                | (LabTest.test_name.ilike(s))
-                | (LabTest.test_code.ilike(s))
-            )
+        query = self._apply_order_filters(
+            query,
+            patient_id=patient_id,
+            doctor_id=doctor_id,
+            department_id=department_id,
+            priority=priority,
+            search=search,
+            hospital_id=hospital_id,
+        )
 
         res = await self.db.execute(query)
         row = res.one()

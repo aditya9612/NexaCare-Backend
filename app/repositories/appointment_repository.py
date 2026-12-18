@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, false, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -60,7 +60,7 @@ class AppointmentRepository:
     async def count_all(
         self,
         patient_id: int | None = None,
-        doctor_id: int | None = None,
+        doctor_id: int | list[int] | tuple[int, ...] | set[int] | None = None,
         department_id: int | None = None,
         status: str | None = None,
         appointment_date: date | None = None,
@@ -75,6 +75,8 @@ class AppointmentRepository:
         hospital_id: int | None = None,
         exclude_active_discharges: bool = False,
     ) -> int:
+        if isinstance(doctor_id, (list, tuple, set)) and not doctor_id:
+            return 0
         query = select(func.count(func.distinct(Appointment.id))).select_from(Appointment)
         query = self._apply_filters(
             query=query,
@@ -248,8 +250,12 @@ class AppointmentRepository:
                 query = query.where(Appointment.patient_id.in_(patient_id))
             else:
                 query = query.where(Appointment.patient_id == patient_id)
-        if doctor_id:
-            query = query.where(Appointment.doctor_id == doctor_id)
+        if doctor_id is not None:
+            if isinstance(doctor_id, (list, tuple, set)):
+                doctor_ids = list(doctor_id)
+                query = query.where(Appointment.doctor_id.in_(doctor_ids) if doctor_ids else false())
+            elif doctor_id:
+                query = query.where(Appointment.doctor_id == doctor_id)
         if department_id:
             query = query.where(Appointment.department_id == department_id)
         if status:
@@ -572,9 +578,23 @@ class AppointmentRepository:
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
-    async def get_upcoming_appointments(self, doctor_id: int, limit: int = 10, hospital_id: int | None = None) -> list[Appointment]:
+    async def get_upcoming_appointments(
+        self,
+        doctor_id: int | list[int] | tuple[int, ...] | set[int],
+        limit: int = 10,
+        hospital_id: int | None = None,
+    ) -> list[Appointment]:
         from app.utils.helpers import get_today_ist
         from sqlalchemy.orm import joinedload
+
+        if isinstance(doctor_id, (list, tuple, set)):
+            doctor_ids = list(doctor_id)
+            if not doctor_ids:
+                return []
+            doctor_filter = Appointment.doctor_id.in_(doctor_ids)
+        else:
+            doctor_filter = Appointment.doctor_id == doctor_id
+
         current_date = get_today_ist()
         
         excluded_statuses = [
@@ -595,7 +615,7 @@ class AppointmentRepository:
             select(Appointment)
             .options(joinedload(Appointment.patient))
             .where(
-                Appointment.doctor_id == doctor_id,
+                doctor_filter,
                 Appointment.appointment_date >= current_date,
                 Appointment.appointment_status.notin_(excluded_statuses),
                 Appointment.appointment_status.in_(list(AppointmentStatus.ACTIVE)),

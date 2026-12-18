@@ -139,40 +139,78 @@ class DashboardService:
         from app.schemas.pharmacy_schema import PrescriptionItemResponse, PrescriptionResponse
         from sqlalchemy.orm import selectinload
 
-        hospital_id = resolve_tenant_id(user)
+        role_name = user.role.name if user.role and user.role.name else ""
+        base_role = getattr(user.role, "base_role_type", None) or ""
+        role_norm = role_name.strip().lower().replace("_", " ")
+        base_norm = base_role.strip().upper()
+        is_hospital_admin = role_norm == "hospital admin" or base_norm == "HOSPITAL_ADMIN"
+        is_super_admin = role_norm == "super admin" or base_norm == "SUPER_ADMIN"
 
-        doctor_query = select(Doctor).where(
-            Doctor.user_id == user.id,
-            Doctor.is_deleted.is_(False),
+        if is_hospital_admin:
+            hospital_id = getattr(user, "hospital_id", None)
+        else:
+            hospital_id = resolve_tenant_id(user)
+
+        empty_response = DoctorDashboardResponse(
+            today_patients=0,
+            upcoming_appointments=[],
+            completed_consultations=0,
+            pending_lab_reports=PendingLabReportsSummary(
+                count=0,
+                recent=[]
+            ),
+            prescription_summary=PrescriptionSummary(),
+            upcoming_lab_reports=[],
+            pending_lab_reports_count=0
         )
-        if hospital_id is not None:
-            doctor_query = doctor_query.where(Doctor.hospital_id == hospital_id)
 
-        doctor_result = await self.db.execute(doctor_query)
-        doctor = doctor_result.scalar_one_or_none()
-        if not doctor:
-            role_name = user.role.name if user.role and user.role.name else ""
-            base_role = getattr(user.role, "base_role_type", None) or ""
-            is_doctor_user = (
-                role_name.strip().lower() == UserRole.DOCTOR.lower()
-                or base_role.strip().upper() == "DOCTOR"
-            )
-            if is_doctor_user:
-                raise NotFoundException(
-                    "Doctor profile not found for this user. Please contact Hospital Admin to onboard or link your doctor profile."
+        if is_hospital_admin or is_super_admin:
+            if hospital_id is None:
+                return empty_response
+
+            active_doctors_q = (
+                select(Doctor.id)
+                .outerjoin(User, Doctor.user_id == User.id)
+                .where(
+                    Doctor.hospital_id == hospital_id,
+                    Doctor.is_deleted.is_(False),
+                    or_(Doctor.user_id.is_(None), User.is_active.is_(True)),
                 )
-            return DoctorDashboardResponse(
-                today_patients=0,
-                upcoming_appointments=[],
-                completed_consultations=0,
-                pending_lab_reports=PendingLabReportsSummary(
-                    count=0,
-                    recent=[]
-                ),
-                prescription_summary=PrescriptionSummary(),
-                upcoming_lab_reports=[],
-                pending_lab_reports_count=0
             )
+            active_doctors_res = await self.db.execute(active_doctors_q)
+            doctor_ids = list({doc_id for doc_id in active_doctors_res.scalars().all() if doc_id is not None})
+            if not doctor_ids:
+                return empty_response
+
+            doctor_filter_target: int | list[int] = doctor_ids
+            appt_doctor_cond = Appointment.doctor_id.in_(doctor_ids)
+            test_order_doctor_cond = TestOrder.doctor_id.in_(doctor_ids)
+            prescription_doctor_cond = Prescription.doctor_id.in_(doctor_ids)
+        else:
+            doctor_query = select(Doctor).where(
+                Doctor.user_id == user.id,
+                Doctor.is_deleted.is_(False),
+            )
+            if hospital_id is not None:
+                doctor_query = doctor_query.where(Doctor.hospital_id == hospital_id)
+
+            doctor_result = await self.db.execute(doctor_query)
+            doctor = doctor_result.scalar_one_or_none()
+            if not doctor:
+                is_doctor_user = (
+                    role_name.strip().lower() == UserRole.DOCTOR.lower()
+                    or base_norm == "DOCTOR"
+                )
+                if is_doctor_user:
+                    raise NotFoundException(
+                        "Doctor profile not found for this user. Please contact Hospital Admin to onboard or link your doctor profile."
+                    )
+                return empty_response
+
+            doctor_filter_target = doctor.id
+            appt_doctor_cond = Appointment.doctor_id == doctor.id
+            test_order_doctor_cond = TestOrder.doctor_id == doctor.id
+            prescription_doctor_cond = Prescription.doctor_id == doctor.id
 
         from app.utils.helpers import get_today_ist
         today = get_today_ist()
@@ -183,7 +221,7 @@ class DashboardService:
             .select_from(Appointment)
             .join(Patient, Appointment.patient_id == Patient.id)
             .where(
-                Appointment.doctor_id == doctor.id,
+                appt_doctor_cond,
                 Appointment.appointment_date == today,
                 Patient.is_deleted.is_(False),
                 func.lower(func.coalesce(Appointment.appointment_status, "")).notin_(excluded_today_statuses),
@@ -194,16 +232,16 @@ class DashboardService:
         today_patients_count = await self.db.scalar(today_patients_q) or 0
 
         upcoming = await self.appointment_repo.get_upcoming_appointments(
-            doctor_id=doctor.id, limit=10, hospital_id=hospital_id
+            doctor_id=doctor_filter_target, limit=10, hospital_id=hospital_id
         )
 
         completed = await self.appointment_repo.count_all(
-            doctor_id=doctor.id, status=AppointmentStatus.COMPLETED, hospital_id=hospital_id
+            doctor_id=doctor_filter_target, status=AppointmentStatus.COMPLETED, hospital_id=hospital_id
         )
 
         pending_statuses = [LabOrderStatus.ORDERED, LabOrderStatus.SAMPLE_COLLECTED, LabOrderStatus.IN_PROGRESS]
         pending_lab_filters = [
-            TestOrder.doctor_id == doctor.id,
+            test_order_doctor_cond,
             TestOrder.is_deleted.is_(False),
             Patient.is_deleted.is_(False),
             TestOrder.status.in_(pending_statuses),
@@ -240,9 +278,9 @@ class DashboardService:
             for o in recent_labs
         ]
 
-        # Lifetime prescription summary for this doctor (not limited to today)
+        # Lifetime prescription summary for target doctor(s) (not limited to today)
         prescription_filters = [
-            Prescription.doctor_id == doctor.id,
+            prescription_doctor_cond,
             Prescription.is_deleted.is_(False),
         ]
         if hospital_id is not None:
@@ -282,12 +320,12 @@ class DashboardService:
             recent_prescriptions.append(resp)
 
         upcoming_labs = await LabReportRepository(self.db).get_upcoming_lab_reports(
-            doctor_id=doctor.id, limit=10, hospital_id=hospital_id
+            doctor_id=doctor_filter_target, limit=10, hospital_id=hospital_id
         )
         lab_reports_list = [LabReportResponse.model_validate(r) for r in upcoming_labs]
 
         pending_report_filters = [
-            TestOrder.doctor_id == doctor.id,
+            test_order_doctor_cond,
             TestOrder.is_deleted.is_(False),
             Patient.is_deleted.is_(False),
             LabReport.status == LabReportStatus.PENDING_APPROVAL,

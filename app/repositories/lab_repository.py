@@ -802,15 +802,29 @@ class LabReportRepository:
         return report
 
 
-    async def get_upcoming_lab_reports(self, doctor_id: int, limit: int = 10, hospital_id: int | None = None) -> list[LabReport]:
+    async def get_upcoming_lab_reports(
+        self,
+        doctor_id: int | list[int] | tuple[int, ...] | set[int],
+        limit: int = 10,
+        hospital_id: int | None = None,
+    ) -> list[LabReport]:
         from app.core.constants import LabReportStatus
         from app.models.patient_model import Patient
+
+        if isinstance(doctor_id, (list, tuple, set)):
+            doctor_ids = list(doctor_id)
+            if not doctor_ids:
+                return []
+            doctor_filter = TestOrder.doctor_id.in_(doctor_ids)
+        else:
+            doctor_filter = TestOrder.doctor_id == doctor_id
+
         query = (
             select(LabReport)
             .join(TestOrder, LabReport.test_order_id == TestOrder.id)
             .join(Patient, TestOrder.patient_id == Patient.id)
             .where(
-                TestOrder.doctor_id == doctor_id,
+                doctor_filter,
                 TestOrder.is_deleted.is_(False),
                 Patient.is_deleted.is_(False),
                 LabReport.status == LabReportStatus.PENDING_APPROVAL

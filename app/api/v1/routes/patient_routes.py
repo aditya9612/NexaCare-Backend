@@ -201,7 +201,12 @@ async def create_patient(
 
     validate_tenant_body_match(getattr(patient_data, "hospital_id", None), hospital_id)
     patient = await PatientService(db).create(
-        patient_data, current_user.id, consent_file=consent_file, current_user=current_user, hospital_id=hospital_id
+        patient_data,
+        current_user.id,
+        consent_file=consent_file,
+        current_user=current_user,
+        hospital_id=hospital_id,
+        notify_admins=True,
     )
     return APIResponse(message="Patient created", data=patient)
 

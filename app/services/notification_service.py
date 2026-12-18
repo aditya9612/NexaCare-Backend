@@ -1041,9 +1041,12 @@ class NotificationService:
         role_names: tuple[str, ...],
         base_role_type: str,
         hospital_id: int | None = None,
+        strict_hospital: bool = False,
     ) -> list[User]:
         """Return deduplicated active users matching role names or base_role_type within the tenant."""
         if not self.db:
+            return []
+        if strict_hospital and hospital_id is None:
             return []
         from sqlalchemy import or_
         from app.models.user_model import User
@@ -1061,12 +1064,15 @@ class NotificationService:
             )
         )
         if hospital_id is not None:
-            query = query.where(
-                or_(
-                    User.hospital_id == hospital_id,
-                    User.hospital_id.is_(None),
+            if strict_hospital:
+                query = query.where(User.hospital_id == hospital_id)
+            else:
+                query = query.where(
+                    or_(
+                        User.hospital_id == hospital_id,
+                        User.hospital_id.is_(None),
+                    )
                 )
-            )
 
         result = await self.db.execute(query)
         return list({u.id: u for u in result.scalars().all()}.values())
@@ -1083,12 +1089,14 @@ class NotificationService:
         reference_id: int | None = None,
         priority: str = "NORMAL",
         exclude_user_ids: set[int] | None = None,
+        strict_hospital: bool = False,
     ) -> list[Notification]:
         """Dispatch a notification to all active tenant users belonging to a canonical role or archetype."""
         users = await self._get_active_users_by_role(
             role_names=role_names,
             base_role_type=base_role_type,
             hospital_id=hospital_id,
+            strict_hospital=strict_hospital,
         )
         notifications = []
         skip_ids = exclude_user_ids or set()
@@ -1208,6 +1216,51 @@ class NotificationService:
             reference_id=reference_id,
             priority=priority,
             exclude_user_ids=exclude_user_ids,
+        )
+
+    async def notify_hospital_admins(
+        self,
+        hospital_id: int | None,
+        title: str,
+        message: str,
+        notification_type: str,
+        reference_type: str | None = None,
+        reference_id: int | None = None,
+        priority: str = "NORMAL",
+        exclude_user_ids: set[int] | None = None,
+    ) -> list[Notification]:
+        """Dispatch a notification to all active Hospital Admins strictly within the tenant hospital."""
+        return await self._notify_role_users(
+            role_names=("hospital admin", "hospital_admin"),
+            base_role_type="HOSPITAL_ADMIN",
+            hospital_id=hospital_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            priority=priority,
+            exclude_user_ids=exclude_user_ids,
+            strict_hospital=True,
+        )
+
+    async def notify_patient_registered(
+        self,
+        hospital_id: int | None,
+        patient_id: int,
+        patient_name: str,
+        patient_code: str,
+    ) -> list[Notification]:
+        """Notify all active Hospital Admins in the same hospital when a new patient registers."""
+        display_name = (patient_name or "").strip() or patient_code
+        return await self.notify_hospital_admins(
+            hospital_id=hospital_id,
+            title="New Patient Registered",
+            message=f"New patient {display_name} ({patient_code}) has been registered.",
+            notification_type="PATIENT_REGISTERED",
+            reference_type="PATIENT",
+            reference_id=patient_id,
+            priority="NORMAL",
         )
 
 

@@ -485,3 +485,15 @@ class SubscriptionPaymentGateway(str, Enum):
     CASH = "CASH"
     CHEQUE = "CHEQUE"
 
+
+class AppointmentOcrStatus(str, Enum):
+    PENDING = "PENDING"
+    REVIEWED = "REVIEWED"
+    CONFIRMED = "CONFIRMED"
+    FAILED = "FAILED"
+
+
+class AppointmentOcrDocumentType(str, Enum):
+    PRESCRIPTION = "PRESCRIPTION"
+    REFERRAL = "REFERRAL"
+

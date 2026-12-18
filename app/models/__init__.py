@@ -1,5 +1,6 @@
 from app.models.analytics_model import AIAnalytics, AnalyticsReport, DashboardMetric, KPI, ReportExport
 from app.models.appointment_model import Appointment
+from app.models.appointment_ocr_model import AppointmentOcrDocument, AppointmentOcrExtraction
 from app.models.audit_log_model import AuditLog
 from app.models.billing_model import Bill, Billing, BillItem, Insurance, InsuranceClaim, Payment
 from app.models.chat_model import AIResponse, ChatIntent, ChatMessage, ChatSession, ConversationMemory
@@ -206,4 +207,6 @@ __all__ = [
     "UserPreference",
     "NotificationSetting",
     "BillingSetting",
+    "AppointmentOcrExtraction",
+    "AppointmentOcrDocument",
 ]

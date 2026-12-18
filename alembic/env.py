@@ -16,6 +16,7 @@ import app.models.referrer_model  # noqa: F401
 import app.models.doctor_model  # noqa: F401
 import app.models.department_model  # noqa: F401
 import app.models.appointment_model  # noqa: F401
+import app.models.appointment_ocr_model  # noqa: F401
 import app.models.pharmacy_model  # noqa: F401
 import app.models.billing_model  # noqa: F401
 import app.models.inventory_model  # noqa: F401

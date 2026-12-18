@@ -1,12 +1,13 @@
 from datetime import date, time
 from typing import List
 
-from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Response, UploadFile
 
 from app.core.dependencies import (
     CurrentUser,
     DbSession,
     TenantWriteHospitalId,
+    get_tenant_hospital_id,
     require_permission,
     require_roles,
     validate_tenant_body_match,
@@ -37,6 +38,11 @@ from app.schemas.appointment_schema import (
     AppointmentExportFormat,
 )
 from app.schemas.common_schema import APIResponse, MessageResponse
+from app.schemas.appointment_ocr_schema import (
+    AppointmentOcrExtractResponse,
+    AppointmentOcrReviewRequest,
+)
+from app.services.appointment_ocr_service import AppointmentOcrService
 from app.services.appointment_service import AppointmentService
 from app.utils.pagination import PaginatedResult
 
@@ -54,6 +60,62 @@ async def create_appointment(
     validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)
     appointment = await AppointmentService(db).create(data, current_user.id, current_user=current_user, hospital_id=hospital_id)
     return APIResponse(message="Appointment booked", data=appointment)
+
+
+@router.post("/ocr/extract", response_model=APIResponse[AppointmentOcrExtractResponse])
+async def extract_appointment_ocr(
+    db: DbSession,
+    current_user: CurrentUser,
+    prescription_id: int | None = Form(None, gt=0),
+    letterhead_file: UploadFile | None = File(None),
+    hospital_id: TenantWriteHospitalId = None,
+    _: User = Depends(require_permission("appointments", "create")),
+):
+    from app.repositories.doctor_repository import DoctorRepository
+
+    doctor = await DoctorRepository(db).get_by_user_id(current_user.id)
+    result = await AppointmentOcrService(db).extract_and_store(
+        prescription_id=prescription_id,
+        letterhead_file=letterhead_file,
+        user_id=current_user.id,
+        hospital_id=hospital_id,
+        doctor_id=doctor.id if doctor else None,
+        current_user=current_user,
+    )
+    return APIResponse(message="Appointment OCR extracted for review", data=result)
+
+
+@router.get("/ocr/{extraction_id}", response_model=APIResponse[AppointmentOcrExtractResponse])
+async def get_appointment_ocr_extraction(
+    extraction_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: int | None = Header(None, alias="X-Hospital-Id"),
+    hospital_id_param: int | None = Query(None, alias="hospital_id"),
+    _: User = Depends(require_permission("appointments", "read")),
+):
+    target_hospital_id = x_hospital_id if x_hospital_id is not None else hospital_id_param
+    hospital_id = await get_tenant_hospital_id(current_user, target_hospital_id)
+    result = await AppointmentOcrService(db).get_extraction(extraction_id, hospital_id=hospital_id)
+    return APIResponse(message="Appointment OCR extraction retrieved", data=result)
+
+
+@router.put("/ocr/{extraction_id}/review", response_model=APIResponse[AppointmentOcrExtractResponse])
+async def review_appointment_ocr_extraction(
+    extraction_id: int,
+    data: AppointmentOcrReviewRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: TenantWriteHospitalId = None,
+    _: User = Depends(require_permission("appointments", "create")),
+):
+    result = await AppointmentOcrService(db).review_extraction(
+        extraction_id=extraction_id,
+        data=data,
+        user_id=current_user.id,
+        hospital_id=hospital_id,
+    )
+    return APIResponse(message="Appointment OCR extraction reviewed", data=result)
 
 
 @router.get("/search-scheduled-doctor", response_model=APIResponse[List[ScheduledDoctorResponse]])

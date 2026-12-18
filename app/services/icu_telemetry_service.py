@@ -22,6 +22,7 @@ from app.repositories.icu_telemetry_repository import (
 from app.schemas.icu_telemetry_schema import (
     IcuDeviceCreate,
     IcuDeviceCreatedResponse,
+    IcuDeviceReplace,
     IcuDeviceResponse,
     IcuDeviceUpdate,
     TelemetryAlertResponse,
@@ -78,6 +79,7 @@ class IcuTelemetryService:
             is_active=device.is_active,
             last_seen_at=device.last_seen_at,
             created_at=device.created_at,
+            updated_at=device.updated_at,
             api_key=api_key,
         )
 
@@ -96,10 +98,12 @@ class IcuTelemetryService:
         if not updates:
             raise BadRequestException("No fields to update")
 
+        bed_name: Optional[str] = None
         if "bed_id" in updates:
             bed = await self.bed_repo.get_bed_by_id(updates["bed_id"], hospital_id=hospital_id, load_patient=False)
             if not bed:
                 raise NotFoundException("Bed not found")
+            bed_name = bed.name
 
         for key, value in updates.items():
             setattr(device, key, value)
@@ -116,7 +120,31 @@ class IcuTelemetryService:
             resource_id=str(device.id),
             details=f"fields={','.join(sorted(updates.keys()))}",
         )
-        return self._to_device_response(device)
+        return self._to_device_response(device, bed_name=bed_name)
+
+    async def replace_device(
+        self, device_id: int, data: IcuDeviceReplace, user_id: int, hospital_id: Optional[int] = None
+    ) -> IcuDeviceResponse:
+        device = await self.device_repo.get_by_id(device_id, hospital_id=hospital_id)
+        if not device:
+            raise NotFoundException("Device not found")
+
+        bed = await self.bed_repo.get_bed_by_id(data.bed_id, hospital_id=hospital_id, load_patient=False)
+        if not bed:
+            raise NotFoundException("Bed not found")
+
+        device.bed_id = data.bed_id
+        device.name = data.name
+
+        device = await self.device_repo.save(device)
+        await self.audit_repo.create(
+            "update",
+            "icu_devices",
+            user_id=user_id,
+            resource_id=str(device.id),
+            details="fields=bed_id,name",
+        )
+        return self._to_device_response(device, bed_name=bed.name)
 
     async def set_device_status(
         self, device_id: int, is_active: bool, user_id: int, hospital_id: Optional[int] = None
@@ -506,15 +534,16 @@ class IcuTelemetryService:
             created_at=alert.created_at,
         )
 
-    def _to_device_response(self, device: IcuDevice) -> IcuDeviceResponse:
+    def _to_device_response(self, device: IcuDevice, bed_name: Optional[str] = None) -> IcuDeviceResponse:
         bed = device.bed
         return IcuDeviceResponse(
             id=device.id,
             bed_id=device.bed_id,
-            bed_name=bed.name if bed else None,
+            bed_name=bed_name if bed_name is not None else (bed.name if bed else None),
             device_serial=device.device_serial,
             name=device.name,
             is_active=device.is_active,
             last_seen_at=device.last_seen_at,
             created_at=device.created_at,
+            updated_at=device.updated_at,
         )

@@ -2110,11 +2110,14 @@ class PharmacyService:
         default.DEFAULT_FONT["dejavusans-oblique"] = "DejaVuSans"
         default.DEFAULT_FONT["dejavusans-boldoblique"] = "DejaVuSans"
 
+        generated_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+
         env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
         template = env.get_template("pharmacy_invoice_template.html")
         html_content = template.render(
             invoice_number=invoice.invoice_number,
             created_at=created_str,
+            generated_at=generated_at,
             prescription_number=prescription_number,
             hospital_name=branding.hospital_name,
             hospital_address=branding.hospital_address,

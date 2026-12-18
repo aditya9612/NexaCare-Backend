@@ -13,6 +13,7 @@ from app.schemas.common_schema import APIResponse
 from app.schemas.icu_telemetry_schema import (
     IcuDeviceCreate,
     IcuDeviceCreatedResponse,
+    IcuDeviceReplace,
     IcuDeviceResponse,
     IcuDeviceStatusUpdate,
     IcuDeviceUpdate,
@@ -242,6 +243,26 @@ async def update_device(
     target_hospital_id = x_hospital_id if x_hospital_id is not None else hospital_id_param
     hospital_id = await get_tenant_hospital_id(current_user, target_hospital_id)
     result = await IcuTelemetryService(db).update_device(device_id, data, current_user.id, hospital_id=hospital_id)
+    return APIResponse(message="ICU device updated", data=result)
+
+
+@router.put(
+    "/devices/{device_id}",
+    response_model=APIResponse[IcuDeviceResponse],
+    tags=["Bed Allocation", "ICU Telemetry"],
+)
+async def replace_device(
+    device_id: int,
+    data: IcuDeviceReplace,
+    db: DbSession,
+    current_user: CurrentUser,
+    x_hospital_id: Optional[int] = Header(None, alias="X-Hospital-Id"),
+    hospital_id_param: Optional[int] = Query(None, alias="hospital_id"),
+    _: User = Depends(require_permission("icu_telemetry", "update")),
+):
+    target_hospital_id = x_hospital_id if x_hospital_id is not None else hospital_id_param
+    hospital_id = await get_tenant_hospital_id(current_user, target_hospital_id)
+    result = await IcuTelemetryService(db).replace_device(device_id, data, current_user.id, hospital_id=hospital_id)
     return APIResponse(message="ICU device updated", data=result)
 
 

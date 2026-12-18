@@ -287,7 +287,13 @@ class PatientService:
         return res
 
     async def create(
-        self, data: PatientCreate, user_id: int, consent_file: UploadFile | None = None, current_user = None, hospital_id: int | None = None
+        self,
+        data: PatientCreate,
+        user_id: int,
+        consent_file: UploadFile | None = None,
+        current_user = None,
+        hospital_id: int | None = None,
+        notify_admins: bool = False,
     ) -> PatientCreateResponse:
         from app.core.constants import UserRole
         from app.core.dependencies import validate_tenant_body_match
@@ -370,6 +376,25 @@ class PatientService:
             )
             await self.repo.add_document(doc)
         await self.audit_repo.create("create", "patients", user_id=user_id, resource_id=str(patient.id))
+        if notify_admins and hospital_id is not None:
+            try:
+                from app.services.notification_service import NotificationService
+
+                full_name = f"{patient.first_name} {patient.last_name}".strip() or patient.patient_code
+                await NotificationService(self.db).notify_patient_registered(
+                    hospital_id=hospital_id,
+                    patient_id=patient.id,
+                    patient_name=full_name,
+                    patient_code=patient.patient_code,
+                )
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Failed to dispatch patient registration notification for patient %s: %s",
+                    patient.id,
+                    exc,
+                )
         return PatientCreateResponse.model_validate(patient)
 
     async def update(self, patient_id: int, data: PatientUpdate, user_id: int, current_user = None, hospital_id: int | None = None) -> PatientResponse:
@@ -890,40 +915,8 @@ class PatientService:
         hospital_email = branding.hospital_email
         hospital_logo = branding.logo_path
 
-        def format_full_address(address: str | None, city: str | None, state: str | None, pincode: str | None) -> str:
-            parts = []
-            if address and str(address).strip() and str(address).lower() not in ("none", "null"):
-                parts.append(str(address).strip())
-            if city and str(city).strip() and str(city).lower() not in ("none", "null"):
-                parts.append(str(city).strip())
-            if state and str(state).strip() and str(state).lower() not in ("none", "null"):
-                parts.append(str(state).strip())
-
-            main_addr = ", ".join(parts)
-
-            pincode_clean = None
-            if pincode and str(pincode).strip() and str(pincode).lower() not in ("none", "null"):
-                pincode_clean = str(pincode).strip()
-
-            if main_addr:
-                if pincode_clean:
-                    return f"{main_addr} - {pincode_clean}"
-                return main_addr
-            elif pincode_clean:
-                return pincode_clean
-            return "-"
-
-        def format_emergency_contact(name: str | None, phone: str | None, line_break: str = "\n") -> str:
-            name_clean = str(name).strip() if name and str(name).strip() and str(name).lower() not in ("none", "null") else None
-            phone_clean = str(phone).strip() if phone and str(phone).strip() and str(phone).lower() not in ("none", "null") else None
-
-            if name_clean and phone_clean:
-                return f"{name_clean}{line_break}{phone_clean}"
-            elif name_clean:
-                return name_clean
-            elif phone_clean:
-                return phone_clean
-            return "-"
+        format_full_address = self._format_full_address
+        format_emergency_contact = self._format_emergency_contact
 
         from app.utils.helpers import format_datetime_ist_12h, utc_now
 
@@ -1198,6 +1191,55 @@ class PatientService:
 
             pdf_data = html_to_pdf(html_content)
             return pdf_data, "application/pdf"
+
+    @staticmethod
+    def _clean_display_text(value: object, default: str = "-") -> str:
+        if value is None:
+            return default
+        text = str(value).strip()
+        if not text or text.lower() in ("none", "null"):
+            return default
+        return text
+
+    @staticmethod
+    def _format_full_address(
+        address: str | None, city: str | None, state: str | None, pincode: str | None
+    ) -> str:
+        parts = []
+        for val in (address, city, state):
+            if val and str(val).strip() and str(val).strip().lower() not in ("none", "null"):
+                parts.append(str(val).strip())
+        main_addr = ", ".join(parts)
+
+        pincode_clean = None
+        if pincode and str(pincode).strip() and str(pincode).strip().lower() not in ("none", "null"):
+            pincode_clean = str(pincode).strip()
+
+        if main_addr:
+            return f"{main_addr} - {pincode_clean}" if pincode_clean else main_addr
+        return pincode_clean if pincode_clean else "-"
+
+    @staticmethod
+    def _format_emergency_contact(
+        name: str | None, phone: str | None, line_break: str = "\n"
+    ) -> str:
+        name_clean = (
+            str(name).strip()
+            if name and str(name).strip() and str(name).strip().lower() not in ("none", "null")
+            else None
+        )
+        phone_clean = (
+            str(phone).strip()
+            if phone and str(phone).strip() and str(phone).strip().lower() not in ("none", "null")
+            else None
+        )
+        if name_clean and phone_clean:
+            return f"{name_clean}{line_break}{phone_clean}"
+        if name_clean:
+            return name_clean
+        if phone_clean:
+            return phone_clean
+        return "-"
 
     @staticmethod
     def _compute_age(dob: date | None) -> int | None:
@@ -1486,3 +1528,125 @@ class PatientService:
 </html>"""
         pdf_bytes = html_to_pdf(html_content)
         return pdf_bytes, barcode_val
+
+    async def generate_patient_registration_pdf(
+        self,
+        patient_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+    ) -> tuple[bytes, str]:
+        import re
+        from fastapi.concurrency import run_in_threadpool
+        from jinja2 import Environment, FileSystemLoader
+        from app.services.branding_resolver_service import BrandingResolverService
+        from app.utils.barcode_utils import (
+            assign_patient_barcode,
+            generate_code128_data_uri,
+            generate_qr_data_uri,
+        )
+        from app.utils.helpers import format_datetime_ist_12h, utc_now
+        from app.utils.pdf_generator import html_to_pdf
+
+        allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
+        if allowed_patient_ids is not None and patient_id not in allowed_patient_ids:
+            raise NotFoundException("Patient not found")
+
+        resolved_hospital_id = self._resolve_tenant_hospital_id(current_user, hospital_id)
+        patient = await self.repo.get_by_id(patient_id, hospital_id=resolved_hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found")
+
+        barcode_val = await assign_patient_barcode(self.db, patient)
+        barcode_data_uri = generate_code128_data_uri(barcode_val)
+
+        patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() or "N/A"
+        qr_parts = [
+            f"UHID:{patient.patient_code}" if patient.patient_code else "",
+            f"ID:{patient.id}",
+            f"BARCODE:{barcode_val}" if barcode_val else "",
+            f"NAME:{patient_name}" if patient_name != "N/A" else "",
+        ]
+        qr_payload = "|".join(part for part in qr_parts if part)
+        qr_data_uri = generate_qr_data_uri(qr_payload)
+
+        target_branding_hospital_id = resolved_hospital_id or patient.hospital_id
+        branding = await BrandingResolverService.resolve_branding(
+            self.db, current_user, hospital_id=target_branding_hospital_id
+        )
+
+        age = self._compute_age(patient.dob)
+        age_display = f"{age} yrs" if age is not None else "N/A"
+        dob_display = patient.dob.strftime("%Y-%m-%d") if patient.dob else "-"
+        reg_date_display = (
+            format_datetime_ist_12h(patient.created_at, assume_utc_if_naive=True, empty="-")
+            if patient.created_at
+            else "-"
+        )
+        downloaded_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+
+        referrer_obj = getattr(patient, "referrer", None)
+        referred_by_name = getattr(referrer_obj, "name", None) if referrer_obj else None
+
+        weight_display = f"{patient.weight:g} kg" if patient.weight is not None else "-"
+        status_raw = self._clean_display_text(getattr(patient, "status", None), default="Active")
+        status_display = status_raw.replace("_", " ").title() if status_raw != "-" else "Active"
+
+        env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
+        template = env.get_template("patient_registration_pdf_template.html")
+        html_content = template.render(
+            hospital_name=branding.hospital_name or "NexaCare Hospital",
+            hospital_contact=branding.contact_line,
+            hospital_logo=branding.logo_data_uri,
+            is_nabh_accredited=branding.is_nabh_accredited,
+            accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
+            patient_id=patient.id,
+            patient_name=patient_name,
+            patient_code=self._clean_display_text(patient.patient_code, default=f"ID-{patient.id}"),
+            barcode_number=barcode_val,
+            barcode_data_uri=barcode_data_uri,
+            qr_data_uri=qr_data_uri,
+            registration_date_display=reg_date_display,
+            status_display=status_display,
+            gender_display=self._clean_display_text(patient.gender),
+            dob_display=dob_display,
+            age_display=age_display,
+            blood_group_display=self._clean_display_text(patient.blood_group),
+            marital_status_display=self._clean_display_text(patient.marital_status),
+            phone_display=self._clean_display_text(patient.phone),
+            email_display=self._clean_display_text(patient.email),
+            preferred_language_display=self._clean_display_text(patient.preferred_language),
+            emergency_contact_display=self._format_emergency_contact(
+                patient.emergency_contact_name,
+                patient.emergency_contact_number,
+                line_break=" | ",
+            ),
+            full_address_display=self._format_full_address(
+                patient.address, patient.city, patient.state, patient.pincode
+            ),
+            diagnosis_display=self._clean_display_text(patient.diagnosis),
+            weight_display=weight_display,
+            blood_pressure_display=self._clean_display_text(patient.blood_pressure),
+            allergies_display=self._clean_display_text(patient.allergies),
+            chronic_disease_display=self._clean_display_text(patient.chronic_disease),
+            medical_history_display=self._clean_display_text(patient.medical_history),
+            personal_history_display=self._clean_display_text(patient.personal_history),
+            family_history_display=self._clean_display_text(patient.family_history),
+            insurance_provider_display=self._clean_display_text(patient.insurance_provider),
+            insurance_number_display=self._clean_display_text(patient.insurance_number),
+            referred_by_display=self._clean_display_text(referred_by_name),
+            referral_notes_display=self._clean_display_text(patient.referral_notes),
+            downloaded_at=downloaded_at,
+        )
+
+        pdf_bytes = await run_in_threadpool(html_to_pdf, html_content)
+        await self.audit_repo.create(
+            "download_pdf",
+            "patients",
+            user_id=getattr(current_user, "id", None),
+            resource_id=str(patient.id),
+            hospital_id=patient.hospital_id,
+        )
+
+        safe_code = re.sub(r"[^A-Za-z0-9._-]", "_", patient.patient_code or f"ID{patient.id}")
+        filename = f"patient_{safe_code}_{patient.id}.pdf"
+        return pdf_bytes, filename

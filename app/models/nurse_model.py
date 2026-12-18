@@ -220,6 +220,7 @@ class NurseTask(Base, TimestampMixin):
     due_date: Mapped[date] = mapped_column(Date, index=True)
     priority: Mapped[str] = mapped_column(String(50), default="Medium", index=True)
     status: Mapped[str] = mapped_column(String(50), default="Pending", index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     nurse = relationship("Nurse", back_populates="tasks")
     patient = relationship("Patient")

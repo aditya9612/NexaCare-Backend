@@ -29,13 +29,13 @@
     .header-table {
       width: 100%;
       border-collapse: collapse;
-      border-bottom: 1.5px solid #1e3a8a;
+      border-bottom: 1.5px solid #2563eb;
       margin-bottom: 8px;
     }
 
     .header-left-cell {
       border: none;
-      padding: 0 10px 6px 0;
+      padding: 0 10px 8px 0;
       vertical-align: middle;
     }
 
@@ -46,14 +46,14 @@
 
     .header-logo-cell {
       border: none;
-      border-right: 1px solid #94a3b8;
-      padding: 0 10px 0 0;
+      border-right: 1.5px solid #2563eb;
+      padding: 0 12px 0 0;
       vertical-align: middle;
     }
 
     .header-info-cell {
       border: none;
-      padding: 0 0 0 10px;
+      padding: 0 0 0 12px;
       vertical-align: middle;
     }
 
@@ -103,9 +103,9 @@
     .rh-meta-cell {
       vertical-align: middle;
       text-align: right;
-      padding: 0 0 0 10px;
+      padding: 0 0 0 12px;
       border: none;
-      border-left: 1px solid #475569;
+      border-left: 1.5px solid #2563eb;
     }
 
     .doc-title {
@@ -362,18 +362,6 @@
             <td class="header-info-cell-nologo">
               {% endif %}
               <div class="brand-title">{{ hospital_name | default('NexaCare Hospital', true) }}</div>
-              <div class="brand-sub">
-                {% if hospital_address %}<div>{{ hospital_address }}</div>{% endif %}
-                {% if hospital_phone or hospital_email or hospital_website %}
-                <div>
-                  {%- if hospital_phone -%}Phone: {{ hospital_phone }}{%- endif -%}
-                  {%- if hospital_email -%}{%- if hospital_phone %} &bull; {% endif -%}Email: {{ hospital_email }}{%-
-                  endif -%}
-                  {%- if hospital_website -%}{%- if hospital_phone or hospital_email %} &bull; {% endif -%}Web: {{
-                  hospital_website }}{%- endif -%}
-                </div>
-                {% endif %}
-              </div>
             </td>
           </tr>
         </table>

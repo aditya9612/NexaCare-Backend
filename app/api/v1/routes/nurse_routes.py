@@ -9,6 +9,7 @@ from app.core.dependencies import (
     DbSession,
     TenantWriteHospitalId,
     require_permission,
+    require_roles,
     resolve_tenant_id,
     validate_tenant_body_match,
 )
@@ -38,6 +39,7 @@ from app.schemas.nurse_schema import (
     PatientVitalResponse,
     PatientVitalUpdate,
     NurseTaskResponse,
+    NurseTaskCreateResponse,
     NurseTaskStatusUpdate,
     NursePatientLabTestResponse,
     NursePrescriptionCreate,
@@ -63,6 +65,7 @@ from app.schemas.nurse_communication_schema import (
     EmergencyAlertCreate,
     EmergencyAlertUpdate,
     EmergencyAlertResponse,
+    EmergencyAlertListResponse,
 )
 from typing import List, Optional
 from app.utils.pagination import PaginatedResult
@@ -491,7 +494,10 @@ async def get_nurse_daily_tasks(
 async def get_all_nurse_tasks(
     db: DbSession,
     current_user: CurrentUser,
-    nurse_id: int | None = Query(None, description="Nurse ID to fetch tasks for (defaults to logged-in nurse)"),
+    nurse_id: int | None = Query(
+        None,
+        description="Optional Nurse ID to filter tasks for (defaults to logged-in nurse, or all nurses in hospital for Doctor/Admin)",
+    ),
     page: int = 1,
     size: int = 20,
     patient_id: int | None = None,
@@ -502,7 +508,7 @@ async def get_all_nurse_tasks(
     search: str | None = Query(None, description="Search tasks by title, description or patient"),
     staff_schedule_id: int | None = Query(None, gt=0, description="Filter by Staff Duty Schedule ID"),
     hospital_id: int | None = Query(None, description="Hospital ID (for Super Admin override)"),
-    _: User = Depends(require_permission("nurses", "read")),
+    _: User = Depends(require_roles(UserRole.DOCTOR, UserRole.HOSPITAL_ADMIN, UserRole.NURSE, UserRole.SUPER_ADMIN)),
 ):
     tenant_hospital_id = resolve_tenant_id(current_user)
     role_name = current_user.role.name if current_user.role else ""
@@ -670,7 +676,7 @@ async def list_nurse_all_tasks(
 
 @router.post(
     "/{nurse_id}/tasks",
-    response_model=APIResponse[NurseTaskResponse],
+    response_model=APIResponse[NurseTaskCreateResponse],
     status_code=201,
 )
 async def create_nurse_task(
@@ -943,6 +949,7 @@ async def list_nurse_patient_lab_tests(
     sort_order: str = "desc",
     _: User = Depends(require_permission("nurses", "read")),
 ):
+    hospital_id = resolve_tenant_id(current_user)
     result = await NurseService(db).list_patient_lab_tests(
         nurse_id=nurse_id,
         patient_id=patient_id,
@@ -951,6 +958,8 @@ async def list_nurse_patient_lab_tests(
         status=status,
         sort_by=sort_by,
         sort_order=sort_order,
+        hospital_id=hospital_id,
+        current_user=current_user,
     )
     return APIResponse(message="Patient lab test requests retrieved", data=result)
 
@@ -1323,12 +1332,43 @@ async def create_emergency_alert(
     return APIResponse(message="Emergency alert recorded successfully", data=result)
 
 
-@singular_router.get("/emergency-alerts", response_model=APIResponse[List[EmergencyAlertResponse]])
+@singular_router.get("/emergency-alerts", response_model=APIResponse[EmergencyAlertListResponse])
 async def list_nurse_emergency_alerts(
     db: DbSession,
     current_user: CurrentUser,
+    search: str | None = Query(
+        None,
+        description="Search by patient name, patient ID, alert ID, or nurse name",
+    ),
+    date_filter: str | None = Query(
+        None,
+        description="Date filter preset: today, yesterday, last_7_days, custom",
+    ),
+    start_date: date | None = Query(None, description="Custom start date (YYYY-MM-DD)"),
+    end_date: date | None = Query(None, description="Custom end date (YYYY-MM-DD)"),
+    nurse_id: int | None = Query(
+        None, gt=0, description="Filter by Nurse ID (omit for all nurses)"
+    ),
+    sort_by: str = Query(
+        "pending",
+        description="Sort alerts: pending (default, pending first), pending_first, created_at, acknowledged_at, status",
+    ),
+    sort_order: str = Query("desc", description="Sort order: asc or desc"),
+    x_hospital_id: Optional[int] = Header(
+        None, alias="X-Hospital-Id", description="Tenant Hospital ID (Super Admin override)"
+    ),
 ):
-    result = await NurseCommunicationService(db).get_nurse_emergency_alerts(current_user.id)
+    result = await NurseCommunicationService(db).list_emergency_alerts(
+        current_user=current_user,
+        hospital_id=x_hospital_id,
+        search=search,
+        date_filter=date_filter,
+        start_date=start_date,
+        end_date=end_date,
+        nurse_id=nurse_id,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
     return APIResponse(message="Emergency alerts retrieved successfully", data=result)
 
 

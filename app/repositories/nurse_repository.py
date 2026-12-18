@@ -6,6 +6,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.constants import LabOrderStatus
 from app.models.department_model import Department
+from app.models.doctor_model import Doctor
 from app.models.lab_model import TestOrder
 from app.models.nurse_model import (
     Nurse,
@@ -846,19 +847,20 @@ class NursePatientAssignmentRepository:
             update(NursePatientAssignment)
             .where(
                 NursePatientAssignment.patient_id == patient_id,
-                NursePatientAssignment.status == "Active",
+                func.lower(func.trim(NursePatientAssignment.status)) == "active",
             )
-            .values(status="Inactive")
+            .values(status="Inactive", patient_status="Discharged")
         )
         await self.db.flush()
 
     async def get_discharged_patient_ids(self, patient_ids: list[int] | set[int]) -> set[int]:
-        """Resolve which patient IDs are currently discharged across patient, assignment, appointment, and discharge records."""
+        """Resolve which patient IDs are currently discharged across patient, assignment, bed, appointment, and discharge records."""
         ids = list({pid for pid in patient_ids if pid is not None})
         if not ids:
             return set()
 
         from app.models.appointment_model import Appointment
+        from app.models.bed_allocation_model import Bed
         from app.models.discharge_model import Discharge
 
         discharged: set[int] = set()
@@ -898,12 +900,22 @@ class NursePatientAssignmentRepository:
         if not remaining:
             return discharged
 
-        # 3. Check latest appointment admission_status per patient so newer re-admissions take precedence
+        # 3. Check active bed occupancy (patients currently holding an Occupied/Reserved bed are actively admitted)
+        bed_res = await self.db.execute(
+            select(Bed.patient_id).where(
+                Bed.patient_id.in_(remaining),
+                func.lower(func.trim(Bed.status)).in_(["occupied", "reserved"]),
+            )
+        )
+        occupied_bed_pids = set(bed_res.scalars().all())
+
+        # 4. Check latest admission-lifecycle appointment status per patient ('admitted' or 'discharged' only,
+        # so newer non-IPD/follow-up appointments like 'Not Recommended' do not mask prior discharge records)
         appt_res = await self.db.execute(
             select(Appointment.patient_id, Appointment.id, Appointment.admission_status)
             .where(
                 Appointment.patient_id.in_(remaining),
-                Appointment.admission_status.is_not(None),
+                func.lower(func.trim(Appointment.admission_status)).in_(["admitted", "discharged"]),
             )
             .order_by(Appointment.id.desc())
         )
@@ -912,32 +924,35 @@ class NursePatientAssignmentRepository:
             if pid not in latest_adm_by_patient:
                 latest_adm_by_patient[pid] = (appt_id, (adm_status or "").strip().lower())
 
-        admitted_check_appts: dict[int, int] = {}
-        for pid, (appt_id, adm_norm) in latest_adm_by_patient.items():
-            if adm_norm == "discharged":
-                discharged.add(pid)
-            elif adm_norm == "admitted":
-                admitted_check_appts[pid] = appt_id
-
-        # 4. Check completed discharge records (scoped to >= latest admitted appointment when admitted)
-        check_discharge_pids = [
-            pid for pid in remaining
-            if pid not in discharged and (pid not in latest_adm_by_patient or pid in admitted_check_appts)
-        ]
-        if check_discharge_pids:
-            dis_res = await self.db.execute(
-                select(Discharge.patient_id, Discharge.appointment_id)
-                .where(
-                    Discharge.patient_id.in_(check_discharge_pids),
-                    func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
-                )
+        # 5. Check completed discharge records (latest DISCHARGED record per patient)
+        dis_res = await self.db.execute(
+            select(Discharge.patient_id, Discharge.appointment_id)
+            .where(
+                Discharge.patient_id.in_(remaining),
+                func.upper(func.trim(Discharge.discharge_status)) == "DISCHARGED",
             )
-            for pid, dis_appt_id in dis_res.all():
-                if pid in admitted_check_appts:
-                    if dis_appt_id is not None and dis_appt_id >= admitted_check_appts[pid]:
+            .order_by(Discharge.id.desc())
+        )
+        latest_discharged_appt_by_patient: dict[int, int | None] = {}
+        for pid, dis_appt_id in dis_res.all():
+            if pid not in latest_discharged_appt_by_patient:
+                latest_discharged_appt_by_patient[pid] = dis_appt_id
+
+        for pid in remaining:
+            latest_adm = latest_adm_by_patient.get(pid)
+            has_completed_discharge = pid in latest_discharged_appt_by_patient
+            dis_appt_id = latest_discharged_appt_by_patient.get(pid)
+
+            if latest_adm is not None:
+                adm_appt_id, adm_norm = latest_adm
+                if adm_norm == "discharged":
+                    if pid not in occupied_bed_pids:
                         discharged.add(pid)
-                else:
-                    discharged.add(pid)
+                elif adm_norm == "admitted":
+                    if has_completed_discharge and dis_appt_id is not None and dis_appt_id >= adm_appt_id:
+                        discharged.add(pid)
+            elif has_completed_discharge and pid not in occupied_bed_pids:
+                discharged.add(pid)
 
         return discharged
 
@@ -1170,17 +1185,21 @@ class NurseTaskRepository:
     def _apply_filters(
         self,
         query,
-        nurse_id: int,
+        nurse_id: int | None = None,
         due_date: date | None = None,
         patient_id: int | None = None,
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
         staff_schedule_id: int | None = None,
+        hospital_id: int | None = None,
     ):
         from sqlalchemy import func, or_
         from app.models.patient_model import Patient
-        query = query.where(NurseTask.nurse_id == nurse_id)
+        if nurse_id is not None:
+            query = query.where(NurseTask.nurse_id == nurse_id)
+        if hospital_id is not None:
+            query = query.join(Nurse, NurseTask.nurse_id == Nurse.id).where(Nurse.hospital_id == hospital_id)
         if due_date is not None:
             query = query.where(NurseTask.due_date == due_date)
         if patient_id is not None:
@@ -1207,7 +1226,7 @@ class NurseTaskRepository:
 
     async def list_by_nurse(
         self,
-        nurse_id: int,
+        nurse_id: int | None = None,
         due_date: date | None = None,
         skip: int = 0,
         limit: int = 20,
@@ -1218,6 +1237,7 @@ class NurseTaskRepository:
         sort_order: str = "asc",
         search: str | None = None,
         staff_schedule_id: int | None = None,
+        hospital_id: int | None = None,
     ) -> list[NurseTask]:
         query = select(NurseTask).options(selectinload(NurseTask.staff_schedule))
         query = self._apply_filters(
@@ -1229,6 +1249,7 @@ class NurseTaskRepository:
             priority=priority,
             search=search,
             staff_schedule_id=staff_schedule_id,
+            hospital_id=hospital_id,
         )
         column = getattr(NurseTask, sort_by, NurseTask.due_date)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
@@ -1237,13 +1258,14 @@ class NurseTaskRepository:
 
     async def count_by_nurse(
         self,
-        nurse_id: int,
+        nurse_id: int | None = None,
         due_date: date | None = None,
         patient_id: int | None = None,
         status: str | None = None,
         priority: str | None = None,
         search: str | None = None,
         staff_schedule_id: int | None = None,
+        hospital_id: int | None = None,
     ) -> int:
         query = select(func.count(NurseTask.id))
         query = self._apply_filters(
@@ -1255,6 +1277,7 @@ class NurseTaskRepository:
             priority=priority,
             search=search,
             staff_schedule_id=staff_schedule_id,
+            hospital_id=hospital_id,
         )
         return await self.db.scalar(query) or 0
 
@@ -1285,7 +1308,12 @@ class NursePatientLabTestRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    def _base_query(self, patient_id: int, status: str | None = None):
+    def _base_query(
+        self,
+        patient_id: int,
+        status: str | None = None,
+        hospital_id: int | None = None,
+    ):
         query = (
             select(TestOrder)
             .where(
@@ -1295,10 +1323,13 @@ class NursePatientLabTestRepository:
             )
             .options(
                 selectinload(TestOrder.lab_test),
+                selectinload(TestOrder.doctor).selectinload(Doctor.department),
                 selectinload(TestOrder.reports),
                 selectinload(TestOrder.results),
             )
         )
+        if hospital_id is not None:
+            query = query.where(TestOrder.hospital_id == hospital_id)
         if status == "Pending":
             query = query.where(TestOrder.status != LabOrderStatus.COMPLETED)
         elif status == "Completed":
@@ -1313,8 +1344,9 @@ class NursePatientLabTestRepository:
         status: str | None = None,
         sort_by: str = "ordered_at",
         sort_order: str = "desc",
+        hospital_id: int | None = None,
     ) -> list[TestOrder]:
-        query = self._base_query(patient_id, status)
+        query = self._base_query(patient_id, status, hospital_id=hospital_id)
         column = getattr(TestOrder, sort_by, TestOrder.ordered_at)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
         result = await self.db.execute(query.offset(skip).limit(limit))
@@ -1324,12 +1356,15 @@ class NursePatientLabTestRepository:
         self,
         patient_id: int,
         status: str | None = None,
+        hospital_id: int | None = None,
     ) -> int:
         query = select(func.count(TestOrder.id)).where(
             TestOrder.patient_id == patient_id,
             TestOrder.is_deleted.is_(False),
             TestOrder.status != LabOrderStatus.CANCELLED,
         )
+        if hospital_id is not None:
+            query = query.where(TestOrder.hospital_id == hospital_id)
         if status == "Pending":
             query = query.where(TestOrder.status != LabOrderStatus.COMPLETED)
         elif status == "Completed":

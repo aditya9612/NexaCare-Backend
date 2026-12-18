@@ -82,31 +82,100 @@ async def assign_patient_barcode(db: AsyncSession, patient: "Patient") -> str:
 
 def generate_code128_png_bytes(barcode_number: str) -> bytes:
     """Render a 1D Code 128 barcode PNG image containing only the patient identifier."""
-    import barcode
-    from barcode.writer import ImageWriter
-
     normalized = normalize_barcode(barcode_number)
-    code128_cls = barcode.get_barcode_class("code128")
-    code = code128_cls(normalized, writer=ImageWriter())
-    buffer = BytesIO()
-    code.write(
-        buffer,
-        options={
-            "module_width": 0.28,
-            "module_height": 12.0,
-            "quiet_zone": 4.0,
-            "font_size": 10,
-            "text_distance": 4.0,
-            "background": "white",
-            "foreground": "black",
-            "write_text": True,
-        },
-    )
-    return buffer.getvalue()
+    try:
+        import barcode
+        from barcode.writer import ImageWriter
+
+        code128_cls = barcode.get_barcode_class("code128")
+        code = code128_cls(normalized, writer=ImageWriter())
+        buffer = BytesIO()
+        code.write(
+            buffer,
+            options={
+                "module_width": 0.28,
+                "module_height": 12.0,
+                "quiet_zone": 4.0,
+                "font_size": 10,
+                "text_distance": 4.0,
+                "background": "white",
+                "foreground": "black",
+                "write_text": True,
+            },
+        )
+        return buffer.getvalue()
+    except ModuleNotFoundError:
+        from PIL import Image, ImageDraw
+        from reportlab.graphics.barcode import code128
+
+        rl_code = code128.Code128(normalized)
+        rl_code._calculate()
+        bar_px = 2
+        quiet_px = 12
+        bar_height = 64
+        text_pad = 18
+        total_modules = sum(
+            (ord(c) - (ord("a") - 1)) if "a" <= c <= "z" else (ord(c) - (ord("A") - 1))
+            for c in rl_code.decomposed
+        )
+        img_width = total_modules * bar_px + 2 * quiet_px
+        img_height = bar_height + 16 + text_pad
+        img = Image.new("RGB", (img_width, img_height), "white")
+        draw = ImageDraw.Draw(img)
+
+        x = quiet_px
+        for c in rl_code.decomposed:
+            if "a" <= c <= "z":
+                x += (ord(c) - (ord("a") - 1)) * bar_px
+            elif "A" <= c <= "Z":
+                w = (ord(c) - (ord("A") - 1)) * bar_px
+                draw.rectangle([x, 8, x + w - 1, 8 + bar_height], fill="black")
+                x += w
+
+        draw.text((img_width // 2, 8 + bar_height + 4), normalized, fill="black", anchor="mt")
+        buffer = BytesIO()
+        img.save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def generate_code128_data_uri(barcode_number: str) -> str:
     """Render a Code 128 PNG as a base64 data URI suitable for HTML/PDF embedding."""
     png_bytes = generate_code128_png_bytes(barcode_number)
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def generate_qr_png_bytes(payload: str, box_size: int = 6, border_modules: int = 4) -> bytes:
+    """Render a standard ISO-18004 scannable QR code PNG using ReportLab QrCodeWidget and Pillow."""
+    if payload is None or not str(payload).strip():
+        raise BadRequestException("QR code payload cannot be empty.")
+
+    from PIL import Image, ImageDraw
+    from reportlab.graphics.barcode import qr
+
+    widget = qr.QrCodeWidget(str(payload).strip())
+    # getBounds() forces QrCodeWidget to compute the QR matrix before reading module counts
+    widget.getBounds()
+    module_count = widget.qr.getModuleCount()
+    margin = border_modules * box_size
+    size = module_count * box_size + 2 * margin
+
+    img = Image.new("RGB", (size, size), "white")
+    draw = ImageDraw.Draw(img)
+    for row in range(module_count):
+        for col in range(module_count):
+            if widget.qr.isDark(row, col):
+                x0 = margin + col * box_size
+                y0 = margin + row * box_size
+                draw.rectangle([x0, y0, x0 + box_size - 1, y0 + box_size - 1], fill="black")
+
+    buffer = BytesIO()
+    img.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def generate_qr_data_uri(payload: str, box_size: int = 6, border_modules: int = 4) -> str:
+    """Render a scannable QR code PNG as a base64 data URI for HTML/PDF embedding."""
+    png_bytes = generate_qr_png_bytes(payload, box_size=box_size, border_modules=border_modules)
     b64 = base64.b64encode(png_bytes).decode("ascii")
     return f"data:image/png;base64,{b64}"

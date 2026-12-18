@@ -667,6 +667,20 @@ class PatientVitalUpdate(BaseSchema):
     notes: str | None = Field(None, description="Optional notes")
 
 
+class NurseTaskCreateResponse(BaseSchema):
+    id: int
+    nurse_id: int | None = None
+    title: str
+    description: str | None = Field(None, json_schema_extra={"example": None})
+    patient_id: int
+    due_date: date
+    priority: str
+    status: str
+    completed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class NurseTaskResponse(BaseSchema):
     id: int
     nurse_id: int | None = None
@@ -780,6 +794,10 @@ class NursePatientLabTestResponse(BaseSchema):
     test_code: str | None = None
     category: str | None = None
     sample_type: str | None = None
+    doctor_id: int | None = None
+    doctor_name: str | None = None
+    department_id: int | None = None
+    department_name: str | None = None
     request_date: datetime = Field(..., description="Date the lab test was requested")
     status: str = Field(..., description="Pending or Completed")
     priority: str
@@ -971,7 +989,11 @@ class NurseTaskCreate(BaseSchema):
             "options": COMMONLY_USED_NURSE_TASKS,
         },
     )
-    description: str | None = None
+    description: str | None = Field(
+        None,
+        description="Detailed task description or special instructions",
+        json_schema_extra={"example": None},
+    )
     patient_id: int
     due_date: date = Field(..., description="Task due date (must be present or future date)")
     priority: Literal["Low", "Medium", "High"] = "Medium"
@@ -980,6 +1002,18 @@ class NurseTaskCreate(BaseSchema):
         description="Optional Staff Duty Schedule ID from Staff Module (staff_schedules.id)",
         gt=0,
     )
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def normalize_description(cls, v: Any) -> Any:
+        if v is None:
+            return None
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped or stripped.lower() in ("string", "null"):
+                return None
+            return stripped
+        return v
 
 
 class NursePatientAssignmentCreate(BaseSchema):

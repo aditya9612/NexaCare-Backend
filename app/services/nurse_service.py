@@ -47,6 +47,7 @@ from app.schemas.nurse_schema import (
     PatientVitalResponse,
     PatientVitalUpdate,
     NurseTaskResponse,
+    NurseTaskCreateResponse,
     NurseTaskStatusUpdate,
     NursePatientLabTestResponse,
     NurseTaskCreate,
@@ -1602,10 +1603,13 @@ class NurseService:
 
         is_discharged = await self.assignment_repo.is_patient_discharged(patient_id)
         assignment_status = assignment.status
+        patient_status = assignment.patient_status
         if is_discharged:
             assignment_status = "Inactive"
-            if assignment.status != "Inactive":
+            patient_status = "Discharged"
+            if assignment.status != "Inactive" or assignment.patient_status != "Discharged":
                 assignment.status = "Inactive"
+                assignment.patient_status = "Discharged"
                 await self.db.flush()
 
         return NurseAssignedPatientProfileResponse(
@@ -1628,7 +1632,7 @@ class NurseService:
             medical_history=patient.medical_history,
             allergies=patient.allergies,
             diagnosis=patient.chronic_disease,
-            patient_status=assignment.patient_status,
+            patient_status=patient_status,
             assignment_status=assignment_status,
             status=patient.status,
             assignment_notes=assignment.notes,
@@ -1956,6 +1960,13 @@ class NurseService:
 
     def _lab_test_response(self, order: TestOrder) -> NursePatientLabTestResponse:
         lab_test = order.lab_test
+        doctor = order.doctor
+        department = doctor.department if doctor else None
+        doctor_name = (
+            f"{doctor.first_name or ''} {doctor.last_name or ''}".strip() or None
+            if doctor
+            else None
+        )
         return NursePatientLabTestResponse(
             id=order.id,
             order_number=order.order_number,
@@ -1963,6 +1974,10 @@ class NurseService:
             test_code=lab_test.test_code if lab_test else None,
             category=lab_test.category if lab_test else None,
             sample_type=lab_test.sample_type if lab_test else None,
+            doctor_id=doctor.id if doctor else order.doctor_id,
+            doctor_name=doctor_name,
+            department_id=department.department_id if department else (doctor.department_id if doctor else None),
+            department_name=department.department_name if department else None,
             request_date=order.ordered_at,
             status=self._nurse_lab_test_status(order.status),
             priority=order.priority,
@@ -1981,11 +1996,33 @@ class NurseService:
         status: str | None = None,
         sort_by: str = "ordered_at",
         sort_order: str = "desc",
+        hospital_id: int | None = None,
+        current_user: Any | None = None,
     ):
-        nurse = await self._get_nurse_or_raise(nurse_id)
+        from app.core.constants import UserRole
+        from app.core.dependencies import resolve_tenant_id
+
+        target_hospital_id = (
+            hospital_id
+            if hospital_id is not None
+            else (resolve_tenant_id(current_user) if current_user is not None else None)
+        )
+        if current_user is not None:
+            role_name = current_user.role.name if current_user.role else ""
+            if role_name != UserRole.SUPER_ADMIN and target_hospital_id is None:
+                raise ForbiddenException("Valid hospital tenant context is required")
+
+        nurse = await self._get_nurse_or_raise(nurse_id, hospital_id=target_hospital_id)
+        if current_user is not None:
+            role_name = current_user.role.name if current_user.role else ""
+            if role_name.strip().lower() == UserRole.NURSE.lower() and nurse.user_id != current_user.id:
+                raise ForbiddenException("Nurses can only view lab tests for their own assigned patients")
+
         nurse_id = nurse.id
         patient = await self.assignment_repo.get_patient_by_id(patient_id)
-        if not patient:
+        if not patient or (
+            target_hospital_id is not None and patient.hospital_id != target_hospital_id
+        ):
             raise NotFoundException("Patient not found")
         assignment = await self.assignment_repo.get_assigned_patient(nurse_id, patient_id)
         if not assignment:
@@ -2000,10 +2037,12 @@ class NurseService:
             status=status,
             sort_by=sort_by,
             sort_order=sort_order,
+            hospital_id=target_hospital_id,
         )
         total = await self.lab_test_repo.count_by_patient(
             patient_id=patient_id,
             status=status,
+            hospital_id=target_hospital_id,
         )
         return build_paginated_result(
             [self._lab_test_response(item) for item in items],
@@ -2162,10 +2201,15 @@ class NurseService:
         from sqlalchemy.orm import selectinload
 
         role_name = current_user.role.name if current_user.role else ""
-        if role_name != UserRole.SUPER_ADMIN and hospital_id is None:
+        base_role = (getattr(current_user.role, "base_role_type", None) or "").upper().strip() if current_user.role else ""
+        is_super_admin = role_name == UserRole.SUPER_ADMIN or base_role == "SUPER_ADMIN"
+        is_nurse = role_name == UserRole.NURSE or base_role == "NURSE"
+
+        if not is_super_admin and hospital_id is None:
             raise ForbiddenException("Valid hospital tenant context is required")
 
-        if role_name == UserRole.NURSE:
+        nurse = None
+        if is_nurse:
             res = await self.db.execute(
                 select(Nurse).options(selectinload(Nurse.user)).where(Nurse.user_id == current_user.id)
             )
@@ -2183,21 +2227,22 @@ class NurseService:
                 if not staff or staff.id != nurse_id:
                     raise ForbiddenException("Nurses can only view their own tasks")
             nurse = calling_nurse
-        else:
-            if nurse_id is None:
-                raise BadRequestException("Nurse ID is required for non-nurse users to view tasks")
+        elif nurse_id is not None:
             nurse = await self._get_nurse_or_raise(
                 nurse_id,
-                hospital_id=hospital_id if role_name != UserRole.SUPER_ADMIN else hospital_id,
+                hospital_id=hospital_id,
             )
 
-        if role_name != UserRole.SUPER_ADMIN:
+        if not is_super_admin and nurse is not None:
             if nurse.hospital_id is None or nurse.hospital_id != hospital_id:
                 raise ForbiddenException("Cross-tenant access is prohibited")
 
         skip = (page - 1) * size
+        target_nurse_id = nurse.id if nurse is not None else None
+        extra_scope = {"hospital_id": hospital_id} if nurse is None else {}
+
         items = await self.task_repo.list_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             skip=skip,
             limit=size,
@@ -2208,49 +2253,69 @@ class NurseService:
             sort_order=sort_order,
             search=search,
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
         total = await self.task_repo.count_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             patient_id=patient_id,
             status=status,
             priority=priority,
             search=search,
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
-
         total_tasks = await self.task_repo.count_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             patient_id=patient_id,
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
         pending_tasks = await self.task_repo.count_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             patient_id=patient_id,
             status="Pending",
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
         completed_tasks = await self.task_repo.count_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             patient_id=patient_id,
             status="Completed",
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
         delayed_tasks = await self.task_repo.count_by_nurse(
-            nurse_id=nurse.id,
+            nurse_id=target_nurse_id,
             due_date=None,
             patient_id=patient_id,
             status="Delayed",
             staff_schedule_id=staff_schedule_id,
+            **extra_scope,
         )
 
-        staff = await self._resolve_staff_for_nurse(nurse)
-        staff_id_val = staff.id if staff else None
+        if nurse is not None:
+            staff = await self._resolve_staff_for_nurse(nurse)
+            staff_by_nurse_id = {nurse.id: staff.id} if staff else {}
+        else:
+            staff_by_nurse_id = {}
+            nurse_ids = {item.nurse_id for item in items if getattr(item, "nurse_id", None) is not None}
+            if nurse_ids and isinstance(self.repo, NurseRepository):
+                nurses_res = await self.db.execute(
+                    select(Nurse).options(selectinload(Nurse.user)).where(Nurse.id.in_(list(nurse_ids)))
+                )
+                nurses = list(nurses_res.scalars().all())
+                staff_map = await self.repo.get_staff_map_for_nurses(nurses)
+                staff_by_nurse_id = {nid: s.id for nid, s in staff_map.items() if s is not None}
+
         paginated = build_paginated_result(
-            [self._build_task_response(item, staff_id=staff_id_val) for item in items],
+            [
+                self._build_task_response(item, staff_id=staff_by_nurse_id.get(item.nurse_id))
+                for item in items
+            ],
             total,
             page,
             size,
@@ -2316,6 +2381,11 @@ class NurseService:
             task.priority = data.priority
 
         if data.status is not None:
+            if data.status == "Completed":
+                if task.status != "Completed" or task.completed_at is None:
+                    task.completed_at = utc_now()
+            else:
+                task.completed_at = None
             task.status = data.status
 
         task = await self.task_repo.update(task)
@@ -3467,6 +3537,22 @@ class NurseService:
         if hospital_id is not None:
             assigned_rows = [row for row in assigned_rows if row[0].hospital_id == hospital_id]
 
+        # Deduplicate multiple historical assignments per patient (prefer Active, then latest assignment id)
+        dedup_by_pid: dict[int, tuple[Any, Any]] = {}
+        for pat, assignment in assigned_rows:
+            existing = dedup_by_pid.get(pat.id)
+            if existing is None:
+                dedup_by_pid[pat.id] = (pat, assignment)
+            else:
+                _, prev_assign = existing
+                curr_active = (getattr(assignment, "status", "") or "").strip().lower() == "active"
+                prev_active = (getattr(prev_assign, "status", "") or "").strip().lower() == "active"
+                if (curr_active and not prev_active) or (
+                    curr_active == prev_active and getattr(assignment, "id", 0) > getattr(prev_assign, "id", 0)
+                ):
+                    dedup_by_pid[pat.id] = (pat, assignment)
+        assigned_rows = list(dedup_by_pid.values())
+
         row_discharged_pids = await self._resolve_discharged_patient_ids([pat.id for pat, _ in assigned_rows])
         assigned_patients_list = [
             self._build_assigned_patient_status_item(pat, assignment, row_discharged_pids)
@@ -3580,7 +3666,7 @@ class NurseService:
         data: NurseTaskCreate,
         user_id: int,
         hospital_id: int | None = None,
-    ) -> NurseTaskResponse:
+    ) -> NurseTaskCreateResponse:
         from app.models.patient_model import Patient
         from app.models.nurse_model import NurseTask
 
@@ -3650,11 +3736,7 @@ class NurseService:
             import logging
             logging.getLogger(__name__).warning("Failed to dispatch nurse task notification: %s", notif_exc)
 
-        return self._build_task_response(
-            task,
-            staff_id=staff.id if staff else None,
-            staff_schedule=resolved_schedule,
-        )
+        return NurseTaskCreateResponse.model_validate(task)
 
     async def get_task(
         self,

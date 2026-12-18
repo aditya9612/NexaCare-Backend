@@ -86,6 +86,7 @@ class NotificationRepository:
             query = query.where(
                 Notification.notification_type.in_([
                     "PATIENT_UPDATE",
+                    "PATIENT_REGISTERED",
                     "SHIFT_UPDATE",
                     "PENDING_TEST",
                     "LAB_REPORT_CREATED",

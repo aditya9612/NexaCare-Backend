@@ -1,10 +1,11 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.core.constants import UserRole
+from app.core.dependencies import resolve_tenant_id
+from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.models.user_model import User
 from app.models.patient_model import Patient
 from app.models.nurse_model import Nurse, NursePatientAssignment, PatientUpdate, EmergencyAlert
@@ -21,8 +22,10 @@ from app.schemas.nurse_communication_schema import (
     EmergencyAlertCreate,
     EmergencyAlertUpdate,
     EmergencyAlertResponse,
+    EmergencyAlertListResponse,
 )
 from app.services.notification_service import NotificationService
+from app.utils.helpers import _get_ist_tz, get_today_ist
 
 
 class NurseCommunicationService:
@@ -360,31 +363,128 @@ class NurseCommunicationService:
             created_at=patient_update.created_at,
         )
 
+    @staticmethod
+    def _get_loaded_rel(obj, attr: str):
+        inst_dict = getattr(obj, "__dict__", None)
+        if isinstance(inst_dict, dict) and "_sa_instance_state" in inst_dict:
+            return inst_dict.get(attr)
+        return getattr(obj, attr, None)
+
+    @staticmethod
+    def _resolve_alert_date_range(
+        date_filter: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> tuple[datetime | None, datetime | None]:
+        resolved_start_date = start_date
+        resolved_end_date = end_date
+
+        if date_filter is not None and str(date_filter).strip():
+            clean = str(date_filter).strip().lower().replace(" ", "_").replace("-", "_")
+            today = get_today_ist()
+            if clean in ("all", "all_time"):
+                resolved_start_date = None
+                resolved_end_date = None
+            elif clean == "today":
+                resolved_start_date = today
+                resolved_end_date = today
+            elif clean == "yesterday":
+                yesterday = today - timedelta(days=1)
+                resolved_start_date = yesterday
+                resolved_end_date = yesterday
+            elif clean in ("last_7_days", "7_days"):
+                resolved_start_date = today - timedelta(days=6)
+                resolved_end_date = today
+            elif clean == "custom":
+                if start_date is None or end_date is None:
+                    raise BadRequestException(
+                        "Both start_date and end_date are required when date_filter is 'custom'"
+                    )
+                if start_date > end_date:
+                    raise BadRequestException("start_date cannot be greater than end_date")
+            else:
+                raise BadRequestException(
+                    "Invalid date_filter. Allowed values: today, yesterday, last_7_days, custom"
+                )
+        elif start_date is not None and end_date is not None and start_date > end_date:
+            raise BadRequestException("start_date cannot be greater than end_date")
+
+        ist_tz = _get_ist_tz()
+        start_utc = (
+            datetime.combine(resolved_start_date, time.min, tzinfo=ist_tz)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            if resolved_start_date is not None
+            else None
+        )
+        end_utc = (
+            datetime.combine(resolved_end_date, time.max, tzinfo=ist_tz)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            if resolved_end_date is not None
+            else None
+        )
+        return start_utc, end_utc
+
     async def _build_alert_response(self, alert: EmergencyAlert) -> EmergencyAlertResponse:
         from unittest.mock import AsyncMock
+
         appointment_number = None
         doctor_id = None
         doctor_name = None
-        if alert.appointment_id:
+
+        appt = self._get_loaded_rel(alert, "appointment")
+        if appt is None and alert.appointment_id:
             try:
                 appt = await self.db.get(Appointment, alert.appointment_id)
-                if appt and not isinstance(appt, AsyncMock):
-                    raw_num = getattr(appt, "appointment_number", None)
-                    if raw_num and not isinstance(raw_num, AsyncMock):
-                        appointment_number = str(raw_num)
-                    raw_doc_id = getattr(appt, "doctor_id", None)
-                    if raw_doc_id and not isinstance(raw_doc_id, AsyncMock):
-                        doctor_id = int(raw_doc_id)
-                    if doctor_id:
-                        from app.models.doctor_model import Doctor
-                        doc = await self.db.get(Doctor, doctor_id)
-                        if doc and not isinstance(doc, AsyncMock):
-                            fn = getattr(doc, "first_name", "")
-                            ln = getattr(doc, "last_name", "")
-                            if fn or ln:
-                                doctor_name = f"Dr. {fn} {ln}".strip()
             except Exception:
-                pass
+                appt = None
+
+        if appt and not isinstance(appt, AsyncMock):
+            raw_num = getattr(appt, "appointment_number", None)
+            if raw_num and not isinstance(raw_num, AsyncMock):
+                appointment_number = str(raw_num)
+            raw_doc_id = getattr(appt, "doctor_id", None)
+            if raw_doc_id and not isinstance(raw_doc_id, AsyncMock):
+                doctor_id = int(raw_doc_id)
+            if doctor_id:
+                doc = self._get_loaded_rel(appt, "doctor")
+                if doc is None:
+                    try:
+                        doc = await self.db.get(Doctor, doctor_id)
+                    except Exception:
+                        doc = None
+                if doc and not isinstance(doc, AsyncMock):
+                    fn = getattr(doc, "first_name", "")
+                    ln = getattr(doc, "last_name", "")
+                    if fn or ln:
+                        doctor_name = f"Dr. {fn} {ln}".strip()
+
+        patient_name = None
+        patient_code = None
+        patient_obj = self._get_loaded_rel(alert, "patient")
+        if patient_obj is None and alert.patient_id:
+            try:
+                patient_obj = await self.db.get(Patient, alert.patient_id)
+            except Exception:
+                patient_obj = None
+        if patient_obj and not isinstance(patient_obj, AsyncMock):
+            fn = getattr(patient_obj, "first_name", "") or ""
+            ln = getattr(patient_obj, "last_name", "") or ""
+            full_p = f"{fn} {ln}".strip()
+            patient_name = full_p or None
+            raw_pcode = getattr(patient_obj, "patient_code", None)
+            if raw_pcode and not isinstance(raw_pcode, AsyncMock):
+                patient_code = str(raw_pcode)
+
+        nurse_name = None
+        nurse_obj = self._get_loaded_rel(alert, "nurse")
+        if nurse_obj and not isinstance(nurse_obj, AsyncMock):
+            nurse_user = self._get_loaded_rel(nurse_obj, "user")
+            if nurse_user and not isinstance(nurse_user, AsyncMock):
+                raw_nname = getattr(nurse_user, "full_name", None)
+                if raw_nname and not isinstance(raw_nname, AsyncMock):
+                    nurse_name = str(raw_nname)
 
         alert_created_at = getattr(alert, "created_at", None)
         if not alert_created_at or isinstance(alert_created_at, AsyncMock):
@@ -393,7 +493,10 @@ class NurseCommunicationService:
         return EmergencyAlertResponse(
             id=alert.id,
             patient_id=alert.patient_id,
+            patient_name=patient_name,
+            patient_code=patient_code,
             nurse_id=alert.nurse_id,
+            nurse_name=nurse_name,
             appointment_id=alert.appointment_id,
             appointment_number=appointment_number,
             doctor_id=doctor_id,
@@ -439,6 +542,105 @@ class NurseCommunicationService:
         nurse = await self._get_nurse_by_user_id(user_id)
         alerts = await self.repo.get_emergency_alerts_by_nurse(nurse.id)
         return [await self._build_alert_response(alert) for alert in alerts]
+
+    async def list_emergency_alerts(
+        self,
+        current_user: User,
+        *,
+        hospital_id: int | None = None,
+        search: str | None = None,
+        date_filter: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        nurse_id: int | None = None,
+        sort_by: str = "pending",
+        sort_order: str = "desc",
+    ) -> EmergencyAlertListResponse:
+        raw_role = (
+            current_user.role.name
+            if getattr(current_user, "role", None)
+            else getattr(current_user, "role_name", "")
+        )
+        role_norm = (raw_role or "").strip().lower().replace("_", " ")
+        is_super_admin = role_norm == "super admin"
+        is_admin = is_super_admin or role_norm in ("hospital admin", "admin")
+        is_doctor = role_norm == "doctor"
+        is_nurse = role_norm == "nurse"
+
+        if not (is_admin or is_doctor or is_nurse):
+            raise ForbiddenException("Requires Nurse, Doctor, or Admin permissions")
+
+        resolved_hospital_id = resolve_tenant_id(current_user, hospital_id)
+        if not is_super_admin and resolved_hospital_id is None:
+            raise ForbiddenException("Valid hospital tenant context is required")
+
+        effective_nurse_id: int | None = None
+        if is_nurse:
+            caller_nurse = await self._get_nurse_by_user_id(current_user.id)
+            if nurse_id is not None and nurse_id != caller_nurse.id:
+                from app.repositories.nurse_repository import NurseRepository
+
+                staff_nurse, _ = await NurseRepository(self.db).get_by_staff_id_with_details(
+                    nurse_id, hospital_id=resolved_hospital_id
+                )
+                if not staff_nurse or staff_nurse.id != caller_nurse.id:
+                    raise ForbiddenException(
+                        "Nurses can only view their own emergency alerts"
+                    )
+            effective_nurse_id = caller_nurse.id
+        elif nurse_id is not None:
+            from app.repositories.nurse_repository import NurseRepository
+
+            nurse_repo = NurseRepository(self.db)
+            target_nurse, _ = await nurse_repo.get_by_staff_id_with_details(
+                nurse_id, hospital_id=resolved_hospital_id
+            )
+            if not target_nurse:
+                target_nurse = await nurse_repo.get_by_id(
+                    nurse_id, hospital_id=resolved_hospital_id
+                )
+            if not target_nurse:
+                raise NotFoundException("Nurse not found")
+            effective_nurse_id = target_nurse.id
+
+        sort_key = (sort_by or "pending").strip().lower()
+        if sort_key not in ("pending", "pending_first", "created_at", "acknowledged_at", "status"):
+            raise BadRequestException(
+                "Invalid sort_by. Allowed values: pending, pending_first, created_at, acknowledged_at, status"
+            )
+        order_key = (sort_order or "desc").strip().lower()
+        if order_key not in ("asc", "desc"):
+            raise BadRequestException("Invalid sort_order. Allowed values: asc, desc")
+
+        start_utc, end_utc = self._resolve_alert_date_range(
+            date_filter=date_filter,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+        alerts = await self.repo.list_emergency_alerts(
+            hospital_id=resolved_hospital_id,
+            nurse_id=effective_nurse_id,
+            search=search,
+            start_dt=start_utc,
+            end_dt=end_utc,
+            sort_by=sort_key,
+            sort_order=order_key,
+        )
+        counts = await self.repo.get_emergency_alert_counts(
+            hospital_id=resolved_hospital_id,
+            nurse_id=effective_nurse_id,
+            search=search,
+            start_dt=start_utc,
+            end_dt=end_utc,
+        )
+        items = [await self._build_alert_response(alert) for alert in alerts]
+        return EmergencyAlertListResponse(
+            items=items,
+            total_alerts=counts["total_alerts"],
+            acknowledged_alerts=counts["acknowledged_alerts"],
+            pending_alerts=counts["pending_alerts"],
+        )
 
     async def get_nurse_emergency_alert_by_id(self, alert_id: int, user_id: int) -> EmergencyAlertResponse:
         nurse = await self._get_nurse_by_user_id(user_id)

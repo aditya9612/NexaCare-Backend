@@ -62,7 +62,10 @@ class EmergencyAlertUpdate(BaseSchema):
 class EmergencyAlertResponse(BaseSchema):
     id: int
     patient_id: int
+    patient_name: str | None = None
+    patient_code: str | None = None
     nurse_id: int
+    nurse_name: str | None = None
     appointment_id: int | None = None
     appointment_number: str | None = None
     doctor_id: int | None = None
@@ -73,3 +76,10 @@ class EmergencyAlertResponse(BaseSchema):
     acknowledged_at: datetime | None = None
     acknowledged_by: int | None = None
     created_at: datetime
+
+
+class EmergencyAlertListResponse(BaseSchema):
+    items: list[EmergencyAlertResponse] = Field(default_factory=list)
+    total_alerts: int = 0
+    acknowledged_alerts: int = 0
+    pending_alerts: int = 0

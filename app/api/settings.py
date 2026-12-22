@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from app.core.dependencies import DbSession, CurrentUser, require_permission
 from app.services.settings_service import SettingsService
 from app.schemas.settings_schema import (
@@ -17,6 +17,10 @@ from app.schemas.appointment_setting_schema import (
 from app.schemas.billing_setting_schema import (
     BillingSettingResponse,
     BillingSettingUpdate,
+)
+from app.schemas.nurse_setting_schema import (
+    NurseSettingsResponse,
+    NurseSettingsUpdate,
 )
 
 from app.core.exceptions import ForbiddenException
@@ -230,4 +234,46 @@ async def update_billing_settings(hospital_id: int, payload: BillingSettingUpdat
         hospital_id, 
         payload.model_dump(exclude_unset=True),
         updated_by_user_id=current_user.id
+    )
+
+
+# ---------------------------------------------------------
+# NURSE SETTINGS
+# ---------------------------------------------------------
+@router.get(
+    "/nurse/{hospital_id}",
+    response_model=NurseSettingsResponse,
+    summary="Get Nurse Settings",
+    description="Retrieve nurse timeout and attendance grace settings for a specific hospital.",
+    dependencies=[Depends(require_permission("settings", "read"))],
+)
+async def get_nurse_settings(
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: int = Path(..., ge=1),
+):
+    _check_hospital_access(hospital_id, current_user)
+    service = SettingsService(db)
+    return await service.get_nurse_settings(hospital_id)
+
+
+@router.put(
+    "/nurse/{hospital_id}",
+    response_model=NurseSettingsResponse,
+    summary="Update Nurse Settings",
+    description="Update nurse timeout and attendance grace settings for a specific hospital.",
+    dependencies=[Depends(require_permission("settings", "update"))],
+)
+async def update_nurse_settings(
+    payload: NurseSettingsUpdate,
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: int = Path(..., ge=1),
+):
+    _check_hospital_access(hospital_id, current_user)
+    service = SettingsService(db)
+    return await service.update_nurse_settings(
+        hospital_id,
+        payload.model_dump(exclude_unset=True),
+        updated_by_user_id=current_user.id,
     )

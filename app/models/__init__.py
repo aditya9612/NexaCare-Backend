@@ -74,6 +74,7 @@ from app.models.user_preference import UserPreference
 from app.models.notification_setting import NotificationSetting
 from app.models.user_security_settings import UserSecuritySettings
 from app.models.billing_setting import BillingSetting
+from app.models.nurse_setting import NurseSetting
 from app.models.knowledge_embedding_model import KnowledgeEmbedding
 from app.models.discharge_model import Discharge
 from app.models.room_tariff_model import RoomTariff
@@ -206,4 +207,5 @@ __all__ = [
     "UserPreference",
     "NotificationSetting",
     "BillingSetting",
+    "NurseSetting",
 ]

@@ -11,12 +11,14 @@ from app.models.notification_setting import NotificationSetting
 from app.models.user_preference import UserPreference
 from app.models.appointment_setting import AppointmentSetting
 from app.models.billing_setting import BillingSetting
+from app.models.nurse_setting import NurseSetting
 from app.repositories.settings_repository import (
     HospitalSettingRepository,
     NotificationSettingRepository,
     UserPreferenceRepository,
     AppointmentSettingsRepository,
     BillingSettingsRepository,
+    NurseSettingsRepository,
 )
 from app.utils.redis_service import cache_delete, cache_get, cache_set
 
@@ -31,6 +33,7 @@ class SettingsService:
         self.user_repo = UserPreferenceRepository(db)
         self.appointment_repo = AppointmentSettingsRepository(db)
         self.billing_repo = BillingSettingsRepository(db)
+        self.nurse_repo = NurseSettingsRepository(db)
 
     def _serialize(self, record) -> dict:
         """Helper to serialize SQLAlchemy models for Redis caching and API returns."""
@@ -345,6 +348,98 @@ class SettingsService:
             cache_key=f"billing_settings:{hospital_id}",
             get_method=self.get_billing_settings
         )
+
+    # ---------------------------------------------------------
+    # NURSE SETTINGS
+    # ---------------------------------------------------------
+    def _default_nurse_setting(self, hospital_id: int) -> NurseSetting:
+        return NurseSetting(
+            hospital_id=hospital_id,
+            emergency_alert_acknowledgement_timeout_minutes=0,
+            nurse_task_completion_timeout_minutes=0,
+            attendance_check_in_grace_minutes=0,
+            attendance_check_out_grace_minutes=0,
+        )
+
+    @staticmethod
+    def _flatten_nurse_settings_update(update_data: dict) -> dict:
+        flat: dict[str, Any] = {}
+        emergency_alert = update_data.get("emergency_alert") or {}
+        if "acknowledgement_timeout_minutes" in emergency_alert:
+            flat["emergency_alert_acknowledgement_timeout_minutes"] = emergency_alert[
+                "acknowledgement_timeout_minutes"
+            ]
+
+        nurse_task = update_data.get("nurse_task") or {}
+        if "completion_timeout_minutes" in nurse_task:
+            flat["nurse_task_completion_timeout_minutes"] = nurse_task["completion_timeout_minutes"]
+
+        attendance = update_data.get("attendance") or {}
+        if "check_in_grace_minutes" in attendance:
+            flat["attendance_check_in_grace_minutes"] = attendance["check_in_grace_minutes"]
+        if "check_out_grace_minutes" in attendance:
+            flat["attendance_check_out_grace_minutes"] = attendance["check_out_grace_minutes"]
+
+        return flat
+
+    @staticmethod
+    def _format_nurse_settings_response(flat_data: dict) -> dict:
+        from app.utils.helpers import utc_now
+
+        now_iso = utc_now().isoformat()
+        return {
+            "id": flat_data.get("id") or 0,
+            "hospital_id": flat_data["hospital_id"],
+            "emergency_alert": {
+                "acknowledgement_timeout_minutes": flat_data[
+                    "emergency_alert_acknowledgement_timeout_minutes"
+                ],
+            },
+            "nurse_task": {
+                "completion_timeout_minutes": flat_data["nurse_task_completion_timeout_minutes"],
+            },
+            "attendance": {
+                "check_in_grace_minutes": flat_data["attendance_check_in_grace_minutes"],
+                "check_out_grace_minutes": flat_data["attendance_check_out_grace_minutes"],
+            },
+            "created_at": flat_data.get("created_at") or now_iso,
+            "updated_at": flat_data.get("updated_at") or now_iso,
+        }
+
+    async def get_nurse_settings(self, hospital_id: int) -> dict:
+        if not settings.ENABLE_SETTINGS:
+            return self._format_nurse_settings_response(
+                self._serialize(self._default_nurse_setting(hospital_id))
+            )
+
+        data = await self._get_with_fallback(
+            cache_key=f"settings:nurse:{hospital_id}",
+            repo=self.nurse_repo,
+            entity_id=hospital_id,
+            fallback_method=self._default_nurse_setting,
+        )
+        return self._format_nurse_settings_response(data)
+
+    async def update_nurse_settings(
+        self, hospital_id: int, update_data: dict, updated_by_user_id: int
+    ) -> dict:
+        if not settings.ENABLE_SETTINGS:
+            return self._format_nurse_settings_response(
+                self._serialize(self._default_nurse_setting(hospital_id))
+            )
+
+        flat_update = self._flatten_nurse_settings_update(update_data)
+        new_data = await self._update_with_audit(
+            repo=self.nurse_repo,
+            entity_id=hospital_id,
+            update_data=flat_update,
+            category="NurseSettings",
+            user_id=updated_by_user_id,
+            hospital_id=hospital_id,
+            cache_key=f"settings:nurse:{hospital_id}",
+            get_method=self.get_nurse_settings,
+        )
+        return self._format_nurse_settings_response(new_data)
 
     # ---------------------------------------------------------
     # SYSTEM CONFIGURATION (READ-ONLY)

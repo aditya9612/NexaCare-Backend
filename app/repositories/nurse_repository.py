@@ -489,12 +489,15 @@ class NurseAttendanceRepository:
 
     async def get_by_date(self, nurse_id: int, attendance_date: date) -> NurseAttendance | None:
         result = await self.db.execute(
-            select(NurseAttendance).where(
+            select(NurseAttendance)
+            .where(
                 NurseAttendance.nurse_id == nurse_id,
                 NurseAttendance.attendance_date == attendance_date,
             )
+            .order_by(NurseAttendance.id.desc())
+            .limit(1)
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def list_open_checked_in(self, nurse_id: int | None = None) -> list[NurseAttendance]:
         query = select(NurseAttendance).where(

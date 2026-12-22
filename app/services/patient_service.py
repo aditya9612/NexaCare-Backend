@@ -337,6 +337,8 @@ class PatientService:
             )
             if matched_user:
                 user_match_id = matched_user.id
+                if getattr(matched_user, "hospital_id", None) is None and isinstance(hospital_id, int):
+                    matched_user.hospital_id = hospital_id
 
         from app.services.referrer_service import ReferrerService
 

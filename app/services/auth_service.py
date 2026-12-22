@@ -290,7 +290,12 @@ class AuthService:
         elif user.role.name == UserRole.NURSE:
             return False
         elif user.role.name == UserRole.PATIENT:
-            patient = await self.db.scalar(select(Patient).where(Patient.user_id == user.id))
+            patient = await self.db.scalar(
+                select(Patient)
+                .where(Patient.user_id == user.id)
+                .order_by(Patient.hospital_id.is_(None).asc(), Patient.id.asc())
+                .limit(1)
+            )
             if patient is None:
                 from app.utils.phone_utils import indian_mobile_last10
                 from sqlalchemy import or_, func
@@ -309,14 +314,21 @@ class AuthService:
                         select(Patient).where(
                             Patient.is_deleted.is_(False),
                             or_(*patient_conditions)
-                        ).order_by(Patient.id.asc()).limit(1)
+                        ).order_by(Patient.hospital_id.is_(None).asc(), Patient.id.asc()).limit(1)
                     )
                     if existing_patient:
-                        existing_patient.user_id = user.id
+                        if existing_patient.user_id is None:
+                            existing_patient.user_id = user.id
                         patient = existing_patient
                         await self.db.flush()
 
-                if patient is None:
+            if patient is not None:
+                pat_hosp_id = getattr(patient, "hospital_id", None)
+                if getattr(user, "hospital_id", None) is None and isinstance(pat_hosp_id, int):
+                    user.hospital_id = pat_hosp_id
+                    await self.db.flush()
+
+            if patient is None:
                     from app.utils.barcode_utils import assign_patient_barcode
                     from app.utils.helpers import generate_mrn
                     parts = (user.full_name or "Patient User").split(maxsplit=1)
@@ -390,6 +402,10 @@ class AuthService:
         if patient.user_id:
             user = await self.repo.get_by_id(patient.user_id)
             if user:
+                pat_hosp_id = getattr(patient, "hospital_id", None)
+                if getattr(user, "hospital_id", None) is None and isinstance(pat_hosp_id, int):
+                    user.hospital_id = pat_hosp_id
+                    await self.db.flush()
                 return user
 
         patient_role = await self.db.scalar(select(Role).where(Role.name == UserRole.PATIENT))
@@ -398,6 +414,7 @@ class AuthService:
         full_name = f"{patient.first_name} {patient.last_name}".strip() or "Patient"
         email_val = patient.email or f"patient_{patient.patient_code.lower().replace('-', '_')}@nexacare.local"
         phone_val = patient.phone
+        pat_hosp_id = getattr(patient, "hospital_id", None)
 
         user = User(
             user_code=generate_user_code(),
@@ -406,6 +423,7 @@ class AuthService:
             hashed_password=get_password_hash(secrets.token_urlsafe(16)),
             full_name=full_name,
             role_id=role_id,
+            hospital_id=pat_hosp_id if isinstance(pat_hosp_id, int) else None,
             gender=patient.gender,
             date_of_birth=patient.dob,
             address=patient.address,

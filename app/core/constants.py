@@ -85,11 +85,9 @@ class AppointmentType(str, Enum):
 
 
 class ConsultationType(str, Enum):
-    NEW_CONSULTATION = "New Consultation"
-    FOLLOW_UP_CONSULTATION = "Follow-up Consultation"
-    EMERGENCY_CONSULTATION = "Emergency Consultation"
-    TELECONSULTATION = "Teleconsultation"
-    SECOND_OPINION = "Second Opinion"
+    IN_PERSON = "In-Person"
+    VIDEO = "Video"
+    PHONE = "Phone"
 
 
 class EmergencyDisposition(str, Enum):

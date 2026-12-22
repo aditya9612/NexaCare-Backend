@@ -164,6 +164,21 @@ class Settings(BaseSettings):
     # When true, skip Twilio/Exotel signature checks (local tests only).
     SKIP_VOICE_WEBHOOK_AUTH: bool = False
 
+    # WhatsApp Provider Configuration (meta | exotel | twilio)
+    # Separated from DEFAULT_TELEPHONY_PROVIDER so Voice & SMS remain unaffected.
+    WHATSAPP_PROVIDER: str = ""
+    META_WHATSAPP_ACCESS_TOKEN: str = ""
+    META_WHATSAPP_PHONE_NUMBER_ID: str = ""
+    META_WHATSAPP_BUSINESS_ACCOUNT_ID: str = ""
+    META_WHATSAPP_APP_SECRET: str = ""
+    META_WHATSAPP_VERIFY_TOKEN: str = ""
+    META_GRAPH_API_VERSION: str = ""
+    META_WHATSAPP_TIMEOUT_SECONDS: float = 30.0
+    META_WHATSAPP_MAX_RETRIES: int = 3
+    META_WHATSAPP_DEFAULT_COUNTRY_CODE: str = "91"
+    META_WHATSAPP_SKIP_WEBHOOK_SIGNATURE: bool = False
+    WHATSAPP_TEMPLATE_MAP_JSON: str = ""
+
 
     CELERY_BROKER_URL: str = ""
     CELERY_RESULT_BACKEND: str = ""

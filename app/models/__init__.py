@@ -47,6 +47,7 @@ from app.models.staff_model import Staff, StaffSchedule
 from app.models.voice_model import CallAnalytics, CallSchedule, VoiceCall, VoiceCallLog, VoiceResponse
 from app.models.expense_model import ExpenseCategory, Expense, VendorPayment
 from app.models.whatsapp_model import (
+    HospitalWhatsAppConfig,
     MessageDelivery,
     WhatsAppAnalytics,
     WhatsAppCampaign,
@@ -183,6 +184,7 @@ __all__ = [
     "CallSchedule",
     "VoiceResponse",
     "CallAnalytics",
+    "HospitalWhatsAppConfig",
     "WhatsAppMessage",
     "WhatsAppTemplate",
     "WhatsAppCampaign",

@@ -495,3 +495,23 @@ class AppointmentOcrDocumentType(str, Enum):
     PRESCRIPTION = "PRESCRIPTION"
     REFERRAL = "REFERRAL"
 
+
+class SubscriptionReminderStatus(str, Enum):
+    PROCESSING = "PROCESSING"
+    SENT = "SENT"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+
+
+class ReminderChannel(str, Enum):
+    IN_APP = "IN_APP"
+    EMAIL = "EMAIL"
+    WHATSAPP = "WHATSAPP"
+
+
+class ReminderDeliveryStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+

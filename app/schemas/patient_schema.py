@@ -169,6 +169,16 @@ class PatientCreate(BaseSchema):
     referred_by_id: int | None = Field(None, gt=0)
     referred_by: ReferrerInlineCreate | None = None
     referral_notes: str | None = None
+    assigned_doctor_id: int | None = Field(None, gt=0)
+
+    @field_validator("assigned_doctor_id", mode="before")
+    @classmethod
+    def val_assigned_doctor_id(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("assigned_doctor_id must be a positive integer")
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        return v
 
     @field_validator("first_name")
     @classmethod
@@ -289,6 +299,16 @@ class PatientUpdate(BaseSchema):
     referred_by_id: int | None = Field(None, gt=0)
     referred_by: ReferrerInlineCreate | None = None
     referral_notes: str | None = None
+    assigned_doctor_id: int | None = Field(None, gt=0)
+
+    @field_validator("assigned_doctor_id", mode="before")
+    @classmethod
+    def val_assigned_doctor_id(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("assigned_doctor_id must be a positive integer")
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        return v
 
     @field_validator("first_name")
     @classmethod
@@ -496,6 +516,26 @@ class PatientBedAllocationResponse(BaseSchema):
     admission_date: datetime | None = None
 
 
+class AssignedDoctorSummary(BaseSchema):
+    id: int
+    doctor_code: str | None = None
+    first_name: str
+    last_name: str
+    full_name: str | None = None
+    specialization: str | None = None
+    department_id: int | None = None
+    phone: str | None = None
+    email: str | None = None
+    availability_status: str | None = None
+
+    @model_validator(mode="after")
+    def populate_full_name(self) -> "AssignedDoctorSummary":
+        if not self.full_name:
+            name = f"{self.first_name} {self.last_name}".strip()
+            self.full_name = f"Dr. {name}" if name else None
+        return self
+
+
 class PatientResponseBase(BaseSchema):
     id: int
     hospital_id: int | None = None
@@ -531,6 +571,9 @@ class PatientResponseBase(BaseSchema):
     referred_by_id: int | None = None
     referral_notes: str | None = None
     referrer: ReferrerSummary | None = None
+    assigned_doctor_id: int | None = None
+    assigned_doctor_name: str | None = None
+    assigned_doctor: AssignedDoctorSummary | None = None
     bed_allocation: PatientBedAllocationResponse | None = None
     condition_status: str | None = None
     created_at: datetime

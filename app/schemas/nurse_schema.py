@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common_schema import BaseSchema, PaginatedResponse
 from app.schemas.department_schema import DepartmentResponse
@@ -247,6 +247,20 @@ class PatientHandoverItemResponse(BaseSchema):
 
 
 class NurseHandoverNoteCreate(BaseSchema):
+    model_config = ConfigDict(
+        from_attributes=True,
+        json_schema_extra={
+            "example": {
+                "staff_schedule_id": 1,
+                "shift_id": None,
+                "handover_date": "2026-12-18",
+                "summary": "Shift completed, vitals stable for assigned patients.",
+                "notes": None,
+                "patient_handovers": [],
+            }
+        },
+    )
+
     staff_schedule_id: int | None = Field(
         None,
         description="Created Staff Duty Schedule ID from Staff Module (staff_schedules.id)",
@@ -254,8 +268,9 @@ class NurseHandoverNoteCreate(BaseSchema):
     )
     shift_id: int | None = Field(
         None,
-        description="Optional legacy NurseShift ID (deprecated; use staff_schedule_id)",
+        description="Optional legacy NurseShift ID (deprecated; defaults to null)",
         gt=0,
+        examples=[None],
     )
     handover_date: date = Field(..., description="Date of the handover")
     summary: str = Field(..., description="Summary of the shift handover", min_length=1)
@@ -962,6 +977,7 @@ class NurseDashboardResponse(BaseSchema):
     occupied_beds: int
     available_beds: int
     reserved_beds: int = 0
+    cleaning_beds: int = 0
     maintenance_beds: int = 0
     upcoming_medications: list[UpcomingMedicationResponse] = []
     critical_alerts: list[CriticalAlertResponse] = []

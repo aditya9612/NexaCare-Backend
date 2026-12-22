@@ -19,7 +19,14 @@ class PatientRepository:
         doctor_id: int | None = None,
         referred_by_id: int | None = None,
     ):
-        query = select(Patient).options(selectinload(Patient.referrer)).where(Patient.is_deleted.is_(False))
+        query = (
+            select(Patient)
+            .options(
+                selectinload(Patient.referrer),
+                selectinload(Patient.assigned_doctor),
+            )
+            .where(Patient.is_deleted.is_(False))
+        )
         if hospital_id is not None:
             query = query.where(Patient.hospital_id == hospital_id)
         if allowed_patient_ids is not None:

@@ -75,10 +75,7 @@ class AppointmentCreate(BaseSchema):
     notes: str | None = None
     consultation_type: ConsultationType | None = Field(
         default=None,
-        description=(
-            "Predefined consultation type: New Consultation, Follow-up Consultation, "
-            "Emergency Consultation, Teleconsultation, or Second Opinion"
-        ),
+        description="Predefined consultation type: In-Person, Video, or Phone",
     )
     patient_name: str | None = None
     age: int | None = None
@@ -149,10 +146,7 @@ class AppointmentUpdate(BaseSchema):
     notes: str | None = None
     consultation_type: ConsultationType | None = Field(
         default=None,
-        description=(
-            "Predefined consultation type: New Consultation, Follow-up Consultation, "
-            "Emergency Consultation, Teleconsultation, or Second Opinion"
-        ),
+        description="Predefined consultation type: In-Person, Video, or Phone",
     )
     admission_status: str | None = None
     admission_recommended: bool | None = None

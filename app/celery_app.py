@@ -21,6 +21,7 @@ celery_app = Celery(
         "app.tasks.faq_ai_tasks",
         "app.tasks.email_tasks",
         "app.tasks.nurse_tasks",
+        "app.tasks.subscription_tasks",
     ],
 )
 
@@ -85,6 +86,10 @@ celery_app.conf.update(
         "auto-checkout-overdue-nurse-attendance": {
             "task": "app.tasks.nurse_tasks.auto_checkout_overdue_nurse_attendance",
             "schedule": 300.0,
+        },
+        "process-subscription-expiry-reminders": {
+            "task": "app.tasks.subscription_tasks.process_subscription_expiry_reminders",
+            "schedule": float(getattr(settings, "SUBSCRIPTION_EXPIRY_REMINDER_CHECK_SECONDS", 3600)),
         },
     },
 )

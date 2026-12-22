@@ -1,13 +1,21 @@
-from datetime import datetime
-from sqlalchemy import desc, func, select
+from datetime import datetime, timedelta
+from sqlalchemy import desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
-from app.core.constants import SubscriptionStatus
+from app.core.constants import SubscriptionReminderStatus, SubscriptionStatus
 from app.models.doctor_model import Doctor
 from app.models.hospital_model import Hospital
 from app.models.patient_model import Patient
-from app.models.subscription_model import Subscription, SubscriptionPayment, SubscriptionPlan
+from app.models.role_model import Role
+from app.models.subscription_model import (
+    Subscription,
+    SubscriptionExpiryReminder,
+    SubscriptionExpiryReminderDelivery,
+    SubscriptionPayment,
+    SubscriptionPlan,
+)
+from app.models.user_model import User
 
 
 class SubscriptionRepository:
@@ -187,3 +195,171 @@ class SubscriptionRepository:
         await self.db.flush()
         await self.db.refresh(payment)
         return payment
+
+    # ── Expiry Reminder Queries ──────────────────────────────────────────────
+    async def get_candidate_expiring_subscriptions(
+        self,
+        now_utc: datetime,
+        max_days: int,
+        hospital_id: int | None = None,
+    ) -> list[Subscription]:
+        upper_cutoff = now_utc + timedelta(days=max_days + 2)
+        stmt = (
+            select(Subscription)
+            .join(Hospital, Subscription.hospital_id == Hospital.id)
+            .options(joinedload(Subscription.plan), joinedload(Subscription.hospital))
+            .where(
+                Hospital.is_deleted.is_(False),
+                Hospital.is_active.is_(True),
+                Subscription.status.in_(
+                    [SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value]
+                ),
+                or_(
+                    Subscription.end_date <= upper_cutoff,
+                    Subscription.trial_end_date <= upper_cutoff,
+                ),
+            )
+            .order_by(Subscription.id.asc())
+        )
+        if hospital_id is not None:
+            stmt = stmt.where(Subscription.hospital_id == hospital_id)
+        result = await self.db.execute(stmt)
+        return list(result.scalars().unique().all())
+
+    async def get_active_hospital_admins(self, hospital_id: int) -> list[User]:
+        stmt = (
+            select(User)
+            .join(Role, User.role_id == Role.id)
+            .where(
+                User.hospital_id == hospital_id,
+                User.is_active.is_(True),
+                or_(
+                    func.lower(Role.name) == "hospital admin",
+                    func.upper(Role.base_role_type) == "HOSPITAL_ADMIN",
+                ),
+            )
+            .order_by(User.id.asc())
+        )
+        result = await self.db.execute(stmt)
+        return list({u.id: u for u in result.scalars().all()}.values())
+
+    async def get_expiry_reminder_by_key(
+        self, subscription_id: int, days_before: int, target_expiry_at: datetime
+    ) -> SubscriptionExpiryReminder | None:
+        stmt = (
+            select(SubscriptionExpiryReminder)
+            .options(selectinload(SubscriptionExpiryReminder.deliveries))
+            .where(
+                SubscriptionExpiryReminder.subscription_id == subscription_id,
+                SubscriptionExpiryReminder.days_before == days_before,
+                SubscriptionExpiryReminder.target_expiry_at == target_expiry_at,
+            )
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_expiry_reminder_by_id(self, reminder_id: int) -> SubscriptionExpiryReminder | None:
+        stmt = (
+            select(SubscriptionExpiryReminder)
+            .options(selectinload(SubscriptionExpiryReminder.deliveries))
+            .where(SubscriptionExpiryReminder.id == reminder_id)
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def has_any_reminder_for_cycle(
+        self, subscription_id: int, target_expiry_at: datetime
+    ) -> bool:
+        stmt = select(func.count(SubscriptionExpiryReminder.id)).where(
+            SubscriptionExpiryReminder.subscription_id == subscription_id,
+            SubscriptionExpiryReminder.target_expiry_at == target_expiry_at,
+        )
+        return int(await self.db.scalar(stmt) or 0) > 0
+
+    async def list_incomplete_reminders_for_retry(
+        self, now_utc: datetime, hospital_id: int | None = None
+    ) -> list[SubscriptionExpiryReminder]:
+        stmt = (
+            select(SubscriptionExpiryReminder)
+            .join(Subscription, SubscriptionExpiryReminder.subscription_id == Subscription.id)
+            .join(Hospital, SubscriptionExpiryReminder.hospital_id == Hospital.id)
+            .options(
+                selectinload(SubscriptionExpiryReminder.deliveries),
+                joinedload(SubscriptionExpiryReminder.subscription).joinedload(Subscription.plan),
+                joinedload(SubscriptionExpiryReminder.subscription).joinedload(Subscription.hospital),
+            )
+            .where(
+                Hospital.is_deleted.is_(False),
+                Hospital.is_active.is_(True),
+                Subscription.status.in_(
+                    [SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value]
+                ),
+                or_(
+                    SubscriptionExpiryReminder.status.in_(
+                        [
+                            SubscriptionReminderStatus.PARTIAL.value,
+                            SubscriptionReminderStatus.FAILED.value,
+                        ]
+                    ),
+                    (
+                        (SubscriptionExpiryReminder.status == SubscriptionReminderStatus.PROCESSING.value)
+                        & (
+                            SubscriptionExpiryReminder.locked_until.is_(None)
+                            | (SubscriptionExpiryReminder.locked_until <= now_utc)
+                        )
+                    ),
+                ),
+            )
+            .order_by(SubscriptionExpiryReminder.id.asc())
+        )
+        if hospital_id is not None:
+            stmt = stmt.where(SubscriptionExpiryReminder.hospital_id == hospital_id)
+        result = await self.db.execute(stmt)
+        return list(result.scalars().unique().all())
+
+    async def claim_existing_reminder(
+        self, reminder_id: int, now_utc: datetime, locked_until: datetime
+    ) -> bool:
+        stmt = (
+            update(SubscriptionExpiryReminder)
+            .where(
+                SubscriptionExpiryReminder.id == reminder_id,
+                or_(
+                    SubscriptionExpiryReminder.status.in_(
+                        [
+                            SubscriptionReminderStatus.PARTIAL.value,
+                            SubscriptionReminderStatus.FAILED.value,
+                        ]
+                    ),
+                    (
+                        (SubscriptionExpiryReminder.status == SubscriptionReminderStatus.PROCESSING.value)
+                        & (
+                            SubscriptionExpiryReminder.locked_until.is_(None)
+                            | (SubscriptionExpiryReminder.locked_until <= now_utc)
+                        )
+                    ),
+                ),
+            )
+            .values(
+                status=SubscriptionReminderStatus.PROCESSING.value,
+                locked_until=locked_until,
+                attempt_count=SubscriptionExpiryReminder.attempt_count + 1,
+                last_attempt_at=now_utc,
+            )
+        )
+        result = await self.db.execute(stmt)
+        return int(result.rowcount or 0) == 1
+
+    async def list_expiry_reminders(
+        self, subscription_id: int, hospital_id: int | None = None
+    ) -> list[SubscriptionExpiryReminder]:
+        stmt = (
+            select(SubscriptionExpiryReminder)
+            .options(selectinload(SubscriptionExpiryReminder.deliveries))
+            .where(SubscriptionExpiryReminder.subscription_id == subscription_id)
+            .order_by(desc(SubscriptionExpiryReminder.id))
+        )
+        if hospital_id is not None:
+            stmt = stmt.where(SubscriptionExpiryReminder.hospital_id == hospital_id)
+        result = await self.db.execute(stmt)
+        return list(result.scalars().unique().all())

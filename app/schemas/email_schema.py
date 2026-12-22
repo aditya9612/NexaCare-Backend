@@ -9,6 +9,7 @@ from app.core.constants import (
     EmailMessageType,
     EmailSourceType,
 )
+from app.schemas.common_schema import BaseSchema
 from app.utils.pagination import PaginatedResult
 
 T = TypeVar("T")
@@ -107,7 +108,10 @@ class BroadcastEmailRequest(BaseModel):
     message_content: str | None = Field(None, description="Direct broadcast HTML/text content")
     template_name: str | None = Field(None, description="Optional template name to use")
     emails: list[EmailStr] = Field(..., min_items=1, description="List of recipient email addresses")
-    scheduled_at: datetime | None = Field(None, description="Optional UTC scheduled datetime")
+    scheduled_at: datetime | None = Field(
+        None,
+        description="Optional scheduled datetime (ISO 8601; naive datetimes are interpreted in Asia/Kolkata IST)",
+    )
 
 
 # --- Result / Response Schemas ---
@@ -145,7 +149,7 @@ class EmailBatchResponse(BaseModel):
     message: str
 
 
-class BroadcastResponse(BaseModel):
+class BroadcastResponse(BaseSchema):
     campaign_id: int
     campaign_name: str
     status: EmailCampaignStatus
@@ -208,12 +212,13 @@ class EmailTemplateResponse(BaseModel):
         from_attributes = True
 
 
-class EmailCampaignResponse(BaseModel):
+class EmailCampaignResponse(BaseSchema):
     id: int
     hospital_id: int | None = None
     campaign_name: str
     template_id: int | None = None
     message_content: str | None = None
+    recipient_emails: list[str] | None = None
     status: str
     scheduled_at: datetime | None = None
     started_at: datetime | None = None
@@ -225,9 +230,6 @@ class EmailCampaignResponse(BaseModel):
     created_by: int | None = None
     created_at: datetime
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class EmailMessageCounts(BaseModel):

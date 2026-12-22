@@ -337,6 +337,8 @@ class PatientService:
             )
             if matched_user:
                 user_match_id = matched_user.id
+                if getattr(matched_user, "hospital_id", None) is None and isinstance(hospital_id, int):
+                    matched_user.hospital_id = hospital_id
 
         from app.services.referrer_service import ReferrerService
 
@@ -351,6 +353,22 @@ class PatientService:
             referred_by=data.referred_by,
         )
 
+        if data.assigned_doctor_id is not None:
+            from app.models.doctor_model import Doctor
+
+            assigned_doctor = await self.db.scalar(
+                select(Doctor)
+                .outerjoin(User, Doctor.user_id == User.id)
+                .where(
+                    Doctor.id == data.assigned_doctor_id,
+                    Doctor.hospital_id == hospital_id,
+                    Doctor.is_deleted.is_(False),
+                    or_(Doctor.user_id.is_(None), User.is_active.is_(True)),
+                )
+            )
+            if not assigned_doctor:
+                raise NotFoundException("Selected doctor not found or inactive in this hospital")
+
         patient_data_dict = data.model_dump(exclude={"referred_by", "referred_by_id"})
         patient_data_dict["user_id"] = user_match_id
         patient_data_dict["hospital_id"] = hospital_id
@@ -363,6 +381,8 @@ class PatientService:
             await assign_patient_barcode(self.db, patient)
         if referred_by_id:
             await self.db.refresh(patient, attribute_names=["referrer"])
+        if patient.assigned_doctor_id:
+            await self.db.refresh(patient, attribute_names=["assigned_doctor"])
 
         if consent_file:
             file_path = await save_upload_file(consent_file, settings.UPLOAD_DIR)

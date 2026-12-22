@@ -48,6 +48,7 @@ from app.models.staff_model import Staff, StaffSchedule
 from app.models.voice_model import CallAnalytics, CallSchedule, VoiceCall, VoiceCallLog, VoiceResponse
 from app.models.expense_model import ExpenseCategory, Expense, VendorPayment
 from app.models.whatsapp_model import (
+    HospitalWhatsAppConfig,
     MessageDelivery,
     WhatsAppAnalytics,
     WhatsAppCampaign,
@@ -57,7 +58,13 @@ from app.models.whatsapp_model import (
 from app.models.bed_allocation_model import Bed, BedActivityLog, Floor, Room
 from app.models.icu_telemetry_model import IcuDevice, IcuTelemetryAlert, IcuVitalReading
 from app.models.hospital_model import Hospital
-from app.models.subscription_model import Subscription, SubscriptionPayment, SubscriptionPlan
+from app.models.subscription_model import (
+    Subscription,
+    SubscriptionExpiryReminder,
+    SubscriptionExpiryReminderDelivery,
+    SubscriptionPayment,
+    SubscriptionPlan,
+)
 from app.models.ai_config_model import AIConfiguration
 from app.models.security_model import LoginHistory
 from app.models.clinical_record_model import ClinicalRecord
@@ -75,6 +82,7 @@ from app.models.user_preference import UserPreference
 from app.models.notification_setting import NotificationSetting
 from app.models.user_security_settings import UserSecuritySettings
 from app.models.billing_setting import BillingSetting
+from app.models.nurse_setting import NurseSetting
 from app.models.knowledge_embedding_model import KnowledgeEmbedding
 from app.models.discharge_model import Discharge
 from app.models.room_tariff_model import RoomTariff
@@ -110,6 +118,8 @@ __all__ = [
     "SubscriptionPlan",
     "Subscription",
     "SubscriptionPayment",
+    "SubscriptionExpiryReminder",
+    "SubscriptionExpiryReminderDelivery",
     "AIConfiguration",
     "LoginHistory",
     "User",
@@ -176,6 +186,7 @@ __all__ = [
     "CallSchedule",
     "VoiceResponse",
     "CallAnalytics",
+    "HospitalWhatsAppConfig",
     "WhatsAppMessage",
     "WhatsAppTemplate",
     "WhatsAppCampaign",
@@ -209,4 +220,5 @@ __all__ = [
     "BillingSetting",
     "AppointmentOcrExtraction",
     "AppointmentOcrDocument",
+    "NurseSetting",
 ]

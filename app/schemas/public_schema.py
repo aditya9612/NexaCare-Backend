@@ -66,10 +66,7 @@ class QuickBookingRequest(BaseSchema):
     notes: Optional[str] = None
     consultation_type: Optional[ConsultationType] = Field(
         default=None,
-        description=(
-            "Predefined consultation type: New Consultation, Follow-up Consultation, "
-            "Emergency Consultation, Teleconsultation, or Second Opinion"
-        ),
+        description="Predefined consultation type: In-Person, Video, or Phone",
     )
     admission_status: Optional[str] = None
     admission_recommended: Optional[bool] = False

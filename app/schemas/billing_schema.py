@@ -63,6 +63,66 @@ class BillingCreate(BaseSchema):
         return v
 
 
+class LabOrderBillItemCreate(BaseSchema):
+    test_order_id: Optional[int] = Field(None, gt=0, description="Existing lab TestOrder ID")
+    lab_test_id: Optional[int] = Field(None, gt=0, description="LabTest catalog ID (optional if test_order_id provided)")
+    quantity: int = Field(1, ge=1)
+    unit_price: Optional[float] = Field(None, ge=0, description="Optional override price; defaults to LabTest.price")
+    gst_rate: float = Field(0.0, ge=0, le=18.0)
+    description: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_test_reference(self) -> "LabOrderBillItemCreate":
+        if self.test_order_id is None and self.lab_test_id is None:
+            raise ValueError("Either test_order_id or lab_test_id is required for each test item")
+        return self
+
+
+class LabOrderBillCreate(BaseSchema):
+    patient_id: int = Field(..., gt=0)
+    appointment_id: Optional[int] = Field(None, description="Optional appointment ID. Can be null or omitted.")
+    test_order_ids: Optional[List[int]] = Field(
+        None,
+        min_length=1,
+        description="List of existing TestOrder IDs to include in this lab bill (test-wise)",
+    )
+    tests: Optional[List[LabOrderBillItemCreate]] = Field(
+        None,
+        min_length=1,
+        description="Test-wise billing items with optional price/GST overrides or direct lab_test_id",
+    )
+    discount_percent: float = Field(0.0, ge=0, le=100)
+    discount_amount: float = Field(0.0, ge=0)
+    gst_rate: float = Field(0.0, ge=0, le=18.0, description="Default GST rate when billing by test_order_ids")
+    due_date: datetime | None = None
+    notes: str | None = None
+    hospital_id: Optional[int] = None
+
+    @field_validator("appointment_id", mode="before")
+    @classmethod
+    def sanitize_appointment_id(cls, v):
+        if v is None or v == "" or v == 0 or v == "0" or v == "null":
+            return None
+        return v
+
+    @model_validator(mode="after")
+    def validate_test_selection(self) -> "LabOrderBillCreate":
+        if not self.test_order_ids and not self.tests:
+            raise ValueError("Provide either test_order_ids or tests to create a lab order bill")
+        if self.test_order_ids and self.tests:
+            raise ValueError("Provide either test_order_ids or tests, not both")
+        if self.test_order_ids is not None:
+            if any(oid <= 0 for oid in self.test_order_ids):
+                raise ValueError("All test_order_ids must be positive integers")
+            if len(set(self.test_order_ids)) != len(self.test_order_ids):
+                raise ValueError("Duplicate test_order_ids are not allowed")
+        if self.tests is not None:
+            order_ids = [t.test_order_id for t in self.tests if t.test_order_id is not None]
+            if len(set(order_ids)) != len(order_ids):
+                raise ValueError("Duplicate test_order_id entries are not allowed in tests")
+        return self
+
+
 class BillingUpdate(BaseSchema):
     discount_percent: float | None = Field(None, ge=0, le=100)
     discount_amount: float | None = Field(None, ge=0)

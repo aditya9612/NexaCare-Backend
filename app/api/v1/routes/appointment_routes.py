@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Response, UploadFile
 
 from app.core.dependencies import (
+    AppointmentTenantWriteHospitalId,
     CurrentUser,
     DbSession,
     TenantWriteHospitalId,
@@ -55,7 +56,7 @@ async def create_appointment(
     data: AppointmentCreate,
     db: DbSession,
     current_user: CurrentUser,
-    hospital_id: TenantWriteHospitalId = None,
+    hospital_id: AppointmentTenantWriteHospitalId = None,
     _: User = Depends(require_permission("appointments", "create")),
 ):
     validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)
@@ -440,7 +441,7 @@ async def reschedule_appointment(
     data: RescheduleRequest,
     db: DbSession,
     current_user: CurrentUser,
-    hospital_id: TenantWriteHospitalId = None,
+    hospital_id: AppointmentTenantWriteHospitalId = None,
     _: User = Depends(require_permission("appointments", "update")),
 ):
     appointment = await AppointmentService(db).reschedule(data, current_user.id, current_user=current_user, hospital_id=hospital_id)
@@ -452,7 +453,7 @@ async def cancel_appointment(
     data: CancelRequest,
     db: DbSession,
     current_user: CurrentUser,
-    hospital_id: TenantWriteHospitalId = None,
+    hospital_id: AppointmentTenantWriteHospitalId = None,
     _: User = Depends(require_permission("appointments", "update")),
 ):
     appointment = await AppointmentService(db).cancel(data, current_user.id, current_user=current_user, hospital_id=hospital_id)
@@ -714,7 +715,7 @@ async def update_appointment(
     data: AppointmentUpdate,
     db: DbSession,
     current_user: CurrentUser,
-    hospital_id: TenantWriteHospitalId = None,
+    hospital_id: AppointmentTenantWriteHospitalId = None,
     _: User = Depends(require_permission("appointments", "update")),
 ):
     validate_tenant_body_match(getattr(data, "hospital_id", None), hospital_id)

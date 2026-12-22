@@ -34,7 +34,36 @@ class NotificationService:
         self.repo = NotificationRepository(db) if db else None
 
     @staticmethod
-    async def notify_appointment_reminder(email: str, phone: str | None, message: str):
+    def _resolve_mapped_whatsapp_template(notification_type: str | None) -> tuple[str | None, str]:
+        import json
+
+        raw_map = (getattr(settings, "WHATSAPP_TEMPLATE_MAP_JSON", "") or "").strip()
+        if not raw_map or not notification_type:
+            return None, "en"
+        try:
+            mapping = json.loads(raw_map)
+        except Exception:
+            return None, "en"
+        if not isinstance(mapping, dict):
+            return None, "en"
+        entry = mapping.get(notification_type) or mapping.get(notification_type.upper())
+        if isinstance(entry, str) and entry.strip():
+            return entry.strip(), "en"
+        if isinstance(entry, dict) and entry.get("name"):
+            return str(entry["name"]).strip(), str(entry.get("lang") or "en").strip()
+        return None, "en"
+
+    @staticmethod
+    async def notify_appointment_reminder(
+        email: str,
+        phone: str | None,
+        message: str,
+        *,
+        hospital_config: Any | None = None,
+        template_name: str | None = None,
+        template_params: list[str] | None = None,
+        template_language: str = "en",
+    ):
         try:
             await send_email(email, "Appointment Reminder", message)
         except Exception as exc:
@@ -43,7 +72,17 @@ class NotificationService:
         if phone:
             try:
                 await send_sms(phone, message)
-                await send_whatsapp(phone, message)
+                mapped_tpl, mapped_lang = NotificationService._resolve_mapped_whatsapp_template("APPOINTMENT_REMINDER")
+                tpl_name = template_name or mapped_tpl
+                tpl_lang = template_language if template_name else mapped_lang
+                await send_whatsapp(
+                    phone,
+                    message,
+                    hospital_config=hospital_config,
+                    template_name=tpl_name,
+                    template_params=template_params,
+                    template_language=tpl_lang,
+                )
             except Exception as exc:
                 logger.warning("Appointment reminder SMS/WhatsApp failed: %s", exc)
 
@@ -294,7 +333,35 @@ class NotificationService:
             except Exception as e:
                 logger.warning(f"Failed to dispatch SMS notification to {phone}: {e}")
             try:
-                asyncio.create_task(send_whatsapp(phone, message))
+                hosp_cfg = None
+                if hospital_id is not None and self.db is not None:
+                    try:
+                        from app.models.whatsapp_model import HospitalWhatsAppConfig
+
+                        cfg_res = await self.db.execute(
+                            select(HospitalWhatsAppConfig).where(
+                                HospitalWhatsAppConfig.hospital_id == hospital_id,
+                                HospitalWhatsAppConfig.is_active.is_(True),
+                            )
+                        )
+                        candidate_cfg = cfg_res.scalar_one_or_none()
+                        if isinstance(candidate_cfg, HospitalWhatsAppConfig):
+                            hosp_cfg = candidate_cfg
+                    except Exception:
+                        hosp_cfg = None
+
+                mapped_tpl, mapped_lang = self._resolve_mapped_whatsapp_template(notification_type)
+                tpl_params = [title, message] if mapped_tpl else None
+                asyncio.create_task(
+                    send_whatsapp(
+                        phone,
+                        message,
+                        hospital_config=hosp_cfg,
+                        template_name=mapped_tpl,
+                        template_params=tpl_params,
+                        template_language=mapped_lang,
+                    )
+                )
             except Exception as e:
                 logger.warning(f"Failed to dispatch WhatsApp notification to {phone}: {e}")
 

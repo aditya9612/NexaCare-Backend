@@ -232,16 +232,26 @@ def validate_meal_timing_value(v: Optional[str]) -> Optional[str]:
     return VALID_MEAL_TIMINGS[v_clean]
 
 
-def validate_time_of_day_value(v: Optional[str]) -> Optional[str]:
+def validate_time_of_day_value(v: Optional[str | list[str]]) -> Optional[str]:
     if v is None:
         return None
-    v_clean = str(v).strip().lower()
-    if not v_clean:
+    if isinstance(v, (list, tuple)):
+        raw_parts = [str(item).strip().lower() for item in v if str(item).strip()]
+    else:
+        raw_parts = [part.strip().lower() for part in str(v).split(",") if part.strip()]
+    if not raw_parts:
         return None
-    if v_clean not in VALID_TIME_OF_DAY:
-        allowed = ", ".join(VALID_TIME_OF_DAY.values())
-        raise ValueError(f"Invalid time_of_day. Allowed values are: {allowed}")
-    return VALID_TIME_OF_DAY[v_clean]
+    canonical: list[str] = []
+    seen: set[str] = set()
+    for part in raw_parts:
+        if part not in VALID_TIME_OF_DAY:
+            allowed = ", ".join(VALID_TIME_OF_DAY.values())
+            raise ValueError(f"Invalid time_of_day. Allowed values are: {allowed}")
+        normalized = VALID_TIME_OF_DAY[part]
+        if normalized not in seen:
+            seen.add(normalized)
+            canonical.append(normalized)
+    return ", ".join(canonical)
 
 
 def validate_frequency_value(v: str) -> str:
@@ -271,7 +281,10 @@ class PrescriptionItemCreate(BaseSchema):
     batch_number: str | None = None
     instructions: str | None = None
     meal_timing: Optional[str] = Field(None, description="Allowed: Before Meal, After Meal, With Meal, Empty Stomach, Anytime")
-    time_of_day: Optional[str] = Field(None, description="Allowed: Morning, Afternoon, Evening, Night, Bedtime")
+    time_of_day: Optional[str] = Field(
+        None,
+        description="Allowed single or comma-separated values: Morning, Afternoon, Evening, Night, Bedtime",
+    )
 
     @field_validator("frequency")
     @classmethod
@@ -283,9 +296,9 @@ class PrescriptionItemCreate(BaseSchema):
     def validate_meal_timing(cls, v: Optional[str]) -> Optional[str]:
         return validate_meal_timing_value(v)
 
-    @field_validator("time_of_day")
+    @field_validator("time_of_day", mode="before")
     @classmethod
-    def validate_time_of_day(cls, v: Optional[str]) -> Optional[str]:
+    def validate_time_of_day(cls, v: Optional[str | list[str]]) -> Optional[str]:
         return validate_time_of_day_value(v)
 
 

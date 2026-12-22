@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from typing import Any
-from sqlalchemy import func, select, and_, or_
+from sqlalchemy import func, select, and_, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -317,6 +317,20 @@ class EmailRepository:
         )
         res = await self.db.execute(stmt)
         return list(res.scalars().all())
+
+    async def claim_campaign_for_execution(self, campaign_id: int, now_utc: datetime) -> bool:
+        stmt = (
+            update(EmailCampaign)
+            .where(
+                EmailCampaign.id == campaign_id,
+                EmailCampaign.status.in_(
+                    [EmailCampaignStatus.SCHEDULED, EmailCampaignStatus.QUEUED]
+                ),
+            )
+            .values(status=EmailCampaignStatus.RUNNING, started_at=now_utc)
+        )
+        res = await self.db.execute(stmt)
+        return int(res.rowcount or 0) == 1
 
     def _build_message_conditions(
         self,

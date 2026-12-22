@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -56,6 +56,7 @@ class Subscription(Base, TimestampMixin):
     plan = relationship("SubscriptionPlan", back_populates="subscriptions")
     hospital = relationship("Hospital", back_populates="subscriptions")
     payments = relationship("SubscriptionPayment", back_populates="subscription", cascade="save-update, merge")
+    expiry_reminders = relationship("SubscriptionExpiryReminder", back_populates="subscription", cascade="save-update, merge")
 
 
 class SubscriptionPayment(Base, TimestampMixin):
@@ -84,3 +85,82 @@ class SubscriptionPayment(Base, TimestampMixin):
 
     subscription = relationship("Subscription", back_populates="payments")
     hospital = relationship("Hospital", back_populates="subscription_payments")
+
+
+class SubscriptionExpiryReminder(Base, TimestampMixin):
+    __tablename__ = "subscription_expiry_reminders"
+    __table_args__ = (
+        UniqueConstraint(
+            "subscription_id",
+            "days_before",
+            "target_expiry_at",
+            name="uq_sub_expiry_reminder_milestone",
+        ),
+        Index("ix_sub_expiry_reminders_hospital_status", "hospital_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    subscription_id: Mapped[int] = mapped_column(
+        ForeignKey("subscriptions.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        ForeignKey("hospitals.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    days_before: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_expiry_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="PROCESSING", nullable=False, index=True)
+    in_app_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
+    email_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
+    whatsapp_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    last_attempt_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    subscription = relationship("Subscription", back_populates="expiry_reminders")
+    hospital = relationship("Hospital")
+    deliveries: Mapped[list["SubscriptionExpiryReminderDelivery"]] = relationship(
+        "SubscriptionExpiryReminderDelivery",
+        back_populates="reminder",
+        cascade="save-update, merge",
+    )
+
+
+class SubscriptionExpiryReminderDelivery(Base, TimestampMixin):
+    __tablename__ = "subscription_expiry_reminder_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "reminder_id",
+            "channel",
+            "recipient_address",
+            name="uq_sub_reminder_delivery_target",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    reminder_id: Mapped[int] = mapped_column(
+        ForeignKey("subscription_expiry_reminders.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    hospital_id: Mapped[int] = mapped_column(
+        ForeignKey("hospitals.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    channel: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    recipient_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    recipient_address: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False, index=True)
+    provider_message_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    reminder = relationship("SubscriptionExpiryReminder", back_populates="deliveries")

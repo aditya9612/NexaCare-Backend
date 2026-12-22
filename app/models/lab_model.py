@@ -61,6 +61,7 @@ class TestOrder(Base, TimestampMixin, SoftDeleteMixin):
     ordered_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    billing_id: Mapped[int | None] = mapped_column(ForeignKey("billings.id", ondelete="SET NULL"), nullable=True, index=True)
 
     lab_test: Mapped["LabTest"] = relationship(back_populates="orders")
     patient = relationship("Patient")

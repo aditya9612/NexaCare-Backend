@@ -40,6 +40,7 @@ from app.schemas.subscription_schema import (
     RazorpayPaymentVerifyRequest,
     SubscriptionAssignRequest,
     SubscriptionCancelRequest,
+    SubscriptionExpiryReminderResponse,
     SubscriptionPaymentResponse,
     SubscriptionRenewRequest,
     SubscriptionResponse,
@@ -977,3 +978,14 @@ class SubscriptionService:
             raise ForbiddenException("Access denied: Cannot view another hospital's payment history")
         payments = await self.repo.list_payments_for_subscription(sub_id, hospital_id=hospital_id_scope)
         return [SubscriptionPaymentResponse.model_validate(p) for p in payments]
+
+    async def list_expiry_reminders(
+        self, sub_id: int, *, hospital_id_scope: int | None = None
+    ) -> list[SubscriptionExpiryReminderResponse]:
+        sub = await self.repo.get_subscription_by_id(sub_id)
+        if not sub:
+            raise NotFoundException("Subscription not found")
+        if hospital_id_scope is not None and sub.hospital_id != hospital_id_scope:
+            raise ForbiddenException("Access denied: Cannot view another hospital's reminder history")
+        reminders = await self.repo.list_expiry_reminders(sub_id, hospital_id=hospital_id_scope)
+        return [SubscriptionExpiryReminderResponse.model_validate(r) for r in reminders]

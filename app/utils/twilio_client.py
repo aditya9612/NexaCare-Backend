@@ -1,3 +1,4 @@
+import json
 from typing import Any, Dict, Optional
 
 import httpx
@@ -115,6 +116,9 @@ class TwilioClient:
         to: str,
         body: str,
         media_url: Optional[str] = None,
+        *,
+        content_sid: Optional[str] = None,
+        content_variables: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
 
         if not self.is_configured:
@@ -133,14 +137,26 @@ class TwilioClient:
             f"Accounts/{self.account_sid}/Messages.json"
         )
 
-        data = {
-            "To": f"whatsapp:{to}",
-            "From": f"whatsapp:{self.whatsapp_number}",
-            "Body": body,
+        to_addr = to if str(to).startswith("whatsapp:") else f"whatsapp:{to}"
+        from_addr = (
+            self.whatsapp_number
+            if str(self.whatsapp_number).startswith("whatsapp:")
+            else f"whatsapp:{self.whatsapp_number}"
+        )
+
+        data: Dict[str, Any] = {
+            "To": to_addr,
+            "From": from_addr,
         }
 
-        if media_url:
-            data["MediaUrl"] = media_url
+        if content_sid:
+            data["ContentSid"] = content_sid
+            if content_variables:
+                data["ContentVariables"] = json.dumps(content_variables)
+        else:
+            data["Body"] = body
+            if media_url:
+                data["MediaUrl"] = media_url
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(

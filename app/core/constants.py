@@ -85,11 +85,9 @@ class AppointmentType(str, Enum):
 
 
 class ConsultationType(str, Enum):
-    NEW_CONSULTATION = "New Consultation"
-    FOLLOW_UP_CONSULTATION = "Follow-up Consultation"
-    EMERGENCY_CONSULTATION = "Emergency Consultation"
-    TELECONSULTATION = "Teleconsultation"
-    SECOND_OPINION = "Second Opinion"
+    IN_PERSON = "In-Person"
+    VIDEO = "Video"
+    PHONE = "Phone"
 
 
 class EmergencyDisposition(str, Enum):
@@ -496,4 +494,24 @@ class AppointmentOcrStatus(str, Enum):
 class AppointmentOcrDocumentType(str, Enum):
     PRESCRIPTION = "PRESCRIPTION"
     REFERRAL = "REFERRAL"
+
+
+class SubscriptionReminderStatus(str, Enum):
+    PROCESSING = "PROCESSING"
+    SENT = "SENT"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+
+
+class ReminderChannel(str, Enum):
+    IN_APP = "IN_APP"
+    EMAIL = "EMAIL"
+    WHATSAPP = "WHATSAPP"
+
+
+class ReminderDeliveryStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
 

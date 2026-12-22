@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, Header, Query, Request
+import json
+from fastapi import APIRouter, Body, Depends, Header, Query, Request
 
 from app.core.constants import UserRole
+from app.core.database import AsyncSessionLocal
 from app.core.dependencies import CurrentUser, DbSession
 from app.core.exceptions import BadRequestException, ForbiddenException
 from app.models.user_model import User
+from app.repositories.audit_repository import AuditRepository
 from app.schemas.common_schema import APIResponse
 from app.schemas.subscription_schema import (
     ManualPaymentRecordRequest,
@@ -16,10 +19,14 @@ from app.schemas.subscription_schema import (
     RazorpayPaymentVerifyRequest,
     SubscriptionAssignRequest,
     SubscriptionCancelRequest,
+    SubscriptionExpiryReminderDispatchRequest,
+    SubscriptionExpiryReminderDispatchSummaryResponse,
+    SubscriptionExpiryReminderResponse,
     SubscriptionPaymentResponse,
     SubscriptionRenewRequest,
     SubscriptionResponse,
 )
+from app.services.subscription_reminder_service import SubscriptionReminderService
 from app.services.subscription_service import SubscriptionService
 
 router = APIRouter()
@@ -164,6 +171,54 @@ async def razorpay_webhook(
     return APIResponse(message="Webhook processed", data=result)
 
 
+def get_reminder_session_factory():
+    return AsyncSessionLocal
+
+
+@router.post(
+    "/expiry-reminders/dispatch",
+    response_model=APIResponse[SubscriptionExpiryReminderDispatchSummaryResponse],
+)
+async def dispatch_subscription_expiry_reminders(
+    db: DbSession,
+    data: SubscriptionExpiryReminderDispatchRequest = Body(
+        default=SubscriptionExpiryReminderDispatchRequest()
+    ),
+    current_user: User = Depends(require_super_admin),
+    session_factory=Depends(get_reminder_session_factory),
+):
+    summary = await SubscriptionReminderService(
+        session_factory=session_factory
+    ).process_expiring_subscriptions(
+        hospital_id=data.hospital_id,
+        dry_run=data.dry_run,
+    )
+    if not data.dry_run:
+        await AuditRepository(db).create(
+            action="dispatch_expiry_reminders",
+            resource="subscription_expiry_reminders",
+            user_id=current_user.id,
+            hospital_id=data.hospital_id,
+            details=json.dumps(
+                {
+                    "scanned": summary["scanned"],
+                    "matched": summary["matched"],
+                    "retried": summary["retried"],
+                    "reminders_sent": summary["reminders_sent"],
+                    "reminders_partial": summary["reminders_partial"],
+                    "reminders_failed": summary["reminders_failed"],
+                }
+            ),
+        )
+        await db.commit()
+    return APIResponse(
+        message="Dry-run expiry reminder preview generated"
+        if data.dry_run
+        else "Subscription expiry reminders processed successfully",
+        data=SubscriptionExpiryReminderDispatchSummaryResponse(**summary),
+    )
+
+
 @router.put("/{id}", response_model=APIResponse[SubscriptionResponse])
 async def update_subscription_status(
     id: int,
@@ -268,3 +323,20 @@ async def list_subscription_payments(
     scope_hosp = None if _norm_role(current_user) == UserRole.SUPER_ADMIN.lower() else current_user.hospital_id
     payments = await SubscriptionService(db).list_payments(id, hospital_id_scope=scope_hosp)
     return APIResponse(message="Subscription payments retrieved successfully", data=payments)
+
+
+@router.get(
+    "/{id}/expiry-reminders",
+    response_model=APIResponse[list[SubscriptionExpiryReminderResponse]],
+)
+async def list_subscription_expiry_reminders(
+    id: int,
+    db: DbSession,
+    current_user: User = Depends(require_super_or_hospital_admin),
+):
+    scope_hosp = None if _norm_role(current_user) == UserRole.SUPER_ADMIN.lower() else current_user.hospital_id
+    reminders = await SubscriptionService(db).list_expiry_reminders(id, hospital_id_scope=scope_hosp)
+    return APIResponse(
+        message="Subscription expiry reminders retrieved successfully",
+        data=reminders,
+    )

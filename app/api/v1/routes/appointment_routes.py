@@ -41,6 +41,7 @@ from app.schemas.common_schema import APIResponse, MessageResponse
 from app.schemas.appointment_ocr_schema import (
     AppointmentOcrExtractResponse,
     AppointmentOcrReviewRequest,
+    PatientPrescriptionListResponse,
 )
 from app.services.appointment_ocr_service import AppointmentOcrService
 from app.services.appointment_service import AppointmentService
@@ -62,12 +63,41 @@ async def create_appointment(
     return APIResponse(message="Appointment booked", data=appointment)
 
 
+@router.get(
+    "/ocr/patients/{patient_id}/prescriptions",
+    response_model=APIResponse[PatientPrescriptionListResponse],
+)
+async def list_patient_prescriptions_for_ocr(
+    patient_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    x_hospital_id: int | None = Header(None, alias="X-Hospital-Id"),
+    hospital_id_param: int | None = Query(None, alias="hospital_id"),
+    _: User = Depends(require_permission("appointments", "read")),
+):
+    target_hospital_id = x_hospital_id if x_hospital_id is not None else hospital_id_param
+    hospital_id = await get_tenant_hospital_id(current_user, target_hospital_id)
+    result = await AppointmentOcrService(db).list_patient_prescriptions(
+        patient_id=patient_id,
+        hospital_id=hospital_id,
+        page=page,
+        size=size,
+    )
+    return APIResponse(message="Patient prescriptions retrieved", data=result)
+
+
 @router.post("/ocr/extract", response_model=APIResponse[AppointmentOcrExtractResponse])
 async def extract_appointment_ocr(
     db: DbSession,
     current_user: CurrentUser,
     prescription_id: int | None = Form(None, gt=0),
-    letterhead_file: UploadFile | None = File(None),
+    patient_id: int | None = Form(None, gt=0),
+    document_file: UploadFile | None = File(
+        None,
+        description="Medical document to extract (PDF, JPG, JPEG, PNG, WEBP, TIFF, BMP, DOCX, XLSX, or TXT)",
+    ),
     hospital_id: TenantWriteHospitalId = None,
     _: User = Depends(require_permission("appointments", "create")),
 ):
@@ -76,7 +106,8 @@ async def extract_appointment_ocr(
     doctor = await DoctorRepository(db).get_by_user_id(current_user.id)
     result = await AppointmentOcrService(db).extract_and_store(
         prescription_id=prescription_id,
-        letterhead_file=letterhead_file,
+        patient_id=patient_id,
+        document_file=document_file,
         user_id=current_user.id,
         hospital_id=hospital_id,
         doctor_id=doctor.id if doctor else None,

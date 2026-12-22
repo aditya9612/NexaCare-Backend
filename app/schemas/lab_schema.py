@@ -3,7 +3,7 @@ from typing import Any, List, Literal, Optional
 
 from pydantic import ConfigDict, EmailStr, Field, field_validator, model_validator
 
-from app.core.constants import SampleStatus
+from app.core.constants import LabReportStatus, SampleStatus
 from app.schemas.common_schema import BaseSchema
 from app.utils.pagination import PaginatedResult
 
@@ -366,6 +366,7 @@ class LabReportResponse(BaseSchema):
     summary: str | None = None
     remarks: str | None = None
     report_path: str | None = None
+    technician_verified: bool = False
     technician_verified_by: int | None = None
     technician_verified_at: datetime | None = None
     technician_remarks: str | None = None
@@ -376,6 +377,17 @@ class LabReportResponse(BaseSchema):
     approved_at: datetime | None = None
     generated_at: datetime | None = None
     created_at: datetime
+
+    @model_validator(mode="after")
+    def populate_technician_verified(self) -> "LabReportResponse":
+        status_norm = (self.status or "").strip().lower()
+        self.technician_verified = bool(
+            self.technician_verified
+            or self.technician_verified_by is not None
+            or self.technician_verified_at is not None
+            or status_norm == LabReportStatus.TECHNICIAN_VERIFIED
+        )
+        return self
 
 
 class LabReportListWithCountsResponse(PaginatedResult[LabReportResponse]):

@@ -1,5 +1,6 @@
 from app.models.analytics_model import AIAnalytics, AnalyticsReport, DashboardMetric, KPI, ReportExport
 from app.models.appointment_model import Appointment
+from app.models.appointment_ocr_model import AppointmentOcrDocument, AppointmentOcrExtraction
 from app.models.audit_log_model import AuditLog
 from app.models.billing_model import Bill, Billing, BillItem, Insurance, InsuranceClaim, Payment
 from app.models.chat_model import AIResponse, ChatIntent, ChatMessage, ChatSession, ConversationMemory
@@ -81,6 +82,7 @@ from app.models.user_preference import UserPreference
 from app.models.notification_setting import NotificationSetting
 from app.models.user_security_settings import UserSecuritySettings
 from app.models.billing_setting import BillingSetting
+from app.models.nurse_setting import NurseSetting
 from app.models.knowledge_embedding_model import KnowledgeEmbedding
 from app.models.discharge_model import Discharge
 from app.models.room_tariff_model import RoomTariff
@@ -216,4 +218,7 @@ __all__ = [
     "UserPreference",
     "NotificationSetting",
     "BillingSetting",
+    "AppointmentOcrExtraction",
+    "AppointmentOcrDocument",
+    "NurseSetting",
 ]

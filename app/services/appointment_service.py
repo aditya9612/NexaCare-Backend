@@ -697,7 +697,28 @@ class AppointmentService:
         token = await self.repo.get_next_token(data.doctor_id, data.appointment_date)
         queue_tok = await self.repo.get_next_queue_token(data.appointment_date)
         requested_bed_id = getattr(data, "bed_id", None)
-        appointment_data = data.model_dump(exclude={"patient_name", "age", "patient_mobile_number", "bed_id"})
+        ocr_extraction_id = getattr(data, "ocr_extraction_id", None)
+        ocr_extraction = None
+        if ocr_extraction_id is not None:
+            from sqlalchemy import select
+            from app.core.constants import AppointmentOcrStatus
+            from app.models.appointment_ocr_model import AppointmentOcrExtraction
+
+            res = await self.db.execute(
+                select(AppointmentOcrExtraction).where(
+                    AppointmentOcrExtraction.id == ocr_extraction_id,
+                    AppointmentOcrExtraction.hospital_id == hospital_id,
+                )
+            )
+            ocr_extraction = res.scalar_one_or_none()
+            if not ocr_extraction:
+                raise NotFoundException("Appointment OCR extraction not found in this hospital")
+            if ocr_extraction.status == AppointmentOcrStatus.CONFIRMED.value:
+                raise BadRequestException("Appointment OCR extraction is already confirmed")
+            if ocr_extraction.status == AppointmentOcrStatus.FAILED.value:
+                raise BadRequestException("Failed Appointment OCR extraction cannot be confirmed")
+
+        appointment_data = data.model_dump(exclude={"patient_name", "age", "patient_mobile_number", "bed_id", "ocr_extraction_id"})
         if hasattr(appointment_data.get("consultation_type"), "value"):
             appointment_data["consultation_type"] = appointment_data["consultation_type"].value
         appointment_data["booking_source"] = self._resolve_booking_source(
@@ -736,6 +757,12 @@ class AppointmentService:
             **appointment_data,
         )
         appointment = await self.repo.create(appointment)
+        if ocr_extraction is not None:
+            from app.core.constants import AppointmentOcrStatus
+
+            ocr_extraction.status = AppointmentOcrStatus.CONFIRMED.value
+            ocr_extraction.appointment_id = appointment.id
+            await self.db.flush()
         await self.audit_repo.create("create", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
         await self._notify_confirmation_safely(appointment, user_id)
 

@@ -1070,6 +1070,49 @@ class NurseService:
 
         return NurseHandoverNoteResponse(**resp_dict)
 
+    async def _ensure_checked_out_for_handover(self, nurse_id: int, handover_date: date) -> None:
+        """Ensure handover_date is not in the past (IST) and the nurse has a completed check-out."""
+        now_ist = get_now_ist()
+        today_ist = now_ist.date()
+        if handover_date < today_ist:
+            raise BadRequestException("Handover date cannot be in the past")
+
+        await self.auto_checkout_overdue_attendance(nurse_id, now=now_ist)
+
+        attendance = await self.attendance_repo.get_by_date(nurse_id, handover_date)
+        if attendance is not None:
+            if attendance.check_out_time is None:
+                raise BadRequestException("Handover note can only be created after check-out")
+            return
+
+        if handover_date == today_ist + timedelta(days=1):
+            today_attendance = await self.attendance_repo.get_by_date(nurse_id, today_ist)
+            if today_attendance is not None:
+                if today_attendance.check_out_time is None:
+                    raise BadRequestException("Handover note can only be created after check-out")
+                return
+
+        prev_date = handover_date - timedelta(days=1)
+        prev_attendance = await self.attendance_repo.get_by_date(nurse_id, prev_date)
+        if prev_attendance is not None:
+            if prev_attendance.check_out_time is None:
+                raise BadRequestException("Handover note can only be created after check-out")
+            crossed_midnight = (
+                prev_attendance.check_in_time is not None
+                and prev_attendance.check_out_time < prev_attendance.check_in_time
+            )
+            if crossed_midnight:
+                return
+            shift_bounds = await self._resolve_shift_times(
+                nurse_id,
+                prev_attendance.attendance_date,
+                prev_attendance.check_in_time,
+            )
+            if shift_bounds is not None and shift_bounds[0] >= shift_bounds[1]:
+                return
+
+        raise BadRequestException("Handover note can only be created after check-out")
+
     async def create_handover_note(
         self,
         nurse_id: int,
@@ -1078,7 +1121,6 @@ class NurseService:
         hospital_id: int | None = None,
     ) -> NurseHandoverNoteResponse:
         import json
-        from datetime import date
         from sqlalchemy import select
         from app.models.patient_model import Patient
 
@@ -1094,15 +1136,8 @@ class NurseService:
         if data.shift_id is not None:
             await self._validate_shift(nurse_id, data.shift_id)
 
-        # 1. Handover Date should not be a past date
-        if data.handover_date < date.today():
-            raise BadRequestException("Handover date cannot be in the past")
-
-        # 2. Handover Note should be possible to create only after check-out for that handover date
-        await self.auto_checkout_overdue_attendance(nurse_id)
-        attendance = await self.attendance_repo.get_by_date(nurse_id, data.handover_date)
-        if not attendance or attendance.check_out_time is None:
-            raise BadRequestException("Handover note can only be created after check-out")
+        # 1 & 2. Validate handover date (IST) and ensure nurse completed check-out
+        await self._ensure_checked_out_for_handover(nurse_id, data.handover_date)
 
         first_incoming_nurse_id = None
         first_patient_id = None
@@ -2444,7 +2479,7 @@ class NurseService:
 
         query = select(func.count(Bed.id))
         if status is not None:
-            query = query.where(func.lower(Bed.status) == status.strip().lower())
+            query = query.where(func.lower(func.trim(Bed.status)) == status.strip().lower())
         if hospital_id is not None:
             query = query.where(Bed.hospital_id == hospital_id)
         return query
@@ -3293,7 +3328,6 @@ class NurseService:
 
         # Fetch bed counts (scoped to tenant)
         effective_hosp_id = hospital_id or (nurse.hospital_id if nurse else None)
-        total_beds = (await self.db.scalar(self._build_bed_count_query(effective_hosp_id))) or 0
         occupied_beds = (
             await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.OCCUPIED.value))
         ) or 0
@@ -3303,9 +3337,19 @@ class NurseService:
         reserved_beds = (
             await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.RESERVED.value))
         ) or 0
+        cleaning_beds = (
+            await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.CLEANING.value))
+        ) or 0
         maintenance_beds = (
             await self.db.scalar(self._build_bed_count_query(effective_hosp_id, BedStatus.MAINTENANCE.value))
         ) or 0
+        total_beds = (
+            occupied_beds
+            + available_beds
+            + reserved_beds
+            + cleaning_beds
+            + maintenance_beds
+        )
 
         # Timezones
         ist_tz = timezone(timedelta(hours=5, minutes=30))
@@ -3606,6 +3650,7 @@ class NurseService:
             occupied_beds=occupied_beds,
             available_beds=available_beds,
             reserved_beds=reserved_beds,
+            cleaning_beds=cleaning_beds,
             maintenance_beds=maintenance_beds,
             upcoming_medications=upcoming_medications,
             critical_alerts=critical_alerts,

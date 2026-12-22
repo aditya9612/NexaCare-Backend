@@ -87,6 +87,11 @@ class AppointmentCreate(BaseSchema):
     recommended_ward: str | None = None
     hospital_id: int | None = None
     bed_id: int | None = Field(None, gt=0, description="Optional Bed ID for immediate bed allocation upon IPD booking")
+    ocr_extraction_id: int | None = Field(
+        None,
+        gt=0,
+        description="Optional reviewed Appointment OCR extraction ID to mark CONFIRMED after booking succeeds",
+    )
 
     # Emergency Triage (ESI 1-5) & Disposition
     triage_level: int | None = Field(None, ge=1, le=5, description="ESI 1 (Resuscitation) to 5 (Non-Urgent)")

@@ -6,6 +6,7 @@ from app.models.notification_setting import NotificationSetting
 from app.models.user_preference import UserPreference
 from app.models.appointment_setting import AppointmentSetting
 from app.models.billing_setting import BillingSetting
+from app.models.nurse_setting import NurseSetting
 
 
 class HospitalSettingRepository:
@@ -113,6 +114,28 @@ class BillingSettingsRepository:
         return result.scalar_one_or_none()
 
     async def update(self, setting: BillingSetting) -> BillingSetting:
+        await self.db.flush()
+        await self.db.refresh(setting)
+        return setting
+
+
+class NurseSettingsRepository:
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def create(self, setting: NurseSetting) -> NurseSetting:
+        self.db.add(setting)
+        await self.db.flush()
+        await self.db.refresh(setting)
+        return setting
+
+    async def get_by_hospital_id(self, hospital_id: int) -> NurseSetting | None:
+        result = await self.db.execute(
+            select(NurseSetting).where(NurseSetting.hospital_id == hospital_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def update(self, setting: NurseSetting) -> NurseSetting:
         await self.db.flush()
         await self.db.refresh(setting)
         return setting

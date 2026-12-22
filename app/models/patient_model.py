@@ -54,6 +54,9 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
     referred_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("patient_referrers.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    assigned_doctor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doctors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     referral_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     appointments = relationship("Appointment", back_populates="patient")
@@ -87,6 +90,22 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
         back_populates="patients",
         lazy="selectin",
     )
+    assigned_doctor = relationship(
+        "Doctor",
+        foreign_keys=[assigned_doctor_id],
+        lazy="selectin",
+    )
+
+    @property
+    def assigned_doctor_name(self) -> str | None:
+        try:
+            if "assigned_doctor" in self.__dict__ and self.assigned_doctor:
+                doc = self.assigned_doctor
+                full = f"{getattr(doc, 'first_name', '') or ''} {getattr(doc, 'last_name', '') or ''}".strip()
+                return f"Dr. {full}" if full else None
+            return None
+        except Exception:
+            return None
 
 
 class PatientDocument(Base, TimestampMixin):

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.common_schema import BaseSchema
 
@@ -77,6 +77,19 @@ class IcuDeviceUpdate(BaseSchema):
     name: str | None = None
 
 
+class IcuDeviceReplace(BaseSchema):
+    bed_id: int
+    name: str = Field(..., min_length=1, max_length=150)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Device name cannot be blank")
+        return stripped
+
+
 class IcuDeviceStatusUpdate(BaseSchema):
     is_active: bool
 
@@ -90,6 +103,7 @@ class IcuDeviceResponse(BaseSchema):
     is_active: bool
     last_seen_at: datetime | None = None
     created_at: datetime
+    updated_at: datetime | None = None
 
 
 class IcuDeviceCreatedResponse(IcuDeviceResponse):

@@ -230,22 +230,28 @@ class HospitalService:
             defer_old_file_cleanup=True,
         )
 
-    async def delete_logo(self, id: int, user_id: int) -> HospitalResponse:
-        """Clear hospital logo_path in DB and remove the old file only after commit."""
+    async def _delete_hospital_image_field(
+        self, id: int, user_id: int, field_name: str, audit_action: str
+    ) -> HospitalResponse:
+        """Clear a hospital image path column in DB and unlink old file only after commit."""
         hospital = await self.repo.get_by_id(id)
         if not hospital:
             raise NotFoundException("Hospital not found")
 
-        old_path = getattr(hospital, "logo_path", None)
+        old_path = getattr(hospital, field_name, None)
         if old_path:
-            hospital.logo_path = None
+            setattr(hospital, field_name, None)
             hospital = await self.repo.update(hospital)
             _schedule_post_commit_unlink(self.db, old_path)
 
-        await self.audit_repo.create("delete_logo", "hospitals", user_id=user_id, resource_id=str(hospital.id))
+        await self.audit_repo.create(audit_action, "hospitals", user_id=user_id, resource_id=str(hospital.id))
         from app.services.branding_resolver_service import clear_branding_cache
         clear_branding_cache(hospital.id)
         return HospitalResponse.model_validate(hospital)
+
+    async def delete_logo(self, id: int, user_id: int) -> HospitalResponse:
+        """Clear hospital logo_path in DB and remove the old file only after commit."""
+        return await self._delete_hospital_image_field(id, user_id, "logo_path", "delete_logo")
 
     async def upload_accreditation_logo(
         self,
@@ -273,6 +279,41 @@ class HospitalService:
             "upload_accreditation_logo",
             extra_fields=extra_fields,
             audit_details=audit_details,
+        )
+
+    async def replace_accreditation_logo(
+        self,
+        id: int,
+        file,
+        user_id: int,
+        is_nabh_accredited: bool | None = None,
+    ) -> HospitalResponse:
+        """Replace NABH/accreditation badge image with transaction-safe post-commit cleanup."""
+        extra_fields = (
+            {"is_nabh_accredited": bool(is_nabh_accredited)}
+            if is_nabh_accredited is not None
+            else None
+        )
+        audit_details = (
+            f"is_nabh_accredited={bool(is_nabh_accredited)}"
+            if is_nabh_accredited is not None
+            else None
+        )
+        return await self._save_hospital_image_field(
+            id,
+            file,
+            user_id,
+            "accreditation_logo_path",
+            "update_accreditation_logo",
+            extra_fields=extra_fields,
+            audit_details=audit_details,
+            defer_old_file_cleanup=True,
+        )
+
+    async def delete_accreditation_logo(self, id: int, user_id: int) -> HospitalResponse:
+        """Clear hospital accreditation_logo_path in DB and remove old file only after commit."""
+        return await self._delete_hospital_image_field(
+            id, user_id, "accreditation_logo_path", "delete_accreditation_logo"
         )
 
     async def delete_hospital(self, id: int, user_id: int) -> None:

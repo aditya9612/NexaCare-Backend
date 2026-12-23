@@ -168,6 +168,51 @@ async def upload_hospital_accreditation_logo(
     )
     return APIResponse(message="Hospital NABH logo uploaded successfully", data=hospital)
 
+
+@router.put(
+    "/hospitals/{id}/nabh-logo",
+    response_model=APIResponse[HospitalResponse],
+    summary="Replace Hospital NABH Logo",
+    description=(
+        "Replace the hospital's NABH/accreditation badge image. "
+        "Super Admin may optionally pass `is_nabh_accredited` in the same request; "
+        "Hospital Admin may only replace for their own hospital and cannot change `is_nabh_accredited`."
+    ),
+)
+async def replace_hospital_accreditation_logo(
+    id: int,
+    db: DbSession,
+    file: UploadFile = File(...),
+    is_nabh_accredited: bool | None = Form(None),
+    current_user: User = Depends(require_hospital_logo_uploader),
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
+    if is_nabh_accredited is not None and _normalize_user_role_name(current_user) != "super admin":
+        raise ForbiddenException("Only Super Admin can update NABH accreditation status")
+    hospital = await HospitalService(db).replace_accreditation_logo(
+        effective_hospital_id,
+        file,
+        current_user.id,
+        is_nabh_accredited=is_nabh_accredited,
+    )
+    return APIResponse(message="Hospital NABH logo updated successfully", data=hospital)
+
+
+@router.delete(
+    "/hospitals/{id}/nabh-logo",
+    response_model=APIResponse[HospitalResponse],
+    summary="Delete Hospital NABH Logo",
+    description="Delete the hospital's NABH/accreditation badge image without altering `is_nabh_accredited`.",
+)
+async def delete_hospital_accreditation_logo(
+    id: int,
+    db: DbSession,
+    current_user: User = Depends(require_hospital_logo_uploader),
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
+    hospital = await HospitalService(db).delete_accreditation_logo(effective_hospital_id, current_user.id)
+    return APIResponse(message="Hospital NABH logo deleted successfully", data=hospital)
+
 @router.delete("/hospitals/{id}", response_model=APIResponse[MessageResponse])
 async def deactivate_hospital(
     id: int,

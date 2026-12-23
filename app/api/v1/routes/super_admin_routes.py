@@ -117,6 +117,29 @@ async def upload_hospital_logo(
     return APIResponse(message="Hospital logo uploaded successfully", data=hospital)
 
 
+@router.put("/hospitals/{id}/logo", response_model=APIResponse[HospitalResponse])
+async def replace_hospital_logo(
+    id: int,
+    db: DbSession,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_hospital_logo_uploader),
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
+    hospital = await HospitalService(db).replace_logo(effective_hospital_id, file, current_user.id)
+    return APIResponse(message="Hospital logo updated successfully", data=hospital)
+
+
+@router.delete("/hospitals/{id}/logo", response_model=APIResponse[HospitalResponse])
+async def delete_hospital_logo(
+    id: int,
+    db: DbSession,
+    current_user: User = Depends(require_hospital_logo_uploader),
+):
+    effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
+    hospital = await HospitalService(db).delete_logo(effective_hospital_id, current_user.id)
+    return APIResponse(message="Hospital logo deleted successfully", data=hospital)
+
+
 @router.post(
     "/hospitals/{id}/nabh-logo",
     response_model=APIResponse[HospitalResponse],
@@ -127,14 +150,7 @@ async def upload_hospital_logo(
         "Hospital Admin may only upload for their own hospital and cannot change `is_nabh_accredited`."
     ),
 )
-@router.post(
-    "/hospitals/{id}/accreditation-logo",
-    response_model=APIResponse[HospitalResponse],
-    deprecated=True,
-    summary="Upload Hospital Accreditation Logo (Deprecated)",
-    description="Deprecated alias for `POST /hospitals/{id}/nabh-logo`.",
-)
-async def upload_hospital_nabh_logo(
+async def upload_hospital_accreditation_logo(
     id: int,
     db: DbSession,
     file: UploadFile = File(...),

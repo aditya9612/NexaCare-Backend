@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status, File, UploadFile
+from fastapi import APIRouter, Depends, status, File, Form, UploadFile
 from app.core.dependencies import CurrentUser, DbSession, bearer_scheme
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.models.hospital_model import Hospital
@@ -36,7 +36,7 @@ async def require_super_admin(user: CurrentUser) -> User:
     return user
 
 
-async def require_hospital_logo_uploader(user: CurrentUser) -> User:
+def _normalize_user_role_name(user: User) -> str:
     role = getattr(user, "role", None)
     role_name = ""
     if hasattr(role, "name"):
@@ -45,9 +45,11 @@ async def require_hospital_logo_uploader(user: CurrentUser) -> User:
         role_name = role.lower().strip()
     elif getattr(user, "is_superuser", False):
         role_name = "super admin"
+    return role_name.replace("_", " ").strip()
 
-    role_name_norm = role_name.replace("_", " ").strip()
-    if role_name_norm not in ("super admin", "hospital admin"):
+
+async def require_hospital_logo_uploader(user: CurrentUser) -> User:
+    if _normalize_user_role_name(user) not in ("super admin", "hospital admin"):
         raise ForbiddenException("Requires Super Admin or Hospital Admin role")
     return user
 
@@ -89,16 +91,7 @@ async def update_hospital(
 
 def _resolve_hospital_logo_target_id(id: int, current_user: User) -> int:
     """Enforce tenant authorization for hospital logo and accreditation badge uploads."""
-    role = getattr(current_user, "role", None)
-    role_name = ""
-    if hasattr(role, "name"):
-        role_name = str(role.name).lower().strip()
-    elif isinstance(role, str):
-        role_name = role.lower().strip()
-    elif getattr(current_user, "is_superuser", False):
-        role_name = "super admin"
-
-    role_name_norm = role_name.replace("_", " ").strip()
+    role_name_norm = _normalize_user_role_name(current_user)
 
     if role_name_norm in ("super admin", "super_admin"):
         return id
@@ -124,16 +117,40 @@ async def upload_hospital_logo(
     return APIResponse(message="Hospital logo uploaded successfully", data=hospital)
 
 
-@router.post("/hospitals/{id}/accreditation-logo", response_model=APIResponse[HospitalResponse])
-async def upload_hospital_accreditation_logo(
+@router.post(
+    "/hospitals/{id}/nabh-logo",
+    response_model=APIResponse[HospitalResponse],
+    summary="Upload Hospital NABH Logo",
+    description=(
+        "Upload the hospital's NABH/accreditation badge image. "
+        "Super Admin may optionally pass `is_nabh_accredited` in the same request; "
+        "Hospital Admin may only upload for their own hospital and cannot change `is_nabh_accredited`."
+    ),
+)
+@router.post(
+    "/hospitals/{id}/accreditation-logo",
+    response_model=APIResponse[HospitalResponse],
+    deprecated=True,
+    summary="Upload Hospital Accreditation Logo (Deprecated)",
+    description="Deprecated alias for `POST /hospitals/{id}/nabh-logo`.",
+)
+async def upload_hospital_nabh_logo(
     id: int,
     db: DbSession,
     file: UploadFile = File(...),
-    current_user: User = Depends(require_hospital_logo_uploader)
+    is_nabh_accredited: bool | None = Form(None),
+    current_user: User = Depends(require_hospital_logo_uploader),
 ):
     effective_hospital_id = _resolve_hospital_logo_target_id(id, current_user)
-    hospital = await HospitalService(db).upload_accreditation_logo(effective_hospital_id, file, current_user.id)
-    return APIResponse(message="Hospital accreditation logo uploaded successfully", data=hospital)
+    if is_nabh_accredited is not None and _normalize_user_role_name(current_user) != "super admin":
+        raise ForbiddenException("Only Super Admin can update NABH accreditation status")
+    hospital = await HospitalService(db).upload_accreditation_logo(
+        effective_hospital_id,
+        file,
+        current_user.id,
+        is_nabh_accredited=is_nabh_accredited,
+    )
+    return APIResponse(message="Hospital NABH logo uploaded successfully", data=hospital)
 
 @router.delete("/hospitals/{id}", response_model=APIResponse[MessageResponse])
 async def deactivate_hospital(

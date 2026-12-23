@@ -62,7 +62,14 @@ class HospitalService:
         return HospitalResponse.model_validate(hospital)
 
     async def _save_hospital_image_field(
-        self, id: int, file, user_id: int, field_name: str, audit_action: str
+        self,
+        id: int,
+        file,
+        user_id: int,
+        field_name: str,
+        audit_action: str,
+        extra_fields: dict[str, object] | None = None,
+        audit_details: str | None = None,
     ) -> HospitalResponse:
         """Validate, store, and persist an image upload on a Hospital path column."""
         import os
@@ -78,15 +85,20 @@ class HospitalService:
         from app.core.config import settings
 
         old_path = getattr(hospital, field_name, None)
+        old_extra_values = {key: getattr(hospital, key, None) for key in (extra_fields or {})}
         dest_dir = os.path.join(settings.UPLOAD_DIR, "hospitals")
 
         file_path = await save_upload_file(file, dest_dir, subfolder="hospitals")
         setattr(hospital, field_name, file_path)
+        for key, value in (extra_fields or {}).items():
+            setattr(hospital, key, value)
 
         try:
             hospital = await self.repo.update(hospital)
         except Exception:
             setattr(hospital, field_name, old_path)
+            for key, old_value in old_extra_values.items():
+                setattr(hospital, key, old_value)
             if file_path and os.path.exists(file_path):
                 try:
                     os.remove(file_path)
@@ -100,7 +112,13 @@ class HospitalService:
             except Exception:
                 pass
 
-        await self.audit_repo.create(audit_action, "hospitals", user_id=user_id, resource_id=str(hospital.id))
+        await self.audit_repo.create(
+            audit_action,
+            "hospitals",
+            user_id=user_id,
+            resource_id=str(hospital.id),
+            details=audit_details,
+        )
         from app.services.branding_resolver_service import clear_branding_cache
         clear_branding_cache(hospital.id)
         return HospitalResponse.model_validate(hospital)
@@ -108,10 +126,32 @@ class HospitalService:
     async def upload_logo(self, id: int, file, user_id: int) -> HospitalResponse:
         return await self._save_hospital_image_field(id, file, user_id, "logo_path", "upload_logo")
 
-    async def upload_accreditation_logo(self, id: int, file, user_id: int) -> HospitalResponse:
-        """Upload NABH/accreditation badge image for a hospital tenant."""
+    async def upload_accreditation_logo(
+        self,
+        id: int,
+        file,
+        user_id: int,
+        is_nabh_accredited: bool | None = None,
+    ) -> HospitalResponse:
+        """Upload NABH/accreditation badge image and optionally update accreditation status."""
+        extra_fields = (
+            {"is_nabh_accredited": bool(is_nabh_accredited)}
+            if is_nabh_accredited is not None
+            else None
+        )
+        audit_details = (
+            f"is_nabh_accredited={bool(is_nabh_accredited)}"
+            if is_nabh_accredited is not None
+            else None
+        )
         return await self._save_hospital_image_field(
-            id, file, user_id, "accreditation_logo_path", "upload_accreditation_logo"
+            id,
+            file,
+            user_id,
+            "accreditation_logo_path",
+            "upload_accreditation_logo",
+            extra_fields=extra_fields,
+            audit_details=audit_details,
         )
 
     async def delete_hospital(self, id: int, user_id: int) -> None:

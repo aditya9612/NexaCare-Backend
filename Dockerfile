@@ -7,11 +7,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Build deps for cryptography/bcrypt; image libs for Pillow/PDF generation
+# Build deps for cryptography/bcrypt; image libs for Pillow/PDF generation and Tesseract OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libjpeg62-turbo-dev \
     zlib1g-dev \
+    tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

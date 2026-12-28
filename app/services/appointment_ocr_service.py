@@ -20,6 +20,7 @@ from app.repositories.audit_repository import AuditRepository
 from app.repositories.department_repository import DepartmentRepository
 from app.repositories.doctor_repository import DoctorRepository
 from app.repositories.patient_repository import PatientRepository
+from app.repositories.pharmacy_repository import PrescriptionRepository
 from app.schemas.appointment_ocr_schema import (
     AppointmentOcrCandidate,
     AppointmentOcrConflict,
@@ -27,96 +28,91 @@ from app.schemas.appointment_ocr_schema import (
     AppointmentOcrExtractResponse,
     AppointmentOcrMatchedEntities,
     AppointmentOcrReviewRequest,
-    ExtractedPrescriptionFields,
-    ExtractedReferralFields,
+    ExtractedDocumentFields,
+    PatientPrescriptionListResponse,
+    PatientPrescriptionSummary,
 )
-from app.utils.ocr import extract_text_from_image_bytes, extract_text_from_pdf_bytes
+from app.utils.appointment_document_extractor import (
+    extract_document_text_sync,
+    validate_file_signature,
+    validate_upload_metadata,
+)
+from app.utils.ocr import extract_text_from_image_bytes, extract_text_from_pdf_bytes  # noqa: F401
 from app.utils.s3 import upload_file_to_s3
 
 logger = logging.getLogger("nexacare.appointment.ocr")
 
-ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
-ALLOWED_MIME_BY_EXT = {
-    ".pdf": {"application/pdf"},
-    ".png": {"image/png"},
-    ".jpg": {"image/jpeg", "image/jpg"},
-    ".jpeg": {"image/jpeg", "image/jpg"},
-}
-GEMINI_MIME_BY_EXT = {
-    ".pdf": "application/pdf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-}
-
 
 class AppointmentOcrService:
-    """Service for dual-document Appointment OCR extraction and staff review."""
+    """Service for multi-format Appointment OCR extraction, prescription auto-fetch, and review."""
 
     def __init__(self, db: AsyncSession):
         self.db = db
         self.patient_repo = PatientRepository(db)
         self.doctor_repo = DoctorRepository(db)
         self.department_repo = DepartmentRepository(db)
+        self.prescription_repo = PrescriptionRepository(db)
         self.audit_repo = AuditRepository(db)
 
-    def _validate_signature(self, file_ext: str, file_bytes: bytes) -> None:
-        if file_ext == ".pdf":
-            if not file_bytes.lstrip().startswith(b"%PDF-"):
-                raise BadRequestException("Invalid PDF file signature")
-        elif file_ext == ".png":
-            if not file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise BadRequestException("Invalid PNG file signature")
-        elif file_ext in {".jpg", ".jpeg"}:
-            if not file_bytes.startswith(b"\xff\xd8\xff"):
-                raise BadRequestException("Invalid JPEG file signature")
+    async def list_patient_prescriptions(
+        self,
+        patient_id: int,
+        hospital_id: int,
+        page: int = 1,
+        size: int = 20,
+    ) -> PatientPrescriptionListResponse:
+        patient = await self.patient_repo.get_by_id(patient_id, hospital_id=hospital_id)
+        if not patient:
+            raise NotFoundException("Patient not found in this hospital")
 
-    async def _validate_and_read_file(self, upload_file: UploadFile, label: str) -> dict[str, Any]:
-        filename = (upload_file.filename or "").strip()
-        file_ext = os.path.splitext(filename)[1].lower()
-        if file_ext not in ALLOWED_EXTENSIONS:
-            raise BadRequestException(
-                f"Invalid file type for {label}. Supported types: PDF, PNG, JPG, JPEG"
+        skip = (page - 1) * size
+        prescriptions = await self.prescription_repo.list_all(
+            skip=skip,
+            limit=size,
+            patient_id=patient_id,
+            hospital_id=hospital_id,
+        )
+        total = await self.prescription_repo.count_all(
+            patient_id=patient_id,
+            hospital_id=hospital_id,
+        )
+
+        patient_name = f"{patient.first_name or ''} {patient.last_name or ''}".strip() or f"Patient #{patient.id}"
+        doctor_cache: dict[int, str | None] = {}
+        items: list[PatientPrescriptionSummary] = []
+
+        for rx in prescriptions:
+            doc_name: str | None = None
+            if rx.doctor_id:
+                if rx.doctor_id not in doctor_cache:
+                    doc = await self.doctor_repo.get_by_id(rx.doctor_id, hospital_id=hospital_id)
+                    if doc:
+                        full = f"{doc.first_name or ''} {doc.last_name or ''}".strip()
+                        doctor_cache[rx.doctor_id] = full if full.lower().startswith("dr.") else f"Dr. {full}".strip()
+                    else:
+                        doctor_cache[rx.doctor_id] = None
+                doc_name = doctor_cache[rx.doctor_id]
+
+            items.append(
+                PatientPrescriptionSummary(
+                    prescription_id=rx.id,
+                    prescription_number=rx.prescription_number,
+                    prescription_date=rx.created_at,
+                    doctor_id=rx.doctor_id,
+                    doctor_name=doc_name,
+                    patient_id=patient.id,
+                    patient_name=patient_name,
+                    status=getattr(rx, "status", None),
+                )
             )
 
-        content_type = (upload_file.content_type or "").lower().strip()
-        if content_type not in ALLOWED_MIME_BY_EXT[file_ext]:
-            raise BadRequestException(
-                f"MIME type mismatch for {label}: '{content_type or 'unknown'}' does not match '{file_ext}'"
-            )
-
-        file_bytes = await upload_file.read()
-        if not file_bytes:
-            raise BadRequestException(f"Uploaded {label} file is empty")
-
-        max_size_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-        if len(file_bytes) > max_size_bytes:
-            raise BadRequestException(
-                f"{label} file size exceeds limit of {settings.MAX_UPLOAD_SIZE_MB}MB"
-            )
-
-        self._validate_signature(file_ext, file_bytes)
-        return {
-            "filename": filename or f"{label}{file_ext}",
-            "ext": file_ext,
-            "mime_type": GEMINI_MIME_BY_EXT[file_ext],
-            "file_size": len(file_bytes),
-            "bytes": file_bytes,
-        }
-
-    async def _run_ocr(self, file_ext: str, file_bytes: bytes, label: str) -> str:
-        try:
-            if file_ext == ".pdf":
-                raw_text = await asyncio.to_thread(extract_text_from_pdf_bytes, file_bytes)
-            else:
-                raw_text = await asyncio.to_thread(extract_text_from_image_bytes, file_bytes)
-        except Exception as exc:
-            logger.warning("OCR failed for %s: %s", label, type(exc).__name__)
-            raise BadRequestException(f"Failed to read text from {label}") from exc
-
-        if not raw_text or not raw_text.strip():
-            raise BadRequestException(f"No readable text found in {label}")
-        return raw_text
+        return PatientPrescriptionListResponse(
+            patient_id=patient_id,
+            total=total,
+            page=page,
+            size=size,
+            items=items,
+        )
 
     async def _store_private_file(
         self, hospital_id: int, file_ext: str, mime_type: str, file_bytes: bytes
@@ -148,10 +144,10 @@ class AppointmentOcrService:
     async def _extract_with_gemini(
         self,
         *,
-        file_bytes: bytes,
-        mime_type: str,
         raw_text: str,
-        document_type: AppointmentOcrDocumentType,
+        binary_bytes: bytes | None = None,
+        gemini_mime_type: str | None = None,
+        supports_multimodal: bool = False,
     ) -> dict[str, Any]:
         api_key = (settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or "").strip()
         if not api_key:
@@ -160,39 +156,32 @@ class AppointmentOcrService:
         from google import genai
         from google.genai import types
 
-        if document_type == AppointmentOcrDocumentType.PRESCRIPTION:
-            response_schema = ExtractedPrescriptionFields
-            system_prompt = (
-                "You are an expert clinical document extractor analyzing a Doctor Prescription.\n"
-                "Extract only facts explicitly present in the document into the JSON schema.\n"
-                "RULES:\n"
-                "1. Never invent or guess values or database IDs. If missing or unclear, return null.\n"
-                "2. Do NOT treat prescription_date as recommended_date unless the document explicitly states an appointment/follow-up date.\n"
-                "3. Keep patient details, prescribing doctor, department, symptoms, diagnosis, medicines, and notes accurate."
-            )
-        else:
-            response_schema = ExtractedReferralFields
-            system_prompt = (
-                "You are an expert clinical document extractor analyzing a Doctor Referral Letter.\n"
-                "Extract only facts explicitly present in the document into the JSON schema.\n"
-                "RULES:\n"
-                "1. Never invent or guess values or database IDs. If missing or unclear, return null.\n"
-                "2. Keep referring_doctor_name and referred_doctor_name strictly distinct; do NOT assume the referring doctor is the appointment doctor.\n"
-                "3. Do NOT treat referral_date as recommended_date unless an appointment date is explicitly stated."
-            )
+        system_prompt = (
+            "You are an expert clinical and hospital intake document extractor.\n"
+            "Analyze the provided document (prescription, referral letter, discharge summary, lab report, "
+            "medical record, ID card, or general office document) and extract only information explicitly present.\n"
+            "RULES:\n"
+            "1. Never invent or guess values or database IDs (never fabricate patient_id, doctor_id, department_id, dates, or times).\n"
+            "2. If a field is missing or unclear, return null.\n"
+            "3. Do NOT treat prescription_date, document issue date, or date of birth as appointment_date. "
+            "Only populate appointment_date/appointment_time if a consultation/follow-up/appointment date or time is explicitly stated.\n"
+            "4. Set document_category accurately and set is_appointment_relevant=false for non-appointment documents such as ID cards."
+        )
 
         client = genai.Client(api_key=api_key)
-        primary_model = settings.GEMINI_MODEL or "gemini-2.5-flash"
+        primary_model = settings.GEMINI_MODEL or "gemini-3.5-flash-lite"
         models_to_try = [primary_model]
-        for fallback in ("gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"):
+        for fallback in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
             if fallback not in models_to_try:
                 models_to_try.append(fallback)
 
-        contents = [
-            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-            "Analyze the attached document and raw OCR text to extract structured JSON. Return null for any missing field.",
-            raw_text,
-        ]
+        contents: list[Any] = []
+        if supports_multimodal and binary_bytes and gemini_mime_type:
+            contents.append(types.Part.from_bytes(data=binary_bytes, mime_type=gemini_mime_type))
+        contents.append(
+            "Extract structured appointment-relevant JSON from the provided document content. Return null for any missing field."
+        )
+        contents.append(raw_text)
 
         def _call_model(candidate_model: str):
             return client.models.generate_content(
@@ -202,140 +191,41 @@ class AppointmentOcrService:
                     system_instruction=system_prompt,
                     temperature=0.0,
                     response_mime_type="application/json",
-                    response_schema=response_schema,
+                    response_schema=ExtractedDocumentFields,
                 ),
             )
 
         response = None
-        last_error: Exception | None = None
+        primary_error: Exception | None = None
         for candidate_model in models_to_try:
             try:
                 response = await asyncio.to_thread(_call_model, candidate_model)
                 break
             except Exception as exc:
-                last_error = exc
-                logger.warning("Gemini model %s failed during appointment OCR", candidate_model)
+                if primary_error is None:
+                    primary_error = exc
+                logger.warning(
+                    "Gemini model %s failed during appointment OCR: %s",
+                    candidate_model,
+                    exc,
+                )
                 continue
 
         if response is None:
-            raise BadRequestException("AI extraction failed for uploaded document") from last_error
+            raise BadRequestException("AI extraction failed for uploaded document") from primary_error
 
         try:
             parsed_json = json.loads(response.text)
-            validated = response_schema.model_validate(parsed_json)
+            validated = ExtractedDocumentFields.model_validate(parsed_json)
             return validated.model_dump()
         except Exception as exc:
             raise BadRequestException("AI extraction returned invalid structured data") from exc
-
-    @staticmethod
-    def _norm(value: Any) -> str | None:
-        if value is None:
-            return None
-        s = str(value).strip()
-        return s.lower() if s else None
-
-    def _detect_conflicts_and_combine(
-        self, presc: dict[str, Any], referral: dict[str, Any]
-    ) -> tuple[dict[str, Any], list[AppointmentOcrConflict], list[str]]:
-        conflicts: list[AppointmentOcrConflict] = []
-        warnings: list[str] = []
-
-        comparisons = [
-            (
-                "patient_name",
-                presc.get("patient_name"),
-                referral.get("patient_name"),
-                "Prescription and referral letter specify different patient names",
-            ),
-            (
-                "patient_code",
-                presc.get("patient_code"),
-                referral.get("patient_code"),
-                "Prescription and referral letter specify different patient codes",
-            ),
-            (
-                "patient_mobile_number",
-                presc.get("patient_mobile_number"),
-                referral.get("patient_mobile_number"),
-                "Prescription and referral letter specify different patient mobile numbers",
-            ),
-            (
-                "doctor_name",
-                presc.get("doctor_name"),
-                referral.get("referred_doctor_name"),
-                "Prescription and referral letter specify different doctors",
-            ),
-            (
-                "department_name",
-                presc.get("department_name"),
-                referral.get("referred_department_name"),
-                "Prescription and referral letter specify different departments",
-            ),
-            (
-                "recommended_date",
-                presc.get("recommended_date"),
-                referral.get("recommended_date"),
-                "Prescription and referral letter specify different recommended appointment dates",
-            ),
-            (
-                "recommended_time",
-                presc.get("recommended_time"),
-                referral.get("recommended_time"),
-                "Prescription and referral letter specify different recommended appointment times",
-            ),
-        ]
-
-        conflicted_fields: set[str] = set()
-        resolved: dict[str, Any] = {}
-        for field, p_val, r_val, reason in comparisons:
-            p_norm = self._norm(p_val)
-            r_norm = self._norm(r_val)
-            if p_norm and r_norm and p_norm != r_norm:
-                conflicted_fields.add(field)
-                conflicts.append(
-                    AppointmentOcrConflict(
-                        field=field,
-                        prescription_value=p_val,
-                        referral_value=r_val,
-                        reason=reason,
-                    )
-                )
-                warnings.append(f"Conflict detected on '{field}'; manual review required.")
-                resolved[field] = None
-            else:
-                resolved[field] = p_val if p_norm else r_val
-
-        def _merge_text(a: str | None, b: str | None) -> str | None:
-            parts = [p.strip() for p in (a, b) if p and str(p).strip()]
-            if not parts:
-                return None
-            if len(parts) == 2 and parts[0].lower() == parts[1].lower():
-                return parts[0]
-            return "; ".join(parts)
-
-        combined_draft = {
-            "patient_name": resolved.get("patient_name"),
-            "patient_code": resolved.get("patient_code"),
-            "patient_mobile_number": resolved.get("patient_mobile_number"),
-            "doctor_name": resolved.get("doctor_name"),
-            "department_name": resolved.get("department_name"),
-            "appointment_date": resolved.get("recommended_date"),
-            "appointment_time": resolved.get("recommended_time"),
-            "appointment_type": presc.get("appointment_type") or referral.get("appointment_type"),
-            "consultation_type": presc.get("consultation_type") or referral.get("consultation_type"),
-            "symptoms": _merge_text(presc.get("symptoms"), referral.get("symptoms")),
-            "notes": _merge_text(presc.get("notes"), referral.get("notes")),
-            "referral_reason": referral.get("referral_reason"),
-            "referred_to": referral.get("referred_to"),
-        }
-        return combined_draft, conflicts, warnings
 
     async def _match_entities(
         self, combined_draft: dict[str, Any], hospital_id: int
     ) -> tuple[AppointmentOcrMatchedEntities, list[str]]:
         warnings: list[str] = []
 
-        # 1. Patient matching (strictly hospital-scoped)
         patient_matches: dict[int, AppointmentOcrCandidate] = {}
         p_code = (combined_draft.get("patient_code") or "").strip()
         p_phone = (combined_draft.get("patient_mobile_number") or "").strip()
@@ -377,7 +267,6 @@ class AppointmentOcrService:
         if len(patient_candidates) > 1:
             warnings.append("Multiple matching patients found; staff selection required.")
 
-        # 2. Doctor matching (strictly hospital-scoped)
         doctor_candidates: list[AppointmentOcrCandidate] = []
         d_name = (combined_draft.get("doctor_name") or "").strip()
         if d_name:
@@ -395,7 +284,6 @@ class AppointmentOcrService:
         if len(doctor_candidates) > 1:
             warnings.append("Multiple matching doctors found; staff selection required.")
 
-        # 3. Department matching (strictly hospital-scoped)
         department_candidates: list[AppointmentOcrCandidate] = []
         dept_name = (combined_draft.get("department_name") or "").strip()
         if dept_name:
@@ -407,7 +295,7 @@ class AppointmentOcrService:
                     AppointmentOcrCandidate(
                         id=dept.department_id,
                         name=dept.name,
-                        secondary=dept.code,
+                        secondary=getattr(dept, "department_code", None),
                     )
                 ]
         department_id = department_candidates[0].id if len(department_candidates) == 1 else None
@@ -443,9 +331,17 @@ class AppointmentOcrService:
         self,
         prescription_id: int,
         hospital_id: int,
+        patient_id: int | None = None,
         doctor_id: int | None = None,
         current_user=None,
     ) -> dict[str, Any]:
+        if patient_id is not None:
+            rx = await self.prescription_repo.get_by_id(prescription_id, hospital_id=hospital_id)
+            if not rx:
+                raise NotFoundException("Prescription not found")
+            if rx.patient_id != patient_id:
+                raise BadRequestException("Selected prescription does not belong to the specified patient")
+
         from app.services.letterhead_service import LetterheadService
 
         pdf_response = await LetterheadService(self.db).generate_letterhead_pdf(
@@ -464,7 +360,7 @@ class AppointmentOcrService:
                 f"Generated Hospital Letterhead PDF exceeds limit of {settings.MAX_UPLOAD_SIZE_MB}MB"
             )
 
-        self._validate_signature(".pdf", pdf_bytes)
+        validate_file_signature(".pdf", pdf_bytes)
 
         filename = f"hospital_letterhead_{prescription_id}.pdf"
         content_disp = pdf_response.headers.get("Content-Disposition", "")
@@ -477,6 +373,7 @@ class AppointmentOcrService:
             "filename": filename,
             "ext": ".pdf",
             "mime_type": "application/pdf",
+            "gemini_mime_type": "application/pdf",
             "file_size": len(pdf_bytes),
             "bytes": pdf_bytes,
         }
@@ -486,41 +383,94 @@ class AppointmentOcrService:
         user_id: int,
         hospital_id: int,
         prescription_id: int | None = None,
-        letterhead_file: UploadFile | None = None,
+        patient_id: int | None = None,
+        document_file: UploadFile | None = None,
         doctor_id: int | None = None,
         current_user=None,
     ) -> AppointmentOcrExtractResponse:
-        if prescription_id is None and letterhead_file is None:
-            raise BadRequestException("Either prescription_id or letterhead_file must be provided")
+        provided_sources = sum(
+            1 for src in (prescription_id, document_file) if src is not None
+        )
+        if provided_sources == 0:
+            raise BadRequestException(
+                "Either prescription_id or document_file must be provided"
+            )
+        if provided_sources > 1:
+            raise BadRequestException(
+                "Provide only one document source: either prescription_id or document_file"
+            )
 
         if prescription_id is not None:
-            presc_meta = await self._generate_letterhead_pdf_meta(
+            doc_meta = await self._generate_letterhead_pdf_meta(
                 prescription_id=prescription_id,
                 hospital_id=hospital_id,
+                patient_id=patient_id,
                 doctor_id=doctor_id,
                 current_user=current_user,
             )
+            stored_doc_type = AppointmentOcrDocumentType.PRESCRIPTION.value
         else:
-            presc_meta = await self._validate_and_read_file(letterhead_file, "letterhead_file")
+            raw_bytes = await document_file.read()
+            doc_meta = validate_upload_metadata(
+                document_file.filename or "",
+                document_file.content_type,
+                raw_bytes,
+                "document_file",
+            )
+            stored_doc_type = "GENERAL_DOCUMENT"
 
         temp_disk_paths: list[str | None] = []
         try:
-            presc_text = await self._run_ocr(presc_meta["ext"], presc_meta["bytes"], "letterhead_file")
-            presc_data = await self._extract_with_gemini(
-                file_bytes=presc_meta["bytes"],
-                mime_type=presc_meta["mime_type"],
-                raw_text=presc_text,
-                document_type=AppointmentOcrDocumentType.PRESCRIPTION,
+            extracted_text, gemini_binary, supports_multimodal = await asyncio.to_thread(
+                extract_document_text_sync, doc_meta["ext"], doc_meta["bytes"]
+            )
+            if not extracted_text:
+                raise BadRequestException("No readable text found in uploaded document")
+
+            extracted_data = await self._extract_with_gemini(
+                raw_text=extracted_text,
+                binary_bytes=gemini_binary,
+                gemini_mime_type=doc_meta["gemini_mime_type"],
+                supports_multimodal=supports_multimodal,
             )
 
-            presc_storage, presc_disk = await self._store_private_file(
-                hospital_id, presc_meta["ext"], presc_meta["mime_type"], presc_meta["bytes"]
+            storage_path, disk_path = await self._store_private_file(
+                hospital_id, doc_meta["ext"], doc_meta["mime_type"], doc_meta["bytes"]
             )
-            temp_disk_paths.append(presc_disk)
+            temp_disk_paths.append(disk_path)
 
-            combined_draft, conflicts, warnings = self._detect_conflicts_and_combine(presc_data, {})
+            combined_draft = {
+                "document_category": extracted_data.get("document_category"),
+                "is_appointment_relevant": extracted_data.get("is_appointment_relevant", False),
+                "patient_name": extracted_data.get("patient_name"),
+                "patient_code": extracted_data.get("patient_code"),
+                "patient_mobile_number": extracted_data.get("patient_mobile_number"),
+                "doctor_name": extracted_data.get("doctor_name"),
+                "department_name": extracted_data.get("department_name"),
+                "appointment_date": extracted_data.get("appointment_date"),
+                "appointment_time": extracted_data.get("appointment_time"),
+                "appointment_type": extracted_data.get("appointment_type"),
+                "consultation_type": extracted_data.get("consultation_type"),
+                "symptoms": extracted_data.get("symptoms"),
+                "diagnosis": extracted_data.get("diagnosis"),
+                "notes": extracted_data.get("notes"),
+            }
+
+            warnings: list[str] = []
+            if not extracted_data.get("is_appointment_relevant", False):
+                warnings.append(
+                    "Uploaded document does not appear to contain appointment scheduling details; please review and enter missing fields."
+                )
+
             matched_entities, match_warnings = await self._match_entities(combined_draft, hospital_id)
             warnings.extend(match_warnings)
+
+            if patient_id is not None and matched_entities.patient_id is None:
+                selected_patient = await self.patient_repo.get_by_id(patient_id, hospital_id=hospital_id)
+                if not selected_patient:
+                    raise NotFoundException("Patient not found in this hospital")
+                matched_entities.patient_id = selected_patient.id
+
             missing_required = self._compute_missing_required(
                 matched_entities.patient_id, matched_entities.doctor_id, combined_draft
             )
@@ -531,7 +481,7 @@ class AppointmentOcrService:
                 doctor_id=matched_entities.doctor_id,
                 department_id=matched_entities.department_id,
                 combined_draft=combined_draft,
-                conflicts=[c.model_dump() for c in conflicts],
+                conflicts=[],
                 missing_required_fields=missing_required,
                 status=AppointmentOcrStatus.PENDING.value,
                 created_by=user_id,
@@ -539,19 +489,19 @@ class AppointmentOcrService:
             self.db.add(extraction)
             await self.db.flush()
 
-            presc_doc = AppointmentOcrDocument(
+            doc_row = AppointmentOcrDocument(
                 extraction_id=extraction.id,
                 hospital_id=hospital_id,
-                document_type=AppointmentOcrDocumentType.PRESCRIPTION.value,
-                original_filename=presc_meta["filename"],
-                mime_type=presc_meta["mime_type"],
-                file_size=presc_meta["file_size"],
-                storage_path=presc_storage,
-                extracted_text=presc_text,
-                extracted_data=presc_data,
+                document_type=stored_doc_type,
+                original_filename=doc_meta["filename"],
+                mime_type=doc_meta["mime_type"],
+                file_size=doc_meta["file_size"],
+                storage_path=storage_path,
+                extracted_text=extracted_text,
+                extracted_data=extracted_data,
                 extraction_status=AppointmentOcrStatus.PENDING.value,
             )
-            self.db.add(presc_doc)
+            self.db.add(doc_row)
             await self.db.flush()
 
             await self.audit_repo.create(
@@ -568,14 +518,16 @@ class AppointmentOcrService:
                 hospital_id=hospital_id,
                 appointment_id=extraction.appointment_id,
                 status=extraction.status,
-                prescription_extracted=presc_data,
+                document_category=extracted_data.get("document_category"),
+                is_appointment_relevant=bool(extracted_data.get("is_appointment_relevant", False)),
+                prescription_extracted=extracted_data,
                 referral_extracted={},
                 combined_draft=combined_draft,
                 matched_entities=matched_entities,
-                conflicts=conflicts,
+                conflicts=[],
                 missing_required_fields=missing_required,
                 warnings=warnings,
-                documents=[AppointmentOcrDocumentSummary.model_validate(presc_doc)],
+                documents=[AppointmentOcrDocumentSummary.model_validate(doc_row)],
                 created_at=extraction.created_at,
                 updated_at=extraction.updated_at,
             )
@@ -598,23 +550,24 @@ class AppointmentOcrService:
         if not extraction:
             raise NotFoundException("Appointment OCR extraction not found")
 
-        presc_data: dict[str, Any] = {}
-        ref_data: dict[str, Any] = {}
-        for doc in extraction.documents:
-            if doc.document_type == AppointmentOcrDocumentType.PRESCRIPTION.value:
-                presc_data = doc.extracted_data or {}
-            elif doc.document_type == AppointmentOcrDocumentType.REFERRAL.value:
-                ref_data = doc.extracted_data or {}
+        doc_data: dict[str, Any] = {}
+        if extraction.documents:
+            doc_data = extraction.documents[0].extracted_data or {}
 
+        draft = extraction.combined_draft or {}
         conflicts = [AppointmentOcrConflict(**c) for c in (extraction.conflicts or [])]
         return AppointmentOcrExtractResponse(
             extraction_id=extraction.id,
             hospital_id=extraction.hospital_id,
             appointment_id=extraction.appointment_id,
             status=extraction.status,
-            prescription_extracted=presc_data,
-            referral_extracted=ref_data,
-            combined_draft=extraction.combined_draft or {},
+            document_category=draft.get("document_category") or doc_data.get("document_category"),
+            is_appointment_relevant=bool(
+                draft.get("is_appointment_relevant", doc_data.get("is_appointment_relevant", True))
+            ),
+            prescription_extracted=doc_data,
+            referral_extracted={},
+            combined_draft=draft,
             matched_entities=AppointmentOcrMatchedEntities(
                 patient_id=extraction.patient_id,
                 doctor_id=extraction.doctor_id,

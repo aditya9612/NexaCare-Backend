@@ -9,11 +9,17 @@ from app.repositories.rbac_repository import RBACRepository
 from app.repositories.auth_repository import AuthRepository
 from app.schemas.hospital_schema import (
     HospitalCreate,
+    HospitalListWithCountsResponse,
     HospitalUpdate,
     HospitalResponse,
     HospitalStatsResponse,
 )
-from app.schemas.user_schema import UserCreate, UserUpdate, UserResponse
+from app.schemas.user_schema import (
+    HospitalAdminListWithCountsResponse,
+    UserCreate,
+    UserUpdate,
+    UserResponse,
+)
 from app.core.security import get_password_hash
 from app.utils.helpers import generate_user_code
 
@@ -36,6 +42,33 @@ class HospitalService:
     async def list_hospitals(self) -> list[HospitalResponse]:
         hospitals = await self.repo.list_hospitals()
         return [HospitalResponse.model_validate(h) for h in hospitals]
+
+    async def list_hospitals_with_counts(
+        self,
+        page: int = 1,
+        size: int = 100,
+        search: str | None = None,
+        is_active: bool | None = None,
+    ) -> HospitalListWithCountsResponse:
+        import math
+
+        skip = (page - 1) * size
+        hospitals = await self.repo.list_hospitals(
+            skip=skip, limit=size, search=search, is_active=is_active
+        )
+        matched_total = await self.repo.count_hospitals(search=search, is_active=is_active)
+        counts = await self.repo.get_hospital_counts()
+        pages = math.ceil(matched_total / size) if matched_total > 0 else 0
+        return HospitalListWithCountsResponse(
+            items=[HospitalResponse.model_validate(h) for h in hospitals],
+            total=matched_total,
+            page=page,
+            size=size,
+            pages=pages,
+            total_hospitals=counts["total_hospitals"],
+            active_hospitals=counts["active_hospitals"],
+            inactive_hospitals=counts["inactive_hospitals"],
+        )
 
     async def get_hospital(self, id: int) -> HospitalResponse:
         hospital = await self.repo.get_by_id(id)
@@ -189,29 +222,63 @@ class HospitalService:
             updated_at=user.updated_at
         )
 
-    async def list_hospital_admins(self) -> list[UserResponse]:
-        admins = await self.repo.list_admins()
-        return [
-            UserResponse(
-                id=u.id,
-                user_code=u.user_code,
-                email=u.email,
-                full_name=u.full_name,
-                phone=u.phone,
-                role_id=u.role_id,
-                role_name=UserRole.HOSPITAL_ADMIN,
-                hospital_id=u.hospital_id,
-                profile_image=u.profile_image,
-                gender=u.gender,
-                date_of_birth=u.date_of_birth,
-                is_active=u.is_active,
-                is_verified=u.is_verified,
-                last_login=u.last_login,
-                created_at=u.created_at,
-                updated_at=u.updated_at
-            )
-            for u in admins
-        ]
+    @staticmethod
+    def _to_admin_user_response(u: User) -> UserResponse:
+        return UserResponse(
+            id=u.id,
+            user_code=u.user_code,
+            email=u.email,
+            full_name=u.full_name,
+            phone=u.phone,
+            role_id=u.role_id,
+            role_name=UserRole.HOSPITAL_ADMIN,
+            hospital_id=u.hospital_id,
+            hospital_name=(u.hospital.name if getattr(u, "hospital", None) else None),
+            profile_image=u.profile_image,
+            gender=u.gender,
+            date_of_birth=u.date_of_birth,
+            is_active=u.is_active,
+            status="active" if u.is_active else "inactive",
+            is_verified=u.is_verified,
+            last_login=u.last_login,
+            created_at=u.created_at,
+            updated_at=u.updated_at,
+        )
+
+    async def list_hospital_admins(
+        self,
+        search: str | None = None,
+        status: str | None = None,
+    ) -> list[UserResponse]:
+        admins = await self.repo.list_admins(search=search, status=status)
+        return [self._to_admin_user_response(u) for u in admins]
+
+    async def list_hospital_admins_with_counts(
+        self,
+        page: int = 1,
+        size: int = 100,
+        search: str | None = None,
+        status: str | None = None,
+    ) -> HospitalAdminListWithCountsResponse:
+        import math
+
+        skip = (page - 1) * size
+        admins = await self.repo.list_admins(
+            search=search, status=status, skip=skip, limit=size
+        )
+        matched_total = await self.repo.count_admins(search=search, status=status)
+        counts = await self.repo.get_admin_counts()
+        pages = math.ceil(matched_total / size) if matched_total > 0 else 0
+        return HospitalAdminListWithCountsResponse(
+            items=[self._to_admin_user_response(u) for u in admins],
+            total=matched_total,
+            page=page,
+            size=size,
+            pages=pages,
+            total_admins=counts["total_admins"],
+            active_admins=counts["active_admins"],
+            inactive_admins=counts["inactive_admins"],
+        )
 
     async def update_hospital_admin(self, admin_id: int, data: UserUpdate, user_id: int) -> UserResponse:
         admin = await self.repo.get_admin_by_id(admin_id)

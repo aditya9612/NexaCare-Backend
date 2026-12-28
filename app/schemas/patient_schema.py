@@ -1,7 +1,7 @@
 from datetime import date, datetime
 import re
 
-from pydantic import EmailStr, Field, field_validator, model_validator
+from pydantic import EmailStr, Field, ValidationInfo, field_validator, model_validator
 
 from app.schemas.common_schema import BaseSchema, PaginatedResponse
 from app.schemas.referrer_schema import ReferrerInlineCreate, ReferrerSummary
@@ -25,6 +25,20 @@ def validate_phone_number_field(v: str | None, field_name: str) -> str | None:
     if v is not None:
         return common_validate_mobile(v, field_name)
     return v
+
+
+def validate_phone_for_context(v: str | None, field_name: str, info: ValidationInfo) -> str | None:
+    if (info.context or {}).get("bulk_import"):
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        if not cleaned or cleaned.lower() in ("null", "none", "nan"):
+            return None
+        try:
+            return validate_phone_number_field(cleaned, field_name)
+        except ValueError:
+            return cleaned[:20]
+    return validate_phone_number_field(v, field_name)
 
 
 def validate_dob_field(v: date | None) -> date | None:
@@ -136,6 +150,20 @@ def validate_blood_pressure_field(v: str | None) -> str | None:
     return cleaned
 
 
+def validate_patient_no_field(v: object) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, float) and v.is_integer():
+        cleaned = str(int(v))
+    else:
+        cleaned = str(v).strip()
+    if not cleaned or cleaned.lower() in ("null", "none"):
+        return None
+    if len(cleaned) > 50:
+        raise ValueError("Patient no cannot exceed 50 characters")
+    return cleaned
+
+
 
 
 class PatientCreate(BaseSchema):
@@ -164,12 +192,18 @@ class PatientCreate(BaseSchema):
     insurance_provider: str | None = None
     insurance_number: str | None = None
     status: str | None = "active"
+    patient_no: str | None = Field(None, max_length=50)
     preferred_language: str | None = None
     hospital_id: int | None = None
     referred_by_id: int | None = Field(None, gt=0)
     referred_by: ReferrerInlineCreate | None = None
     referral_notes: str | None = None
     assigned_doctor_id: int | None = Field(None, gt=0)
+
+    @field_validator("patient_no", mode="before")
+    @classmethod
+    def check_patient_no(cls, v):
+        return validate_patient_no_field(v)
 
     @field_validator("assigned_doctor_id", mode="before")
     @classmethod
@@ -182,7 +216,10 @@ class PatientCreate(BaseSchema):
 
     @field_validator("first_name")
     @classmethod
-    def val_first_name(cls, v: str) -> str:
+    def val_first_name(cls, v: str, info: ValidationInfo) -> str:
+        if (info.context or {}).get("bulk_import"):
+            cleaned = " ".join(str(v).split()).strip() if v is not None else ""
+            return (cleaned or "Unknown")[:100]
         res = validate_name_field(v, "First name")
         if res is None:
             raise ValueError("First name cannot be blank")
@@ -190,7 +227,10 @@ class PatientCreate(BaseSchema):
 
     @field_validator("last_name")
     @classmethod
-    def val_last_name(cls, v: str) -> str:
+    def val_last_name(cls, v: str, info: ValidationInfo) -> str:
+        if (info.context or {}).get("bulk_import"):
+            cleaned = " ".join(str(v).split()).strip() if v is not None else ""
+            return cleaned[:100]
         res = validate_name_field(v, "Last name")
         if res is None:
             raise ValueError("Last name cannot be blank")
@@ -213,8 +253,8 @@ class PatientCreate(BaseSchema):
 
     @field_validator("phone")
     @classmethod
-    def val_phone(cls, v: str | None) -> str | None:
-        return validate_phone_number_field(v, "Phone number")
+    def val_phone(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return validate_phone_for_context(v, "Phone number", info)
 
     @field_validator("pincode")
     @classmethod
@@ -228,8 +268,8 @@ class PatientCreate(BaseSchema):
 
     @field_validator("emergency_contact_number")
     @classmethod
-    def val_emergency_contact_number(cls, v: str | None) -> str | None:
-        return validate_phone_number_field(v, "Emergency contact number")
+    def val_emergency_contact_number(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return validate_phone_for_context(v, "Emergency contact number", info)
 
     @field_validator("status")
     @classmethod
@@ -295,11 +335,17 @@ class PatientUpdate(BaseSchema):
     insurance_provider: str | None = None
     insurance_number: str | None = None
     status: str | None = None
+    patient_no: str | None = Field(None, max_length=50)
     preferred_language: str | None = None
     referred_by_id: int | None = Field(None, gt=0)
     referred_by: ReferrerInlineCreate | None = None
     referral_notes: str | None = None
     assigned_doctor_id: int | None = Field(None, gt=0)
+
+    @field_validator("patient_no", mode="before")
+    @classmethod
+    def check_patient_no_update(cls, v):
+        return validate_patient_no_field(v)
 
     @field_validator("assigned_doctor_id", mode="before")
     @classmethod
@@ -337,8 +383,8 @@ class PatientUpdate(BaseSchema):
 
     @field_validator("phone")
     @classmethod
-    def val_phone(cls, v: str | None) -> str | None:
-        return validate_phone_number_field(v, "Phone number")
+    def val_phone(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return validate_phone_for_context(v, "Phone number", info)
 
     @field_validator("pincode")
     @classmethod
@@ -352,8 +398,8 @@ class PatientUpdate(BaseSchema):
 
     @field_validator("emergency_contact_number")
     @classmethod
-    def val_emergency_contact_number(cls, v: str | None) -> str | None:
-        return validate_phone_number_field(v, "Emergency contact number")
+    def val_emergency_contact_number(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return validate_phone_for_context(v, "Emergency contact number", info)
 
     @field_validator("status")
     @classmethod
@@ -541,6 +587,7 @@ class PatientResponseBase(BaseSchema):
     hospital_id: int | None = None
     hospital_name: str | None = None
     patient_code: str
+    patient_no: str | None = None
     barcode_number: str | None = None
     first_name: str
     last_name: str

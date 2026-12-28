@@ -57,12 +57,12 @@ def format_datetime_ist_12h(
 
 
 
-def generate_code(prefix: str) -> str:
-    return f"{prefix}-{utc_now().strftime('%Y%m%d')}{uuid.uuid4().hex[:6].upper()}"
+def generate_code(prefix: str, length: int = 6) -> str:
+    return f"{prefix}-{utc_now().strftime('%Y%m%d')}{uuid.uuid4().hex[:length].upper()}"
 
 
 def generate_mrn() -> str:
-    return generate_code("PAT")
+    return generate_code("PAT", length=12)
 
 
 def generate_user_code() -> str:

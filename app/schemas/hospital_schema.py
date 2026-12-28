@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import EmailStr, Field, field_validator, model_validator
-from app.schemas.common_schema import BaseSchema
+from app.schemas.common_schema import BaseSchema, PaginatedResponse
 from app.utils.phone_utils import validate_phone_field
 
 class HospitalBase(BaseSchema):
@@ -80,6 +80,13 @@ class HospitalResponse(HospitalBase):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class HospitalListWithCountsResponse(PaginatedResponse[HospitalResponse]):
+    total_hospitals: int
+    active_hospitals: int
+    inactive_hospitals: int
+
 
 class HospitalStatsResponse(BaseSchema):
     hospital_id: int

@@ -1,5 +1,6 @@
 from datetime import date
 from fastapi import UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -31,6 +32,22 @@ class PatientService:
         self.db = db
         self.repo = PatientRepository(db)
         self.audit_repo = AuditRepository(db)
+
+    def _begin_savepoint(self):
+        """Return an async savepoint context manager when backed by a real AsyncSession."""
+        fn = getattr(self.db, "begin_nested", None)
+        if callable(fn):
+            ctx = fn()
+            if hasattr(ctx, "__aenter__"):
+                return ctx
+            if hasattr(ctx, "close"):
+                ctx.close()
+        return None
+
+    @staticmethod
+    def _is_patient_code_duplicate_error(exc: IntegrityError) -> bool:
+        err_text = str(exc.orig if exc.orig is not None else exc).lower()
+        return "patient_code" in err_text or "ix_patients_patient_code" in err_text
 
     async def _enrich_assigned_patients(self, patient_responses: list[PatientResponse], patient_ids: list[int], current_user) -> None:
         """
@@ -294,6 +311,7 @@ class PatientService:
         current_user = None,
         hospital_id: int | None = None,
         notify_admins: bool = False,
+        allow_duplicate_phone: bool = False,
     ) -> PatientCreateResponse:
         from app.core.constants import UserRole
         from app.core.dependencies import validate_tenant_body_match
@@ -311,7 +329,7 @@ class PatientService:
 
         hospital_id = resolved_hospital_id
 
-        if data.phone:
+        if data.phone and not allow_duplicate_phone:
             existing_phone = await self.repo.get_by_phone(data.phone, hospital_id=hospital_id)
             if existing_phone:
                 raise ConflictException("Patient with this phone number already exists")
@@ -374,8 +392,22 @@ class PatientService:
         patient_data_dict["hospital_id"] = hospital_id
         patient_data_dict["referred_by_id"] = referred_by_id
 
-        patient = Patient(patient_code=generate_mrn(), **patient_data_dict)
-        patient = await self.repo.create(patient)
+        max_code_attempts = 5
+        patient = None
+        for attempt in range(max_code_attempts):
+            patient = Patient(patient_code=generate_mrn(), **patient_data_dict)
+            sp = self._begin_savepoint()
+            try:
+                if sp is not None:
+                    async with sp:
+                        patient = await self.repo.create(patient)
+                else:
+                    patient = await self.repo.create(patient)
+                break
+            except IntegrityError as exc:
+                if self._is_patient_code_duplicate_error(exc) and attempt < max_code_attempts - 1:
+                    continue
+                raise
         if not getattr(patient, "barcode_number", None):
             from app.utils.barcode_utils import assign_patient_barcode
             await assign_patient_barcode(self.db, patient)
@@ -664,17 +696,19 @@ class PatientService:
         ws.title = "Patient Bulk Template"
 
         headers = [
+            "Patient_no",
             "First Name *", "Last Name *", "Gender", "Date of Birth", "Blood Group", 
             "Marital Status", "Phone", "Email", "Address", "City", "State", 
             "Pincode", "Emergency Contact Name", "Emergency Contact Number", 
             "Allergies", "Medical History", "Chronic Disease",
-            "Personal History", "Family History", "Diagnosis *",
+            "Personal History", "Family History", "Diagnosis",
             "Weight (kg)", "Blood Pressure", 
             "Insurance Provider", "Insurance Number", "Status", "Preferred Language"
         ]
         ws.append(headers)
 
         ws.append([
+            "P-1001",
             "John", "Doe", "Male", "1985-05-15", "O+", "Married", "9876543210", 
             "john.doe@example.com", "123 Health Street", "Mumbai", "Maharashtra", 
             "400001", "Jane Doe", "9876543211", "Peanuts", "Hypertension", "None",
@@ -716,6 +750,57 @@ class PatientService:
         stream.seek(0)
         return stream
 
+    @staticmethod
+    def _normalize_excel_scalar(val: object) -> str | None:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return str(val)
+        if isinstance(val, float):
+            if val.is_integer():
+                return str(int(val))
+            return str(val).strip()
+        cleaned = str(val).strip()
+        if not cleaned or cleaned.lower() in ("none", "null", "nan"):
+            return None
+        return cleaned
+
+    @classmethod
+    def _normalize_excel_phone(cls, val: object) -> str | None:
+        import re
+
+        raw = cls._normalize_excel_scalar(val)
+        if not raw:
+            return None
+        if re.fullmatch(r"\d+\.0+", raw):
+            raw = raw.split(".", 1)[0]
+
+        parts = [p.strip() for p in re.split(r"[,;/|]+", raw) if p and p.strip()]
+        candidates: list[str] = []
+        for part in parts or [raw]:
+            compact = re.sub(r"[\s\-().]", "", part)
+            if compact.startswith("+91") and len(compact) == 13 and compact[3:].isdigit():
+                candidates.append(compact[3:])
+            elif compact.startswith("91") and len(compact) == 12 and compact[2:].isdigit():
+                candidates.append(compact[2:])
+            elif compact.startswith("0") and len(compact) == 11 and compact[1:].isdigit():
+                candidates.append(compact[1:])
+            else:
+                candidates.append(compact)
+
+        for cand in candidates:
+            if re.fullmatch(r"[6-9]\d{9}", cand):
+                return cand
+        return candidates[0] if candidates else None
+
+    @classmethod
+    def _normalize_excel_gender(cls, val: object) -> str | None:
+        raw = cls._normalize_excel_scalar(val)
+        if not raw:
+            return None
+        mapping = {"m": "Male", "male": "Male", "f": "Female", "female": "Female", "o": "Other", "other": "Other"}
+        return mapping.get(raw.lower(), raw)
+
     async def import_patients_from_excel(
         self,
         file,
@@ -723,6 +808,7 @@ class PatientService:
         current_user = None,
         hospital_id: int | None = None,
     ) -> dict:
+        from datetime import date, datetime
         from io import BytesIO
         from pydantic import ValidationError
         import openpyxl
@@ -743,27 +829,29 @@ class PatientService:
         if not header_row:
             raise BadRequestException("The uploaded file is empty or has no headers.")
 
-        headers = [str(h).replace("*", "").strip().lower() for h in header_row if h is not None]
-        required_headers = {"first name", "last name", "diagnosis"}
-        if not required_headers.issubset(set(headers)):
-            raise BadRequestException("Missing required headers in the upload template.")
-            
-        total_rows = 0
-        created = 0
-        failed = 0
-        errors = []
-        
-        seen_phones = set()
-        seen_emails = set()
+        headers = [str(h).replace("*", "").strip().lower() if h is not None else "" for h in header_row]
         
         header_mapping = {
+            "patient_no": "patient_no",
+            "patient no": "patient_no",
+            "patientno": "patient_no",
             "first name": "first_name",
+            "f_name": "first_name",
+            "first_name": "first_name",
+            "middle name": "middle_name",
+            "middle_name": "middle_name",
+            "m_name": "middle_name",
             "last name": "last_name",
+            "l_name": "last_name",
+            "last_name": "last_name",
             "gender": "gender",
+            "sex": "gender",
             "date of birth": "dob",
+            "dob": "dob",
             "blood group": "blood_group",
             "marital status": "marital_status",
             "phone": "phone",
+            "tel_no": "phone",
             "email": "email",
             "address": "address",
             "city": "city",
@@ -789,8 +877,18 @@ class PatientService:
             "insurance_number": "insurance_number",
             "insurance number": "insurance_number",
             "status": "status",
-            "preferred language": "preferred_language"
+            "preferred language": "preferred_language",
+            "lang": "preferred_language",
         }
+
+        mapped_headers = {header_mapping[h] for h in headers if h in header_mapping}
+        if not {"first_name", "last_name"}.issubset(mapped_headers):
+            raise BadRequestException("Missing required headers in the upload template.")
+
+        total_rows = 0
+        created = 0
+        failed = 0
+        errors = []
         
         for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
             if all(cell is None for cell in row):
@@ -802,16 +900,38 @@ class PatientService:
                 mapped_key = header_mapping.get(header)
                 if not mapped_key:
                     continue
-                if val is None or str(val).strip() == "" or str(val).strip().lower() == "none":
-                    row_dict[mapped_key] = None
-                else:
-                    if mapped_key == "weight":
+                if mapped_key == "weight":
+                    scalar = self._normalize_excel_scalar(val)
+                    if scalar is None:
+                        row_dict[mapped_key] = None
+                    else:
                         try:
                             row_dict[mapped_key] = float(val)
                         except (ValueError, TypeError):
-                            row_dict[mapped_key] = str(val).strip()
-                    else:
-                        row_dict[mapped_key] = str(val).strip()
+                            row_dict[mapped_key] = scalar
+                elif mapped_key in ("phone", "emergency_contact_number"):
+                    row_dict[mapped_key] = self._normalize_excel_phone(val)
+                elif mapped_key == "gender":
+                    row_dict[mapped_key] = self._normalize_excel_gender(val)
+                elif mapped_key == "dob" and isinstance(val, (datetime, date)):
+                    row_dict[mapped_key] = val.date() if isinstance(val, datetime) else val
+                elif mapped_key in ("first_name", "middle_name", "last_name"):
+                    scalar = self._normalize_excel_scalar(val)
+                    row_dict[mapped_key] = " ".join(scalar.split()) if scalar else None
+                else:
+                    row_dict[mapped_key] = self._normalize_excel_scalar(val)
+
+            middle_name = row_dict.pop("middle_name", None)
+            if middle_name and row_dict.get("first_name"):
+                row_dict["first_name"] = f"{row_dict['first_name']} {middle_name}".strip()
+
+            if not row_dict.get("first_name"):
+                row_dict["first_name"] = "Unknown"
+            if row_dict.get("last_name") is None:
+                row_dict["last_name"] = ""
+
+            if not row_dict.get("diagnosis"):
+                row_dict["diagnosis"] = ""
 
             if not row_dict.get("status"):
                 row_dict["status"] = "active"
@@ -822,12 +942,27 @@ class PatientService:
             try:
                 dob_raw = row_dict.get("dob")
                 if dob_raw:
-                    from datetime import datetime, date
                     try:
-                        if isinstance(dob_raw, (datetime, date)):
+                        if isinstance(dob_raw, datetime):
+                            row_dict["dob"] = dob_raw.date()
+                        elif isinstance(dob_raw, date):
                             row_dict["dob"] = dob_raw
                         else:
-                            for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
+                            for fmt in (
+                                "%Y-%m-%d",
+                                "%d/%m/%Y",
+                                "%m/%d/%Y",
+                                "%d-%m-%Y",
+                                "%Y/%m/%d",
+                                "%Y-%m-%d %H:%M:%S",
+                                "%Y-%m-%d %H:%M",
+                                "%d/%m/%Y %H:%M:%S",
+                                "%d/%m/%Y %H:%M",
+                                "%m/%d/%Y %H:%M:%S",
+                                "%m/%d/%Y %H:%M",
+                                "%d-%m-%Y %H:%M:%S",
+                                "%d-%m-%Y %H:%M",
+                            ):
                                 try:
                                     row_dict["dob"] = datetime.strptime(dob_raw, fmt).date()
                                     break
@@ -837,22 +972,29 @@ class PatientService:
                                 raise ValueError(f"Invalid date format '{dob_raw}'. Expected YYYY-MM-DD.")
                     except Exception as ex:
                         raise BadRequestException(str(ex))
-                
-                phone = row_dict.get("phone")
-                if phone:
-                    if phone in seen_phones:
-                        raise BadRequestException(f"Duplicate phone number '{phone}' found in upload file.")
-                    seen_phones.add(phone)
-                    
-                email = row_dict.get("email")
-                if email:
-                    if email.lower() in seen_emails:
-                        raise BadRequestException(f"Duplicate email '{email}' found in upload file.")
-                    seen_emails.add(email.lower())
-                
-                patient_create = PatientCreate(**row_dict)
-                
-                await self.create(patient_create, user_id, current_user=current_user, hospital_id=hospital_id)
+
+                patient_create = PatientCreate.model_validate(
+                    row_dict, context={"bulk_import": True}
+                )
+
+                sp = self._begin_savepoint()
+                if sp is not None:
+                    async with sp:
+                        await self.create(
+                            patient_create,
+                            user_id,
+                            current_user=current_user,
+                            hospital_id=hospital_id,
+                            allow_duplicate_phone=True,
+                        )
+                else:
+                    await self.create(
+                        patient_create,
+                        user_id,
+                        current_user=current_user,
+                        hospital_id=hospital_id,
+                        allow_duplicate_phone=True,
+                    )
                 created += 1
                 
             except ValidationError as e:

@@ -37,6 +37,11 @@ from app.schemas.email_schema import (
     SendMediaEmailRequest,
     SendTemplateEmailRequest,
 )
+from app.utils.email_language import (
+    needs_translation,
+    normalize_email_language,
+    translate_email_content,
+)
 from app.utils.email_sender import send_email
 from app.utils.helpers import utc_now
 from app.utils.redis_service import acquire_lock, get_redis, release_lock
@@ -80,6 +85,7 @@ class EmailService:
                     hospital_id=hospital_id,
                     patient_ids=request.patient_ids,
                     custom_notes=request.custom_notes,
+                    language=request.language or "en",
                 )
             except Exception as exc:
                 logger.warning("Celery broker unavailable (%s); reminder batch %s queued in DB", exc, batch_id)
@@ -116,6 +122,7 @@ class EmailService:
                 hospital_id=hospital_id,
                 patient_id=patient_id,
                 custom_notes=request.custom_notes,
+                language=request.language or "en",
             )
             results.append(res)
             if res.status == EmailDeliveryStatus.SENT:
@@ -153,6 +160,7 @@ class EmailService:
         hospital_id: int | None,
         patient_id: int,
         custom_notes: str | None,
+        language: str = "en",
     ) -> PatientReminderResult:
         """Process follow-up reminder for a single patient independently."""
         try:
@@ -316,6 +324,19 @@ class EmailService:
                     f"Regards,\n{hospital_name}"
                 )
 
+                target_lang = normalize_email_language(language) or "en"
+                if needs_translation(
+                    text_sample=f"{subject}\n{html_body}",
+                    source_language="en",
+                    target_language=target_lang,
+                ):
+                    subject, html_body, plain_body = await translate_email_content(
+                        subject=subject,
+                        body_html=html_body,
+                        body_text=plain_body,
+                        target_language=target_lang,
+                    )
+
                 # 8. Dispatch Email via SMTP
                 send_success = await send_email(
                     to=recipient_email,
@@ -437,17 +458,85 @@ class EmailService:
         await self.db.commit()
         return created
 
+    async def _localize_template_copy(
+        self,
+        template: EmailTemplate,
+        target_language: str,
+    ) -> EmailTemplate:
+        canonical = normalize_email_language(target_language) or "en"
+        if not needs_translation(
+            text_sample=f"{template.subject}\n{template.body_html}",
+            source_language=getattr(template, "language", None),
+            target_language=canonical,
+        ):
+            return template
+
+        subj, html, text = await translate_email_content(
+            subject=template.subject,
+            body_html=template.body_html,
+            body_text=template.body_text,
+            target_language=canonical,
+        )
+        return EmailTemplate(
+            id=template.id,
+            hospital_id=template.hospital_id,
+            name=template.name,
+            subject=subj,
+            body_html=html,
+            body_text=text,
+            language=canonical,
+            variables=template.variables,
+            category=template.category,
+            is_active=template.is_active,
+        )
+
     async def _resolve_template(
         self,
         hospital_id: int | None,
         template_id: int | None,
         template_name: str | None,
-        language: str,
+        language: str | None,
     ) -> EmailTemplate | None:
+        requested_lang = normalize_email_language(language)
+
         if template_id is not None:
-            return await self.repo.get_template_by_id(template_id, hospital_id)
+            id_tpl = await self.repo.get_template_by_id(template_id, hospital_id)
+            if not id_tpl:
+                return None
+            if requested_lang:
+                tpl_lang = normalize_email_language(getattr(id_tpl, "language", None)) or "en"
+                if requested_lang != tpl_lang:
+                    same_name_target = await self.repo.get_template_by_name(
+                        id_tpl.name, hospital_id, requested_lang
+                    )
+                    if same_name_target and (
+                        normalize_email_language(getattr(same_name_target, "language", None)) == requested_lang
+                    ):
+                        return await self._localize_template_copy(same_name_target, requested_lang)
+                    return await self._localize_template_copy(id_tpl, requested_lang)
+                return await self._localize_template_copy(id_tpl, requested_lang)
+            return id_tpl
+
         if template_name:
-            return await self.repo.get_template_by_name(template_name, hospital_id, language)
+            target_lang = requested_lang or "en"
+            tpl = await self.repo.get_template_by_name(template_name, hospital_id, target_lang)
+            if tpl:
+                return await self._localize_template_copy(tpl, target_lang)
+
+            any_lang_fn = getattr(self.repo, "get_template_by_name_any_language", None)
+            if callable(any_lang_fn):
+                fallback_tpl = await any_lang_fn(template_name, hospital_id)
+                if fallback_tpl:
+                    return await self._localize_template_copy(fallback_tpl, target_lang)
+
+            for fallback_code in ("en", "mr", "hi"):
+                if fallback_code == target_lang:
+                    continue
+                fallback_tpl = await self.repo.get_template_by_name(
+                    template_name, hospital_id, fallback_code
+                )
+                if fallback_tpl:
+                    return await self._localize_template_copy(fallback_tpl, target_lang)
         return None
 
     # ─────────────────────────────────────────────────────────────────────────────
@@ -697,8 +786,9 @@ class EmailService:
                     hospital_id=hospital_id,
                     patient_ids=request.patient_ids,
                     message_type=request.message_type.value,
-                    media_url=request.media_url,
+                    file_path=request.file_path,
                     caption=request.caption,
+                    language=request.language or "en",
                 )
             except Exception as exc:
                 logger.warning("Celery broker unavailable (%s); media batch %s queued in DB", exc, batch_id)
@@ -734,8 +824,9 @@ class EmailService:
                 hospital_id=hospital_id,
                 patient_id=patient_id,
                 message_type=request.message_type,
-                media_url=request.media_url,
+                file_path=request.file_path,
                 caption=request.caption,
+                language=request.language or "en",
             )
             results.append(res)
             if res.status == EmailDeliveryStatus.SENT:
@@ -772,9 +863,14 @@ class EmailService:
         hospital_id: int | None,
         patient_id: int,
         message_type: EmailMessageType,
-        media_url: str,
-        caption: str | None,
+        file_path: str | None = None,
+        caption: str | None = None,
+        media_url: str | None = None,
+        language: str = "en",
     ) -> PatientEmailResult:
+        import html
+
+        media_ref = file_path or media_url or ""
         try:
             patient = await self.repo.get_patient(patient_id, hospital_id)
             if not patient:
@@ -802,57 +898,84 @@ class EmailService:
                     hospital_name = hosp.name
 
             subject = f"Medical Document / Report for {patient_name} - {hospital_name}"
-            caption_text = caption or "Please find your requested medical document attached / linked below."
+            caption_text = caption or "Please find your requested medical document attached below."
 
-            # Resolve / download attachment if local file or valid HTTP/HTTPS URL
             attachment_path: str | None = None
             temp_file_to_cleanup: str | None = None
+            is_remote_url = media_ref.startswith(("http://", "https://"))
 
-            if media_url:
-                if os.path.isfile(media_url):
-                    attachment_path = media_url
-                elif media_url.startswith(("http://", "https://")):
+            if media_ref:
+                if os.path.isfile(media_ref):
+                    attachment_path = media_ref
+                elif is_remote_url:
                     try:
                         ext = ".pdf" if message_type == EmailMessageType.PDF else ".bin"
-                        raw_filename = media_url.split("?")[0].rstrip("/").split("/")[-1]
+                        raw_filename = media_ref.split("?")[0].rstrip("/").split("/")[-1]
                         if not raw_filename or "." not in raw_filename:
                             raw_filename = f"document_{patient_id}{ext}"
 
                         temp_path = os.path.join(tempfile.gettempdir(), f"nexacare_{uuid.uuid4().hex[:6]}_{raw_filename}")
                         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                            resp = await client.get(media_url)
+                            resp = await client.get(media_ref)
                             if resp.status_code == 200 and resp.content:
                                 with open(temp_path, "wb") as f:
                                     f.write(resp.content)
                                 attachment_path = temp_path
                                 temp_file_to_cleanup = temp_path
                     except Exception as dl_err:
-                        logger.warning("Could not download media_url for attachment: %s", dl_err)
+                        logger.warning("Could not download media file for attachment: %s", dl_err)
+
+            if not attachment_path and not is_remote_url:
+                raise BadRequestException("Uploaded media file could not be found on server")
+
+            safe_hospital = html.escape(hospital_name)
+            safe_patient = html.escape(patient_name)
+            safe_caption = html.escape(caption_text)
+            attachment_name = os.path.basename(attachment_path) if attachment_path else "document"
+            safe_attachment_name = html.escape(attachment_name)
 
             attachment_badge = f"""
                 <div style="background-color: #e8f4fd; border: 1px solid #b6e0fe; border-radius: 6px; padding: 12px; margin: 15px 0;">
-                    <p style="margin: 0; font-weight: bold; color: #084298;">📎 File Attached: {os.path.basename(attachment_path)}</p>
+                    <p style="margin: 0; font-weight: bold; color: #084298;">&#128206; File Attached: {safe_attachment_name}</p>
                 </div>
             """ if attachment_path else ""
 
-            html_body = f"""
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
-                <h2 style="color: #0b6bcb; margin-top: 0;">{hospital_name}</h2>
-                <p>Dear <strong>{patient_name}</strong>,</p>
-                <p>{caption_text}</p>
-                {attachment_badge}
+            remote_link_block = f"""
                 <div style="margin: 20px 0; padding: 15px; background: #f0f7ff; border-radius: 6px; text-align: center;">
-                    <a href="{media_url}" target="_blank" style="display: inline-block; padding: 10px 20px; background-color: #0b6bcb; color: #ffffff; text-decoration: none; border-radius: 4px; font-weight: bold;">
+                    <a href="{html.escape(media_ref, quote=True)}" target="_blank" style="display: inline-block; padding: 10px 20px; background-color: #0b6bcb; color: #ffffff; text-decoration: none; border-radius: 4px; font-weight: bold;">
                         View / Download Online
                     </a>
-                    <p style="font-size: 11px; color: #666; margin-top: 8px;">File link: {media_url}</p>
+                    <p style="font-size: 11px; color: #666; margin-top: 8px;">File link: {html.escape(media_ref)}</p>
                 </div>
+            """ if is_remote_url else ""
+
+            html_body = f"""
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+                <h2 style="color: #0b6bcb; margin-top: 0;">{safe_hospital}</h2>
+                <p>Dear <strong>{safe_patient}</strong>,</p>
+                <p>{safe_caption}</p>
+                {attachment_badge}
+                {remote_link_block}
                 <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;" />
-                <p style="font-size: 12px; color: #777;">Automated message from {hospital_name}.</p>
+                <p style="font-size: 12px; color: #777;">Automated message from {safe_hospital}.</p>
             </div>
             """
 
-            plain_body = f"Dear {patient_name},\n\n{caption_text}\n\nDocument Link: {media_url}\n\nRegards,\n{hospital_name}"
+            plain_file_line = f"Document Link: {media_ref}" if is_remote_url else f"Attached File: {attachment_name}"
+            plain_body = f"Dear {patient_name},\n\n{caption_text}\n\n{plain_file_line}\n\nRegards,\n{hospital_name}"
+
+            target_lang = normalize_email_language(language) or "en"
+            if needs_translation(
+                text_sample=f"{subject}\n{html_body}",
+                source_language="en",
+                target_language=target_lang,
+            ):
+                subject, html_body, plain_body = await translate_email_content(
+                    subject=subject,
+                    body_html=html_body,
+                    body_text=plain_body,
+                    target_language=target_lang,
+                )
 
             try:
                 send_success = await send_email(
@@ -880,7 +1003,7 @@ class EmailService:
                 subject=subject,
                 body_html=html_body,
                 body_text=plain_body,
-                media_url=media_url,
+                media_url=media_ref[:500] if media_ref else None,
                 message_type=message_type.value,
                 source_type=EmailSourceType.GENERAL,
                 status=msg_status,
@@ -918,11 +1041,27 @@ class EmailService:
         hospital_id: int | None,
         request: SendDirectEmailRequest,
     ) -> EmailMessage:
+        subject = request.subject
+        body_html = request.body_html
+        body_text = request.body_text
+        target_lang = normalize_email_language(request.language) or "en"
+        if needs_translation(
+            text_sample=f"{subject}\n{body_html}",
+            source_language=None,
+            target_language=target_lang,
+        ):
+            subject, body_html, body_text = await translate_email_content(
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                target_language=target_lang,
+            )
+
         send_success = await send_email(
             to=request.to_email,
-            subject=request.subject,
-            body=request.body_html,
-            plain_body=request.body_text,
+            subject=subject,
+            body=body_html,
+            plain_body=body_text,
         )
 
         msg_status = EmailDeliveryStatus.SENT if send_success else EmailDeliveryStatus.FAILED
@@ -931,9 +1070,9 @@ class EmailService:
         email_msg = EmailMessage(
             hospital_id=hospital_id,
             recipient_email=request.to_email,
-            subject=request.subject,
-            body_html=request.body_html,
-            body_text=request.body_text,
+            subject=subject,
+            body_html=body_html,
+            body_text=body_text,
             message_type=EmailMessageType.HTML,
             source_type=EmailSourceType.GENERAL,
             status=msg_status,
@@ -976,7 +1115,12 @@ class EmailService:
 
         template_id: int | None = None
         if request.template_name and request.template_name.strip():
-            tpl = await self.repo.get_template_by_name(request.template_name.strip(), hospital_id)
+            tpl = await self._resolve_template(
+                hospital_id=hospital_id,
+                template_id=None,
+                template_name=request.template_name.strip(),
+                language=request.language,
+            )
             if tpl:
                 template_id = tpl.id
 
@@ -999,18 +1143,26 @@ class EmailService:
         if not is_scheduled:
             try:
                 from app.tasks.email_tasks import broadcast_email_campaign_task
-                broadcast_email_campaign_task.delay(
-                    campaign_id=campaign.id,
-                    emails=cleaned_emails,
-                    hospital_id=hospital_id,
-                )
+                delay_kwargs: dict[str, Any] = {
+                    "campaign_id": campaign.id,
+                    "emails": cleaned_emails,
+                    "hospital_id": hospital_id,
+                }
+                if request.language:
+                    delay_kwargs["language"] = request.language
+                broadcast_email_campaign_task.delay(**delay_kwargs)
             except Exception as exc:
                 logger.warning(
                     "Celery broker unavailable (%s); executing broadcast campaign %s directly in background task",
                     exc,
                     campaign.id,
                 )
-                self._spawn_broadcast_background_task(campaign.id, cleaned_emails, hospital_id, delay_seconds=0.0)
+                spawn_kwargs: dict[str, Any] = {"delay_seconds": 0.0}
+                if request.language:
+                    spawn_kwargs["language"] = request.language
+                self._spawn_broadcast_background_task(
+                    campaign.id, cleaned_emails, hospital_id, **spawn_kwargs
+                )
         else:
             # If Redis/Celery Beat is not available (e.g., local uvicorn dev), schedule in-process delayed execution.
             redis = await get_redis()
@@ -1022,8 +1174,14 @@ class EmailService:
                         campaign.id,
                         delay_seconds,
                     )
+                    spawn_kwargs = {"delay_seconds": delay_seconds}
+                    if request.language:
+                        spawn_kwargs["language"] = request.language
                     self._spawn_broadcast_background_task(
-                        campaign.id, cleaned_emails, hospital_id, delay_seconds=delay_seconds
+                        campaign.id,
+                        cleaned_emails,
+                        hospital_id,
+                        **spawn_kwargs,
                     )
 
         return BroadcastResponse(
@@ -1042,6 +1200,7 @@ class EmailService:
         hospital_id: int | None,
         *,
         delay_seconds: float = 0.0,
+        language: str | None = None,
     ) -> None:
         from app.core.database import AsyncSessionLocal
 
@@ -1051,7 +1210,9 @@ class EmailService:
                     await asyncio.sleep(delay_seconds)
                 async with AsyncSessionLocal() as bg_db:
                     bg_service = EmailService(bg_db)
-                    await bg_service.execute_broadcast_campaign(campaign_id, emails, hospital_id)
+                    await bg_service.execute_broadcast_campaign(
+                        campaign_id, emails, hospital_id, language=language
+                    )
             except Exception as exc:
                 logger.error(
                     "Background broadcast runner failed for campaign %s: %s",
@@ -1069,6 +1230,7 @@ class EmailService:
         campaign_id: int,
         emails: list[str],
         hospital_id: int | None,
+        language: str | None = None,
     ) -> None:
         campaign = await self.repo.get_campaign(campaign_id, hospital_id)
         if not campaign:
@@ -1091,12 +1253,30 @@ class EmailService:
         tpl: EmailTemplate | None = None
         if campaign.template_id:
             tpl = await self.repo.get_template_by_id(campaign.template_id, hospital_id)
+            if tpl and language:
+                tpl = await self._localize_template_copy(tpl, language)
 
         hospital_name = "NexaCare HMS"
         if hospital_id:
             hosp = await self.repo.get_hospital(hospital_id)
             if hosp and hosp.name:
                 hospital_name = hosp.name
+
+        direct_subject = campaign.campaign_name
+        direct_html = campaign.message_content or f"<p>{campaign.campaign_name}</p>"
+        if not tpl and language:
+            target_lang = normalize_email_language(language) or "en"
+            if needs_translation(
+                text_sample=f"{direct_subject}\n{direct_html}",
+                source_language=None,
+                target_language=target_lang,
+            ):
+                direct_subject, direct_html, _ = await translate_email_content(
+                    subject=direct_subject,
+                    body_html=direct_html,
+                    body_text=None,
+                    target_language=target_lang,
+                )
 
         sent_count = 0
         failed_count = 0
@@ -1119,8 +1299,8 @@ class EmailService:
                     )
                     msg_type = EmailMessageType.TEMPLATE
                 else:
-                    subject = campaign.campaign_name
-                    body_html = campaign.message_content or f"<p>{campaign.campaign_name}</p>"
+                    subject = direct_subject
+                    body_html = direct_html
                     body_text = None
                     msg_type = EmailMessageType.HTML
 

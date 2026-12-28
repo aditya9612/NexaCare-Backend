@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from pydantic import EmailStr, Field, field_validator, model_validator
-from app.schemas.common_schema import BaseSchema
+from app.schemas.common_schema import BaseSchema, PaginatedResponse
 from app.schemas.auth_schema import GenderOption
 from app.utils.common_validators import validate_full_name as common_validate_full_name
 from app.utils.phone_utils import validate_phone_field
@@ -77,11 +77,19 @@ class UserResponse(BaseSchema):
     role_id: int
     role_name: str | None = None
     hospital_id: int | None = None
+    hospital_name: str | None = None
     profile_image: str | None
     gender: str | None
     date_of_birth: date | None
     is_active: bool
+    status: str | None = None
     is_verified: bool
     last_login: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class HospitalAdminListWithCountsResponse(PaginatedResponse[UserResponse]):
+    total_admins: int
+    active_admins: int
+    inactive_admins: int

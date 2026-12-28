@@ -406,6 +406,7 @@ class PatientRepository:
             func.lower(Patient.first_name).like(pattern),
             func.lower(Patient.last_name).like(pattern),
             func.lower(Patient.patient_code).like(pattern),
+            func.lower(func.coalesce(Patient.patient_no, "")).like(pattern),
             func.lower(func.coalesce(Patient.barcode_number, "")).like(pattern),
             func.lower(cast(Patient.phone, String)).like(pattern),
             func.lower(cast(Patient.email, String)).like(pattern),

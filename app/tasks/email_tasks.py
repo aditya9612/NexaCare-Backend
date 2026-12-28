@@ -19,8 +19,9 @@ def send_batch_email_reminders_task(
     hospital_id: int | None,
     patient_ids: list[int],
     custom_notes: str | None = None,
+    language: str = "en",
 ):
-    run_celery_async(_send_batch_reminders(batch_id, hospital_id, patient_ids, custom_notes))
+    run_celery_async(_send_batch_reminders(batch_id, hospital_id, patient_ids, custom_notes, language))
 
 
 async def _send_batch_reminders(
@@ -28,6 +29,7 @@ async def _send_batch_reminders(
     hospital_id: int | None,
     patient_ids: list[int],
     custom_notes: str | None,
+    language: str = "en",
 ) -> None:
     from app.services.email_service import EmailService
 
@@ -51,6 +53,7 @@ async def _send_batch_reminders(
                     hospital_id=hospital_id,
                     patient_id=pid,
                     custom_notes=custom_notes,
+                    language=language,
                 )
                 results.append(res)
                 if res.status == "SENT":
@@ -83,7 +86,7 @@ def send_batch_template_task(
     hospital_id: int | None,
     patient_ids: list[int],
     template_name: str | None = None,
-    language: str = "en",
+    language: str | None = None,
     variables: dict[str, Any] | None = None,
     template_id: int | None = None,
 ):
@@ -105,7 +108,7 @@ async def _send_batch_template(
     hospital_id: int | None,
     patient_ids: list[int],
     template_name: str | None,
-    language: str,
+    language: str | None,
     variables: dict[str, Any],
     template_id: int | None = None,
 ) -> None:
@@ -172,10 +175,22 @@ def send_batch_media_task(
     hospital_id: int | None,
     patient_ids: list[int],
     message_type: str,
-    media_url: str,
-    caption: str | None,
+    file_path: str | None = None,
+    caption: str | None = None,
+    media_url: str | None = None,
+    language: str = "en",
 ):
-    run_celery_async(_send_batch_media(batch_id, hospital_id, patient_ids, message_type, media_url, caption))
+    run_celery_async(
+        _send_batch_media(
+            batch_id,
+            hospital_id,
+            patient_ids,
+            message_type,
+            file_path or media_url or "",
+            caption,
+            language,
+        )
+    )
 
 
 async def _send_batch_media(
@@ -183,8 +198,9 @@ async def _send_batch_media(
     hospital_id: int | None,
     patient_ids: list[int],
     message_type: str,
-    media_url: str,
+    file_path: str,
     caption: str | None,
+    language: str = "en",
 ) -> None:
     from app.services.email_service import EmailService
 
@@ -209,8 +225,9 @@ async def _send_batch_media(
                     hospital_id=hospital_id,
                     patient_id=pid,
                     message_type=msg_type_enum,
-                    media_url=media_url,
+                    file_path=file_path,
                     caption=caption,
+                    language=language,
                 )
                 results.append(res)
                 if res.status == "SENT":
@@ -237,17 +254,28 @@ async def _send_batch_media(
 
 
 @celery_app.task(name="app.tasks.email_tasks.broadcast_email_campaign_task", bind=True, max_retries=2)
-def broadcast_email_campaign_task(self, campaign_id: int, emails: list[str], hospital_id: int | None):
-    run_celery_async(_broadcast(campaign_id, emails, hospital_id))
+def broadcast_email_campaign_task(
+    self,
+    campaign_id: int,
+    emails: list[str],
+    hospital_id: int | None,
+    language: str | None = None,
+):
+    run_celery_async(_broadcast(campaign_id, emails, hospital_id, language))
 
 
-async def _broadcast(campaign_id: int, emails: list[str], hospital_id: int | None) -> None:
+async def _broadcast(
+    campaign_id: int,
+    emails: list[str],
+    hospital_id: int | None,
+    language: str | None = None,
+) -> None:
     from app.services.email_service import EmailService
 
     async with AsyncSessionLocal() as db:
         try:
             service = EmailService(db)
-            await service.execute_broadcast_campaign(campaign_id, emails, hospital_id)
+            await service.execute_broadcast_campaign(campaign_id, emails, hospital_id, language=language)
         except Exception as exc:
             await db.rollback()
             logger.error("Async broadcast failed for campaign %s: %s", campaign_id, exc, exc_info=True)

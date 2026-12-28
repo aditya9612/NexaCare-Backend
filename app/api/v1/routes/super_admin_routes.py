@@ -1,11 +1,23 @@
-from fastapi import APIRouter, Depends, status, File, UploadFile
+from typing import Literal
+from fastapi import APIRouter, Depends, Query, status, File, UploadFile
 from app.core.dependencies import CurrentUser, DbSession, bearer_scheme
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.models.hospital_model import Hospital
 from app.core.constants import UserRole
 from app.schemas.common_schema import APIResponse, MessageResponse
-from app.schemas.hospital_schema import HospitalCreate, HospitalUpdate, HospitalResponse, HospitalStatsResponse
-from app.schemas.user_schema import UserCreate, UserUpdate, UserResponse
+from app.schemas.hospital_schema import (
+    HospitalCreate,
+    HospitalListWithCountsResponse,
+    HospitalUpdate,
+    HospitalResponse,
+    HospitalStatsResponse,
+)
+from app.schemas.user_schema import (
+    HospitalAdminListWithCountsResponse,
+    UserCreate,
+    UserUpdate,
+    UserResponse,
+)
 from app.services.hospital_service import HospitalService
 from app.models.user_model import User
 from app.schemas.super_admin_schema import (
@@ -60,13 +72,19 @@ async def create_hospital(
     hospital = await HospitalService(db).create_hospital(data, current_user.id)
     return APIResponse(message="Hospital created successfully", data=hospital)
 
-@router.get("/hospitals", response_model=APIResponse[list[HospitalResponse]])
+@router.get("/hospitals", response_model=APIResponse[HospitalListWithCountsResponse])
 async def list_hospitals(
     db: DbSession,
     current_user: CurrentUser,
+    page: int = Query(1, ge=1),
+    size: int = Query(100, ge=1, le=500),
+    search: str | None = Query(None, description="Search hospitals by name, email, phone, address, or website"),
+    is_active: bool | None = Query(None, description="Optional filter by active/inactive status"),
 ):
-    hospitals = await HospitalService(db).list_hospitals()
-    return APIResponse(message="Hospitals retrieved successfully", data=hospitals)
+    result = await HospitalService(db).list_hospitals_with_counts(
+        page=page, size=size, search=search, is_active=is_active
+    )
+    return APIResponse(message="Hospitals retrieved successfully", data=result)
 
 @router.get("/hospitals/{id}", response_model=APIResponse[HospitalResponse])
 async def get_hospital(
@@ -163,13 +181,21 @@ async def create_hospital_admin(
     admin = await HospitalService(db).create_hospital_admin(data, current_user.id)
     return APIResponse(message="Hospital Admin created successfully", data=admin)
 
-@router.get("/hospital-admins", response_model=APIResponse[list[UserResponse]])
+@router.get("/hospital-admins", response_model=APIResponse[HospitalAdminListWithCountsResponse])
 async def list_hospital_admins(
     db: DbSession,
-    current_user: User = Depends(require_super_admin)
+    page: int = Query(1, ge=1),
+    size: int = Query(100, ge=1, le=500),
+    search: str | None = Query(None, description="Search by hospital name or admin name"),
+    status: Literal["active", "inactive"] | None = Query(
+        None, description="Filter by status: active or inactive"
+    ),
+    current_user: User = Depends(require_super_admin),
 ):
-    admins = await HospitalService(db).list_hospital_admins()
-    return APIResponse(message="Hospital Admins retrieved successfully", data=admins)
+    result = await HospitalService(db).list_hospital_admins_with_counts(
+        page=page, size=size, search=search, status=status
+    )
+    return APIResponse(message="Hospital Admins retrieved successfully", data=result)
 
 @router.put("/hospital-admins/{id}", response_model=APIResponse[UserResponse])
 async def update_hospital_admin(

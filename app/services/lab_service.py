@@ -2276,9 +2276,15 @@ class LabService:
 
     @staticmethod
     def _report_pdf_needs_regeneration(report: LabReport, candidate_path: str | None) -> bool:
-        if not candidate_path or not (report.report_path or "").endswith(".pdf"):
+        if not candidate_path or not (report.report_path or "").lower().endswith(".pdf"):
             return True
-        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
+        if not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) < 5:
+            return True
+        try:
+            with open(candidate_path, "rb") as f:
+                if f.read(5) != b"%PDF-":
+                    return True
+        except OSError:
             return True
         pdf_mtime = os.path.getmtime(candidate_path)
         template_path = os.path.join("app", "templates", "report_template.html")

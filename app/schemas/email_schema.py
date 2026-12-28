@@ -10,6 +10,7 @@ from app.core.constants import (
     EmailSourceType,
 )
 from app.schemas.common_schema import BaseSchema
+from app.utils.email_language import normalize_email_language, validate_supported_email_language
 from app.utils.pagination import PaginatedResult
 
 T = TypeVar("T")
@@ -23,7 +24,12 @@ class CreateEmailTemplateRequest(BaseModel):
     subject: str = Field(..., min_length=1, max_length=255, description="Email subject (supports {variable} placeholders)")
     body_html: str = Field(..., min_length=1, description="HTML body (supports {variable} placeholders)")
     body_text: str | None = Field(default=None, description="Optional plain text body")
-    language: str = Field(default="en", min_length=2, max_length=20, description="Language code")
+    language: str = Field(
+        default="en",
+        min_length=2,
+        max_length=20,
+        description="Language: English ('en'), Hindi ('hi'), or Marathi ('mr')",
+    )
     variables: list[str] | None = Field(default=None, description="Optional list of custom placeholder names")
     category: str | None = Field(default=None, max_length=50, description="Optional template category")
     is_active: bool = Field(default=True, description="Whether template is active")
@@ -34,6 +40,8 @@ class CreateEmailTemplateRequest(BaseModel):
         cleaned = v.strip()
         if not cleaned:
             raise ValueError(f"{info.field_name} cannot be blank")
+        if info.field_name == "language":
+            return validate_supported_email_language(cleaned) or "en"
         return cleaned
 
     @field_validator("body_text", "category")
@@ -70,8 +78,16 @@ class SendTemplateEmailRequest(BaseModel):
         default=None,
         description="Name or code of template (optional if template_id is provided)",
     )
-    language: str = Field(default="en", description="Language code")
+    language: str | None = Field(
+        default=None,
+        description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr'). Email is translated dynamically at send time into the selected language.",
+    )
     variables: dict[str, Any] = Field(default_factory=dict, description="Custom template variables")
+
+    @field_validator("language")
+    @classmethod
+    def clean_template_send_language(cls, v: str | None) -> str | None:
+        return validate_supported_email_language(v)
 
     @model_validator(mode="after")
     def validate_template_selector(self) -> "SendTemplateEmailRequest":
@@ -86,14 +102,32 @@ class SendTemplateEmailRequest(BaseModel):
 class SendMediaEmailRequest(BaseModel):
     patient_ids: list[int] = Field(..., min_items=1, description="List of patient IDs")
     message_type: EmailMessageType = Field(default=EmailMessageType.PDF, description="PDF, IMAGE, ATTACHMENT")
-    media_url: str = Field(..., description="Public or accessible URL of the file/media")
+    file_path: str = Field(..., min_length=1, description="Saved path of the uploaded media file")
     caption: str | None = Field(None, description="Optional caption / message text")
+    language: str | None = Field(
+        default="en",
+        description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr')",
+    )
+
+    @field_validator("language")
+    @classmethod
+    def clean_media_language(cls, v: str | None) -> str | None:
+        return validate_supported_email_language(v) or "en"
 
 
 class SendEmailReminderRequest(BaseModel):
     patient_ids: list[int] = Field(..., min_items=1, description="List of patient IDs")
     custom_notes: str | None = Field(None, description="Optional notes to include in reminder")
     force_async: bool = Field(default=False, description="Force background processing via Celery")
+    language: str | None = Field(
+        default="en",
+        description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr')",
+    )
+
+    @field_validator("language")
+    @classmethod
+    def clean_reminder_language(cls, v: str | None) -> str | None:
+        return validate_supported_email_language(v) or "en"
 
 
 class SendDirectEmailRequest(BaseModel):
@@ -101,17 +135,35 @@ class SendDirectEmailRequest(BaseModel):
     subject: str = Field(..., min_length=1, description="Email subject")
     body_html: str = Field(..., min_length=1, description="HTML email body")
     body_text: str | None = Field(None, description="Plain text fallback")
+    language: str | None = Field(
+        default="en",
+        description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr')",
+    )
+
+    @field_validator("language")
+    @classmethod
+    def clean_direct_language(cls, v: str | None) -> str | None:
+        return validate_supported_email_language(v) or "en"
 
 
 class BroadcastEmailRequest(BaseModel):
     campaign_name: str = Field(..., min_length=1, description="Name of the broadcast campaign")
     message_content: str | None = Field(None, description="Direct broadcast HTML/text content")
     template_name: str | None = Field(None, description="Optional template name to use")
+    language: str | None = Field(
+        default=None,
+        description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr')",
+    )
     emails: list[EmailStr] = Field(..., min_items=1, description="List of recipient email addresses")
     scheduled_at: datetime | None = Field(
         None,
         description="Optional scheduled datetime (ISO 8601; naive datetimes are interpreted in Asia/Kolkata IST)",
     )
+
+    @field_validator("language")
+    @classmethod
+    def clean_broadcast_language(cls, v: str | None) -> str | None:
+        return validate_supported_email_language(v)
 
 
 # --- Result / Response Schemas ---

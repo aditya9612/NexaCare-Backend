@@ -1,5 +1,8 @@
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import json
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+
+from app.utils.file_upload import EMAIL_MEDIA_ALLOWED_EXTENSIONS, save_upload
 
 from app.core.constants import (
     EmailCampaignStatus,
@@ -71,19 +74,93 @@ async def send_template_email(
     return APIResponse(message=batch_response.message, data=batch_response)
 
 
+def _parse_patient_ids_form(raw_values: list[str]) -> list[int]:
+    """Parse patient_ids sent via multipart form (repeated fields, comma-separated, or JSON list)."""
+    parsed_ids: list[int] = []
+    for raw in raw_values:
+        text = str(raw).strip()
+        if not text:
+            continue
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                decoded = json.loads(text)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid patient_ids format",
+                ) from exc
+            if not isinstance(decoded, list):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="patient_ids must be a list of positive integers",
+                )
+            items = [str(item).strip() for item in decoded]
+        else:
+            items = [part.strip() for part in text.split(",") if part.strip()]
+
+        for item in items:
+            try:
+                pid = int(item)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Invalid patient_id '{item}'; must be a positive integer",
+                ) from exc
+            if pid <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Invalid patient_id '{pid}'; must be greater than 0",
+                )
+            parsed_ids.append(pid)
+
+    if not parsed_ids:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one valid patient_id is required",
+        )
+    return parsed_ids
+
+
 @router.post("/send-media", response_model=APIResponse[EmailBatchResponse], status_code=status.HTTP_200_OK)
 async def send_media_email(
-    data: SendMediaEmailRequest,
     db: DbSession,
     current_user: CurrentUser,
+    file: UploadFile = File(..., description="Media file to upload directly (PDF, Image, DOC, etc.)"),
+    patient_ids: list[str] = Form(..., description="List of patient IDs (repeat field or comma-separated e.g. 1,2)"),
+    message_type: EmailMessageType = Form(default=EmailMessageType.PDF, description="PDF, IMAGE, ATTACHMENT"),
+    caption: str | None = Form(None, description="Optional caption / message text"),
+    language: str = Form(default="en", description="Target language: English ('en'), Hindi ('hi'), or Marathi ('mr')"),
+    hospital_id: TenantHospitalId = None,
     _: User = Depends(require_permission("email", "create")),
 ):
     """
-    Send media/document attachments or download links to multiple patients.
+    Upload a media/document file directly and send it as an email attachment to multiple patients.
     """
-    hospital_id = current_user.hospital_id
+    from pydantic import ValidationError as PydanticValidationError
+
+    parsed_patient_ids = _parse_patient_ids_form(patient_ids)
+    saved_file_path = await save_upload(
+        file,
+        subfolder="email_media",
+        allowed_extensions=EMAIL_MEDIA_ALLOWED_EXTENSIONS,
+        preserve_filename=True,
+        reject_empty=True,
+    )
+    try:
+        request_data = SendMediaEmailRequest(
+            patient_ids=parsed_patient_ids,
+            message_type=message_type,
+            file_path=saved_file_path,
+            caption=caption,
+            language=language,
+        )
+    except PydanticValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.errors(),
+        ) from exc
     service = EmailService(db)
-    batch_response = await service.send_media(hospital_id=hospital_id, request=data)
+    batch_response = await service.send_media(hospital_id=hospital_id, request=request_data)
     return APIResponse(message=batch_response.message, data=batch_response)
 
 

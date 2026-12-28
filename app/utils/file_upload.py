@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -8,19 +9,35 @@ from fastapi import HTTPException, UploadFile, status
 from app.core.config import settings
 
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".doc", ".docx"}
+EMAIL_MEDIA_ALLOWED_EXTENSIONS = ALLOWED_EXTENSIONS | {".gif", ".bmp", ".txt", ".csv", ".xls", ".xlsx"}
 
 
-async def save_upload(file: UploadFile, subfolder: str) -> str:
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
+async def save_upload(
+    file: UploadFile,
+    subfolder: str,
+    *,
+    allowed_extensions: set[str] | None = None,
+    preserve_filename: bool = False,
+    reject_empty: bool = False,
+) -> str:
+    raw_name = Path(file.filename or "").name
+    ext = Path(raw_name).suffix.lower()
+    allowed = allowed_extensions if allowed_extensions is not None else ALLOWED_EXTENSIONS
+    if ext not in allowed:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File type not allowed")
 
     upload_dir = Path(settings.UPLOAD_DIR) / subfolder
     upload_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{uuid.uuid4().hex}{ext}"
+    if preserve_filename and raw_name:
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).stem).strip("._")[:80] or "attachment"
+        filename = f"{uuid.uuid4().hex[:10]}_{safe_stem}{ext}"
+    else:
+        filename = f"{uuid.uuid4().hex}{ext}"
     filepath = upload_dir / filename
 
     content = await file.read()
+    if reject_empty and len(content) == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file cannot be empty")
     max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
     if len(content) > max_bytes:
         raise HTTPException(

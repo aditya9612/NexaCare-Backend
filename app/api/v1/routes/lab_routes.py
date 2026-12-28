@@ -601,8 +601,8 @@ async def download_lab_report(
     current_user: CurrentUser,
     _: User = Depends(require_permission("lab", "export")),
 ):
-    from fastapi import HTTPException
-    from app.core.exceptions import ForbiddenException, NotFoundException
+    from fastapi import HTTPException, status
+    from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
     from app.core.logger import logger
     import os
 
@@ -623,7 +623,7 @@ async def download_lab_report(
             current_user,
             action="download",
         )
-    except (NotFoundException, ForbiddenException, HTTPException):
+    except (NotFoundException, ForbiddenException, BadRequestException, HTTPException):
         raise
     except Exception as exc:
         logger.error("Failed to prepare lab report PDF for report_id=%s: %s", report_id, exc)
@@ -635,9 +635,9 @@ async def download_lab_report(
     if not disk_path or not os.path.exists(disk_path):
         raise NotFoundException("Report PDF file not found")
     if not _is_valid_pdf_file(disk_path):
-        logger.error("Refusing to serve invalid PDF file for report_id=%s (path=%s)", report_id, disk_path)
+        logger.warning("Refusing to serve invalid PDF file for report_id=%s (path=%s)", report_id, disk_path)
         raise HTTPException(
-            status_code=500,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Lab report PDF file is invalid or corrupted.",
         )
 

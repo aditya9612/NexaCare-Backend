@@ -56,7 +56,7 @@
 
         .header-logo-cell {
             border: none;
-            border-right: 1px solid #cbd5e1;
+            border-right: 1.5px solid #2563eb;
             padding: 0 12px 0 0;
             vertical-align: middle;
             width: 1px;
@@ -111,6 +111,12 @@
             text-align: right;
             padding: 0;
             border: none;
+        }
+
+        .doc-header-title {
+            font-size: 11pt;
+            font-weight: bold;
+            color: #111111;
         }
 
     /* Final Instructions & Signatures (flowing continuously after Advice/Treatment) */
@@ -180,6 +186,34 @@
         color: #111111;
         page-break-before: avoid;
         break-before: avoid;
+    }
+
+    /* Footer */
+    .footer {
+        margin-top: 16px;
+        border-top: 1.5pt solid #2563eb;
+        padding-top: 8px;
+        text-align: center;
+        font-size: 7.7pt;
+        line-height: 1.35;
+        color: #111111;
+        background-color: #ffffff;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    .footer-thankyou {
+        font-weight: bold;
+        color: #111111;
+        font-size: 7.7pt;
+    }
+
+    .footer-disclaimer {
+        font-size: 7.7pt;
+        font-weight: normal;
+        font-style: italic;
+        color: #000000;
+        margin-top: 2px;
     }
 
         .rh-nabh-cell {
@@ -298,7 +332,6 @@
             background-color: #ffffff;
             border-radius: 5px;
             overflow: hidden;
-            padding: 6px 10px;
             margin-bottom: 6px;
             page-break-inside: avoid;
             break-inside: avoid;
@@ -308,56 +341,51 @@
             width: 100%;
             border-collapse: collapse;
             table-layout: fixed;
-            font-size: 9.5pt;
-            line-height: 1.3;
-            color: #111111;
-        }
-
-        .rh-pat-main {
-            vertical-align: top;
-            padding: 0 10px 0 0;
-            border-right: 1px solid #94a3b8;
-            overflow-wrap: break-word;
-            word-wrap: break-word;
-        }
-
-        .rh-pat-mid-table {
-            width: 100%;
-            border-collapse: collapse;
-            table-layout: fixed;
             font-size: 9pt;
-            line-height: 1.32;
+            line-height: 1.35;
+            color: #111111;
+            background-color: #ffffff;
         }
 
-        .rh-pat-mid-table td {
-            padding: 3px 6px 3px 0;
-            vertical-align: middle;
-            overflow-wrap: break-word;
-            word-wrap: break-word;
+        .info-box-head {
+            background-color: #ffffff;
+            color: #111111;
+            font-size: 8.5pt;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 0.25px;
+            padding: 4px 9px;
+            border-bottom: 1px solid #cbd5e1;
+            text-align: left;
         }
 
-        .rh-pat-row td {
-            border-bottom: 1px solid #e2e8f0;
+        .info-box-head-left {
+            border-right: 1px solid #94a3b8;
         }
 
-        .rh-pat-col-right {
-            padding: 3px 0 3px 8px !important;
-            border-left: 1px solid #cbd5e1;
-        }
-
-        .rh-pat-age-col {
-            padding: 3px 0 3px 8px !important;
-        }
-
-        .rh-pat-consult-cell {
-            padding: 3.5px 0 1px 0 !important;
-        }
-
-        .rh-pat-right {
+        .info-col-left {
             vertical-align: top;
-            padding: 0 0 0 10px;
-            overflow-wrap: break-word;
-            word-wrap: break-word;
+            padding: 6px 9px;
+            border: none;
+            border-right: 1px solid #94a3b8;
+            background-color: #ffffff;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+
+        .info-col-right {
+            vertical-align: top;
+            padding: 6px 9px;
+            border: none;
+            background-color: #ffffff;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+
+        .info-row-gap,
+        .info-col-left > div + div,
+        .info-col-right > div + div {
+            margin-top: 2px;
         }
 
         .rh-consult-line {
@@ -817,94 +845,73 @@
             </table>
         </div>
 
-        <!-- C. Single Bordered Rectangular Patient Information Block -->
+        <!-- C. Single Bordered Rectangular Patient & Discharge Information Block -->
         <div class="rh-patient-box">
             <table class="rh-patient-grid">
                 <colgroup>
-                    <col style="width: 60%;" />
-                    <col style="width: 40%;" />
+                    <col style="width: 52%;" />
+                    <col style="width: 48%;" />
                 </colgroup>
-                <tr>
-                    <td class="rh-pat-main">
-                        <table class="rh-pat-mid-table">
-                            <colgroup>
-                                <col style="width: 50%;" />
-                                <col style="width: 50%;" />
-                            </colgroup>
+                <thead>
+                    <tr>
+                        <th class="info-box-head info-box-head-left" style="width: 52%;">Patient Information</th>
+                        <th class="info-box-head" style="width: 48%;">Discharge Information</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td class="info-col-left" style="width: 52%;">
                             {% if _ok(data.patient.name) or _ok(data.patient.age_str) or _ok(data.patient.gender) %}
-                            <tr class="rh-pat-row">
-                                <td>
-                                    {% if _ok(data.patient.name) %}<strong>Patient :</strong> <strong
-                                        style="text-transform: uppercase;">{{ data.patient.name }}</strong>{% endif %}
-                                </td>
-                                <td class="rh-pat-age-col">
-                                    {%- if _ok(data.patient.age_str) or _ok(data.patient.gender) -%}{{
-                                    data.patient.age_str if _ok(data.patient.age_str) else '' }}{% if
-                                    _ok(data.patient.age_str) and _ok(data.patient.gender) %}, {% endif %}{{
-                                    data.patient.gender if _ok(data.patient.gender) else '' }}{%- endif -%}
-                                </td>
-                            </tr>
+                            <div>
+                                {%- if _ok(data.patient.name) -%}<strong>Patient :</strong> <strong style="text-transform: uppercase;">{{ data.patient.name }}</strong>{%- endif -%}
+                                {%- if _ok(data.patient.age_str) or _ok(data.patient.gender) -%}{%- if _ok(data.patient.name) %} &nbsp;|&nbsp; {% endif -%}{{ data.patient.age_str if _ok(data.patient.age_str) else '' }}{% if _ok(data.patient.age_str) and _ok(data.patient.gender) %}, {% endif %}{{ data.patient.gender if _ok(data.patient.gender) else '' }}{%- endif -%}
+                            </div>
                             {% endif %}
-                            {% if _ok(data.appointment.admission_number) or _ok(data.patient.code) %}
-                            <tr class="rh-pat-row">
-                                <td>{% if _ok(data.appointment.admission_number) %}<strong>Reg.No. :</strong> {{
-                                    data.appointment.admission_number }}{% endif %}</td>
-                                <td class="rh-pat-col-right">{% if _ok(data.patient.code) %}<strong>UHID :</strong> {{
-                                    data.patient.code }}{% endif %}</td>
-                            </tr>
+                            {% if _ok(data.appointment.admission_number) %}
+                            <div class="info-row-gap"><strong>Reg.No. :</strong> {{ data.appointment.admission_number }}</div>
                             {% endif %}
-                            {% if _ok(data.discharge.admission_date_str) or _ok(data.discharge.discharge_date_str) %}
-                            <tr class="rh-pat-row">
-                                <td>{% if _ok(data.discharge.admission_date_str) %}<strong>Adm. Date :</strong> {{
-                                    data.discharge.admission_date_str }}{% endif %}</td>
-                                <td class="rh-pat-col-right">{% if _ok(data.discharge.discharge_date_str) %}<strong>Dis.
-                                        Date :</strong> {{ data.discharge.discharge_date_str }}{% endif %}</td>
-                            </tr>
+                            {% if _ok(data.discharge.admission_date_str) %}
+                            <div class="info-row-gap"><strong>Adm. Date :</strong> {{ data.discharge.admission_date_str }}</div>
                             {% endif %}
-                            {% if _ok(data.bed.name) or _ok(data.patient.insurance_provider) %}
-                            <tr class="rh-pat-row">
-                                <td>{% if _ok(data.bed.name) %}<strong>Bed No. :</strong> {{ data.bed.name }}{% if
-                                    _ok(data.bed.room_name) %} ({{ data.bed.room_name }}){% endif %}{% endif %}</td>
-                                <td class="rh-pat-col-right">{% if _ok(data.patient.insurance_provider)
-                                    %}<strong>Category :</strong> {{ data.patient.insurance_provider }}{% endif %}</td>
-                            </tr>
+                            {% if _ok(data.bed.name) %}
+                            <div class="info-row-gap"><strong>Bed No. :</strong> {{ data.bed.name }}{% if _ok(data.bed.room_name) %} ({{ data.bed.room_name }}){% endif %}</div>
                             {% endif %}
                             {% if _ok(data.appointment.consultation_date) or _ok(data.appointment.consultation_time) %}
-                            <tr>
-                                <td colspan="2" class="rh-pat-consult-cell">
-                                    <strong>Consult Date / Time :</strong>
-                                    {%- if _ok(data.appointment.consultation_date) %} {{
-                                    data.appointment.consultation_date }}{% endif -%}
-                                    {%- if _ok(data.appointment.consultation_time) %}{% if
-                                    _ok(data.appointment.consultation_date) %} | {% else %} {% endif %}{{
-                                    data.appointment.consultation_time }}{% endif -%}
-                                </td>
-                            </tr>
+                            <div class="info-row-gap">
+                                <strong>Consult Date / Time :</strong>
+                                {%- if _ok(data.appointment.consultation_date) %} {{ data.appointment.consultation_date }}{% endif -%}
+                                {%- if _ok(data.appointment.consultation_time) %}{% if _ok(data.appointment.consultation_date) %} | {% else %} {% endif %}{{ data.appointment.consultation_time }}{% endif -%}
+                            </div>
                             {% endif %}
-                        </table>
-                    </td>
-                    <td class="rh-pat-right">
-                        {% if _ok(data.patient.address) %}
-                        <div><strong>Address :</strong> {{ data.patient.address }}</div>
-                        {% endif %}
-                        {% if _ok(data.patient.phone) %}
-                        <div><strong>Contact :</strong> {{ data.patient.phone }}</div>
-                        {% endif %}
-                        {% if _ok(data.discharge.discharge_category) %}
-                        <div><strong>Discharge Category :</strong> <span style="text-transform: uppercase;">{{
-                                data.discharge.discharge_category }}</span></div>
-                        {% endif %}
-                        {% if _ok(data.generated_at) or _ok(data.discharge.discharge_number) %}
-                        <div class="rh-consult-line">
-                            {%- if _ok(data.generated_at) -%}<strong>Print Date :</strong> {{ data.generated_at }}{%-
-                            endif -%}
-                            {%- if _ok(data.discharge.discharge_number) -%}{%- if _ok(data.generated_at) %}
-                            &nbsp;|&nbsp; {% endif -%}<strong>Dis. No. :</strong> {{ data.discharge.discharge_number
-                            }}{%- endif -%}
-                        </div>
-                        {% endif %}
-                    </td>
-                </tr>
+                        </td>
+                        <td class="info-col-right" style="width: 48%;">
+                            {% if _ok(data.discharge.discharge_category) %}
+                            <div><strong>Discharge Category :</strong> <span style="text-transform: uppercase;">{{ data.discharge.discharge_category }}</span></div>
+                            {% endif %}
+                            {% if _ok(data.patient.code) %}
+                            <div class="info-row-gap"><strong>UHID :</strong> {{ data.patient.code }}</div>
+                            {% endif %}
+                            {% if _ok(data.generated_at) %}
+                            <div class="info-row-gap"><strong>Print Date :</strong> {{ data.generated_at }}</div>
+                            {% endif %}
+                            {% if _ok(data.discharge.discharge_date_str) %}
+                            <div class="info-row-gap"><strong>Dis. Date :</strong> {{ data.discharge.discharge_date_str }}</div>
+                            {% endif %}
+                            {% if _ok(data.discharge.discharge_number) %}
+                            <div class="info-row-gap"><strong>Dis. No. :</strong> {{ data.discharge.discharge_number }}</div>
+                            {% endif %}
+                            {% if _ok(data.patient.insurance_provider) %}
+                            <div class="info-row-gap"><strong>Category :</strong> {{ data.patient.insurance_provider }}</div>
+                            {% endif %}
+                            {% if _ok(data.patient.address) %}
+                            <div class="info-row-gap"><strong>Address :</strong> {{ data.patient.address }}</div>
+                            {% endif %}
+                            {% if _ok(data.patient.phone) %}
+                            <div class="info-row-gap"><strong>Contact :</strong> {{ data.patient.phone }}</div>
+                            {% endif %}
+                        </td>
+                    </tr>
+                </tbody>
             </table>
         </div>
 
@@ -1436,6 +1443,12 @@
 
             <div class="card-carry-footer">PLEASE CARRY THIS CARD FOR EVERY HOSPITAL VISIT</div>
         </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+        <div class="footer-thankyou">Thank you for choosing {{ data.hospital.name if _ok(data.hospital.name) else 'our hospital' }}! Wish you good health!</div>
+        <div class="footer-disclaimer">This is a computer-generated invoice and does not require a physical signature.</div>
     </div>
 
 </body>

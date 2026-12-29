@@ -2285,7 +2285,7 @@ class DischargeService:
             if months < 0:
                 years -= 1
                 months += 12
-            age_str = f"{max(years, 0)}.{months}.{days}"
+            age_str = f"{max(years, 0)} Yrs"
 
         def _to_naive_utc(dt_val):
             if dt_val is None:

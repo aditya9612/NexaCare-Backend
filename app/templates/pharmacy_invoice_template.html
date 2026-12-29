@@ -10,13 +10,19 @@
       margin: 8mm 10mm 10mm 10mm;
     }
 
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
     body {
       font-family: 'DejaVuSans', 'NotoSansDevanagari', 'Helvetica Neue', Helvetica, Arial, sans-serif;
       font-size: 10pt;
       line-height: 1.38;
       color: #1e293b;
       margin: 0;
-      padding: 0;
+      padding: 0 1mm;
     }
 
     /* Header Section */
@@ -63,7 +69,7 @@
     }
 
     .brand-title {
-      font-size: 14pt;
+      font-size: 12.5pt;
       font-weight: bold;
       color: #111111;
       line-height: 1.15;
@@ -111,9 +117,9 @@
 
     .invoice-title {
       display: block;
-      font-size: 12.5pt;
+      font-size: 11pt;
       font-weight: bold;
-      color: #1e293b;
+      color: #111111;
       line-height: 1.15;
       letter-spacing: 0.5px;
       white-space: nowrap;
@@ -121,8 +127,9 @@
 
     .invoice-copy-sub {
       display: block;
-      font-size: 8.5pt;
-      color: #64748b;
+      font-size: 7.3pt;
+      font-weight: 600;
+      color: #000000;
       line-height: 1.2;
       margin-top: 1px;
       white-space: nowrap;
@@ -130,8 +137,9 @@
 
     .invoice-generated-at {
       display: block;
-      font-size: 7.5pt;
-      color: #64748b;
+      font-size: 7.3pt;
+      font-weight: 600;
+      color: #000000;
       line-height: 1.2;
       margin-top: 2px;
       white-space: nowrap;
@@ -161,7 +169,7 @@
     .info-box-head {
       background-color: #ffffff;
       color: #111111;
-      font-size: 8.2pt;
+      font-size: 8.8pt;
       font-weight: bold;
       text-transform: uppercase;
       letter-spacing: 0.25px;
@@ -195,13 +203,17 @@
       word-break: break-word;
     }
 
+    .patient-info-col {
+      font-size: 8.6pt;
+    }
+
     .info-row-gap {
       margin-top: 2px;
     }
 
     .doc-name {
       font-weight: bold;
-      font-size: 9.5pt;
+      font-size: 8.8pt;
       color: #111111;
     }
 
@@ -210,7 +222,8 @@
     }
 
     .status-paid {
-      color: #16a34a;
+      color: #000000;
+      font-weight: 700;
     }
 
     .status-unpaid {
@@ -258,6 +271,11 @@
       line-height: 1.25;
       overflow-wrap: break-word;
       word-wrap: break-word;
+    }
+
+    .td-item-data {
+      color: #000000;
+      font-weight: 600;
     }
 
     /* Billing Invoice Summary Box (exact match to invoice_template.html) */
@@ -358,8 +376,9 @@
       border-top: 1.5pt solid #2563eb;
       padding-top: 8px;
       text-align: center;
-      font-size: 9.5pt;
-      color: #475569;
+      font-size: 7.7pt;
+      line-height: 1.35;
+      color: #111111;
       background-color: #ffffff;
       page-break-inside: avoid;
       break-inside: avoid;
@@ -367,15 +386,16 @@
 
     .footer-thankyou {
       font-weight: bold;
-      color: #1e293b;
-      font-size: 10pt;
-      margin-bottom: 3px;
+      color: #111111;
+      font-size: 7.7pt;
     }
 
     .footer-disclaimer {
+      font-size: 7.7pt;
+      font-weight: normal;
       font-style: italic;
-      color: #64748b;
-      margin-bottom: 3px;
+      color: #000000;
+      margin-top: 2px;
     }
   </style>
 </head>
@@ -412,7 +432,7 @@
         <table class="rh-right-inner">
           <tr>
             <td class="rh-invoice-meta-cell">
-              <div class="invoice-title">TAX INVOICE</div>
+              <div class="invoice-title">PHARMACY INVOICE</div>
               <div class="invoice-copy-sub">Original for Recipient</div>
               {% if generated_at %}
               <div class="invoice-generated-at">Generated At: {{ generated_at }}</div>
@@ -472,7 +492,7 @@
       </thead>
       <tbody>
         <tr>
-          <td class="info-col-left">
+          <td class="info-col-left patient-info-col">
             <div>
               <strong>Patient :</strong> <strong>{{ patient_name }}</strong>
               {%- if patient_age or patient_gender %} &nbsp; {{ patient_age if patient_age else '' }}{% if patient_age and patient_gender %}, {% endif %}{{ patient_gender if patient_gender else '' }}{% endif -%}
@@ -530,15 +550,15 @@
       <tr>
         <td class="td-item" style="text-align: center;">{{ loop.index }}</td>
         <td class="td-item" style="font-weight: bold;">{{ item.name }}</td>
-        <td class="td-item">{{ item.composition }}</td>
-        <td class="td-item">{{ item.batch_number }}</td>
-        <td class="td-item" style="text-align: center;">{{ item.expiry_date }}</td>
-        <td class="td-item" style="text-align: center;">{{ item.quantity }}</td>
-        <td class="td-item" style="text-align: center;">{{ item.unit }}</td>
-        <td class="td-item" style="text-align: right;">{{ item.mrp }}</td>
-        <td class="td-item" style="text-align: right;">{{ item.discount }}</td>
-        <td class="td-item" style="text-align: center;">{{ item.tax_percent }}</td>
-        <td class="td-item" style="text-align: right;">{{ item.tax_amount }}</td>
+        <td class="td-item td-item-data">{{ item.composition }}</td>
+        <td class="td-item td-item-data">{{ item.batch_number }}</td>
+        <td class="td-item td-item-data" style="text-align: center;">{{ item.expiry_date }}</td>
+        <td class="td-item td-item-data" style="text-align: center;">{{ item.quantity }}</td>
+        <td class="td-item td-item-data" style="text-align: center;">{{ item.unit }}</td>
+        <td class="td-item td-item-data" style="text-align: right;">{{ item.mrp }}</td>
+        <td class="td-item td-item-data" style="text-align: right;">{{ item.discount }}</td>
+        <td class="td-item td-item-data" style="text-align: center;">{{ item.tax_percent }}</td>
+        <td class="td-item td-item-data" style="text-align: right;">{{ item.tax_amount }}</td>
         <td class="td-item" style="text-align: right; font-weight: bold;">{{ item.amount }}</td>
       </tr>
       {% endfor %}

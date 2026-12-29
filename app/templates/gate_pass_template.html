@@ -33,81 +33,93 @@
     .header-table {
         width: 100%;
         border-collapse: collapse;
-        margin-bottom: 10px;
-        border-bottom: 1.5px solid #1e3a8a;
+        border-bottom: 1.5px solid #2563eb;
+        margin-bottom: 8px;
     }
-    .header-table td {
+    .header-left-cell {
+        border: none;
+        padding: 0 10px 8px 0;
         vertical-align: middle;
     }
+    .header-left-inner {
+        border-collapse: collapse;
+        border: none;
+    }
     .header-logo-cell {
-        width: 1px;
-        white-space: nowrap;
-        padding: 0 12px 7px 0;
-        border-right: 1px solid #94a3b8;
+        border: none;
+        border-right: 1.5px solid #2563eb;
+        padding: 0 12px 0 0;
+        vertical-align: middle;
+    }
+    .header-info-cell {
+        border: none;
+        padding: 0 0 0 12px;
+        vertical-align: middle;
+    }
+    .header-info-cell-nologo {
+        border: none;
+        padding: 0;
+        vertical-align: middle;
     }
     .hospital-logo {
         display: block;
-        max-width: 46mm;
-        max-height: 18mm;
-        width: auto;
+        width: 50mm;
+        min-width: 50mm;
+        max-width: 50mm;
+        max-height: none;
         height: auto;
-        object-fit: contain;
-    }
-    .header-hospital-cell {
-        padding: 0 12px 7px 12px;
-        vertical-align: middle;
     }
     .brand-title {
-        font-size: 13.5pt;
+        font-size: 12.5pt;
         font-weight: bold;
         color: #111111;
-        margin-bottom: 2px;
-        line-height: 1.2;
-    }
-    .brand-sub {
-        font-size: 8.2pt;
-        color: #111111;
-        line-height: 1.35;
+        letter-spacing: 0.25px;
+        line-height: 1.18;
     }
     .header-right-cell {
-        width: 195px;
-        text-align: right;
-        padding: 0 0 7px 10px;
-        border-left: 1px solid #94a3b8;
-    }
-    .doc-title-table {
-        width: 100%;
-        border-collapse: collapse;
-    }
-    .doc-title-cell {
         text-align: right;
         vertical-align: middle;
-        padding-right: 8px;
+        border: none;
+        padding: 0 0 6px 0;
+    }
+    .rh-right-inner {
+        margin-left: auto;
+        border-collapse: collapse;
+        border: none;
+    }
+    .rh-meta-cell {
+        vertical-align: middle;
+        text-align: right;
+        padding: 0 0 0 12px;
+        border: none;
     }
     .doc-title {
-        font-size: 12pt;
+        font-size: 11pt;
         font-weight: bold;
         color: #111111;
-        letter-spacing: 0.4px;
         text-transform: uppercase;
-        line-height: 1.15;
+        letter-spacing: 0.35px;
+        line-height: 1.18;
     }
     .doc-subtitle {
-        font-size: 8.2pt;
-        color: #111111;
-        margin-top: 2px;
-    }
-    .nabh-cell {
-        width: 52px;
+        font-size: 7.3pt;
+        color: #000000;
         text-align: right;
+        margin-top: 2px;
+        line-height: 1.26;
+    }
+    .rh-nabh-cell {
         vertical-align: middle;
+        text-align: right;
+        padding: 0 0 0 9px;
+        border: none;
     }
     .accreditation-logo {
         display: inline-block;
-        max-height: 42px;
-        max-width: 52px;
-        width: auto;
+        max-height: 40px;
+        max-width: 62px;
         height: auto;
+        width: auto;
         object-fit: contain;
     }
 
@@ -342,6 +354,27 @@
         text-transform: uppercase;
         color: #111111;
     }
+    .footer {
+        margin-top: 10px;
+        padding-top: 6px;
+        border-top: 1px solid #999999;
+        text-align: center;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .footer-thankyou {
+        font-size: 8pt;
+        font-weight: bold;
+        color: #333333;
+        line-height: 1.35;
+    }
+    .footer-disclaimer {
+        font-size: 7.5pt;
+        font-style: italic;
+        color: #333333;
+        line-height: 1.35;
+        margin-top: 2px;
+    }
 </style>
 </head>
 <body>
@@ -350,33 +383,33 @@
     <!-- A. Hospital Branding Header (Matching Hospital Letterhead PDF) -->
     <table class="header-table">
         <tr>
-            {% if data.hospital.logo_data_uri %}
-            <td class="header-logo-cell">
-                <img class="hospital-logo" src="{{ data.hospital.logo_data_uri }}" alt="Hospital Logo" />
-            </td>
-            {% endif %}
-            <td class="header-hospital-cell">
-                {% if _ok(data.hospital.name) %}
-                <div class="brand-title">{{ data.hospital.name }}</div>
-                {% endif %}
-                <div class="brand-sub">
-                    {% if _ok(data.hospital.address) %}{{ data.hospital.address }}<br />{% endif %}
-                    {% if _ok(data.hospital.phone) %}Phone: {{ data.hospital.phone }}{% endif %}
-                    {% if _ok(data.hospital.phone) and (_ok(data.hospital.email) or _ok(data.hospital.website)) %} &bull; {% endif %}
-                    {% if _ok(data.hospital.email) %}Email: {{ data.hospital.email }}{% endif %}
-                    {% if _ok(data.hospital.email) and _ok(data.hospital.website) %} &bull; {% endif %}
-                    {% if _ok(data.hospital.website) %}Web: {{ data.hospital.website }}{% endif %}
-                </div>
+            <td class="header-left-cell">
+                <table class="header-left-inner">
+                    <tr>
+                        {% if data.hospital.logo_data_uri %}
+                        <td class="header-logo-cell">
+                            <img class="hospital-logo" src="{{ data.hospital.logo_data_uri }}" alt="Hospital Logo" />
+                        </td>
+                        <td class="header-info-cell">
+                        {% else %}
+                        <td class="header-info-cell-nologo">
+                        {% endif %}
+                            {% if _ok(data.hospital.name) %}
+                            <div class="brand-title">{{ data.hospital.name }}</div>
+                            {% endif %}
+                        </td>
+                    </tr>
+                </table>
             </td>
             <td class="header-right-cell">
-                <table class="doc-title-table">
+                <table class="rh-right-inner">
                     <tr>
-                        <td class="doc-title-cell">
+                        <td class="rh-meta-cell">
                             <div class="doc-title">GATE PASS</div>
                             <div class="doc-subtitle">Security Exit Clearance</div>
                         </td>
                         {% if data.hospital.is_nabh_accredited and data.hospital.accreditation_logo_data_uri %}
-                        <td class="nabh-cell">
+                        <td class="rh-nabh-cell">
                             <img class="accreditation-logo" src="{{ data.hospital.accreditation_logo_data_uri }}" alt="NABH Accreditation Logo" />
                         </td>
                         {% endif %}
@@ -614,6 +647,12 @@
                 {% if _ok(data.hospital.name) %}{{ data.hospital.name }} &bull; {% endif %}Patient Discharge &amp; Security Clearance System &nbsp;|&nbsp; Issued: {{ data.gate_pass.issued_at_str }}{% if data.gate_pass.downloaded_at %} &nbsp;|&nbsp; Downloaded At: {{ data.gate_pass.downloaded_at }}{% endif %}
             </div>
             <div class="card-carry-footer">CONFIDENTIAL MEDICAL RECORD &bull; VALID FOR SINGLE EXIT ONLY</div>
+        </div>
+
+        <!-- I. Standard Print Footer -->
+        <div class="footer">
+            <div class="footer-thankyou">Thank you for choosing {{ data.hospital.name if _ok(data.hospital.name) else 'our hospital' }}! Wish you good health!</div>
+            <div class="footer-disclaimer">This is a computer-generated invoice and does not require a physical signature.</div>
         </div>
     </div>
 

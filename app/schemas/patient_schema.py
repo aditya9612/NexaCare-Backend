@@ -877,3 +877,54 @@ class PatientScanBarcodeResponse(BaseSchema):
     bed_number: str | None = None
 
 
+class PatientBulkUploadQueuedResponse(BaseSchema):
+    job_id: str
+    status: str
+    filename: str
+    hospital_id: int | None = None
+    total_rows: int = 0
+    created_at: datetime | None = None
+
+
+class PatientBulkUploadErrorItem(BaseSchema):
+    row: int
+    error: str
+
+
+class PatientBulkUploadJobResponse(BaseSchema):
+    job_id: str
+    status: str
+    filename: str
+    hospital_id: int | None = None
+    uploaded_by: int | None = None
+    total_rows: int = 0
+    processed_rows: int = 0
+    created: int = 0
+    failed: int = 0
+    errors: list[PatientBulkUploadErrorItem] = Field(default_factory=list)
+    error_message: str | None = None
+    progress_percent: float = 0.0
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class PatientBulkUploadJobSummaryResponse(BaseSchema):
+    job_id: str
+    status: str
+    filename: str
+    hospital_id: int | None = None
+    uploaded_by: int | None = None
+    total_rows: int = 0
+    processed_rows: int = 0
+    created: int = 0
+    failed: int = 0
+    error_message: str | None = None
+    progress_percent: float = 0.0
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+

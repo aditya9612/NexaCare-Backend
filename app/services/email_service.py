@@ -16,7 +16,7 @@ from app.core.constants import (
     EmailMessageType,
     EmailSourceType,
 )
-from app.core.exceptions import ConflictException
+from app.core.exceptions import BadRequestException, ConflictException
 from app.core.logger import logger
 from app.models.email_model import (
     EmailBatch,
@@ -43,10 +43,11 @@ from app.utils.email_language import (
     translate_email_content,
 )
 from app.utils.email_sender import send_email
-from app.utils.helpers import utc_now
+from app.utils.helpers import _get_ist_tz, utc_now
 from app.utils.redis_service import acquire_lock, get_redis, release_lock
 
-_IST_TZ = timezone(timedelta(hours=5, minutes=30))
+_IST_TZ = _get_ist_tz()
+_CELERY_ETA_MAX_SECONDS = 3000.0  # Stay safely below Redis visibility_timeout (3600s)
 _pending_broadcast_tasks: set[asyncio.Task] = set()
 
 
@@ -1098,16 +1099,25 @@ class EmailService:
         request: BroadcastEmailRequest,
         created_by: int | None = None,
     ) -> BroadcastResponse:
-        scheduled_at = request.scheduled_at
-        if scheduled_at is not None:
-            if scheduled_at.tzinfo is not None:
-                scheduled_at = scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+        ist_tz = _get_ist_tz()
+        now_utc = utc_now()
+        scheduled_at_raw = request.scheduled_at
+        scheduled_at: datetime | None = None
+        if scheduled_at_raw is not None:
+            if scheduled_at_raw.tzinfo is not None:
+                scheduled_at_ist = scheduled_at_raw.astimezone(ist_tz)
             else:
                 # Interpret naive datetime from Swagger/UI as Asia/Kolkata (IST)
-                scheduled_at = scheduled_at.replace(tzinfo=_IST_TZ).astimezone(timezone.utc).replace(tzinfo=None)
+                scheduled_at_ist = scheduled_at_raw.replace(tzinfo=ist_tz)
+            scheduled_at = scheduled_at_ist.astimezone(timezone.utc).replace(tzinfo=None)
+            if scheduled_at <= now_utc:
+                now_ist = now_utc.replace(tzinfo=timezone.utc).astimezone(ist_tz)
+                raise BadRequestException(
+                    f"scheduled_at must be in the future (Asia/Kolkata). "
+                    f"Received {scheduled_at_ist.isoformat()}, current IST time is {now_ist.isoformat()}."
+                )
 
-        now_utc = utc_now()
-        is_scheduled = scheduled_at is not None and scheduled_at > now_utc
+        is_scheduled = scheduled_at is not None
 
         cleaned_emails = list(
             dict.fromkeys(str(e).strip().lower() for e in request.emails if str(e).strip())
@@ -1164,25 +1174,65 @@ class EmailService:
                     campaign.id, cleaned_emails, hospital_id, **spawn_kwargs
                 )
         else:
-            # If Redis/Celery Beat is not available (e.g., local uvicorn dev), schedule in-process delayed execution.
+            delay_seconds = max(0.0, (scheduled_at - now_utc).total_seconds())
+            eta_utc = scheduled_at.replace(tzinfo=timezone.utc)
+            enqueued_via_celery = False
+
             redis = await get_redis()
-            if redis is None:
-                delay_seconds = max(0.0, (scheduled_at - now_utc).total_seconds())
-                if delay_seconds <= 86400:
+            if redis is not None:
+                if delay_seconds <= _CELERY_ETA_MAX_SECONDS:
+                    try:
+                        from app.tasks.email_tasks import broadcast_email_campaign_task
+
+                        delay_kwargs = {
+                            "campaign_id": campaign.id,
+                            "emails": cleaned_emails,
+                            "hospital_id": hospital_id,
+                        }
+                        if request.language:
+                            delay_kwargs["language"] = request.language
+                        broadcast_email_campaign_task.apply_async(
+                            kwargs=delay_kwargs,
+                            eta=eta_utc,
+                        )
+                        enqueued_via_celery = True
+                        logger.info(
+                            "Scheduled Celery ETA broadcast campaign %s for %s UTC (%.1fs)",
+                            campaign.id,
+                            eta_utc.isoformat(),
+                            delay_seconds,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to schedule Celery ETA task for campaign %s (%s); falling back to in-process timer",
+                            campaign.id,
+                            exc,
+                        )
+                else:
+                    # Celery Beat (check_due_scheduled_campaigns) will dispatch once due.
+                    enqueued_via_celery = True
                     logger.info(
-                        "Redis/Celery unavailable; scheduling in-process delivery for campaign %s in %.1fs",
+                        "Scheduled broadcast campaign %s in DB for %s UTC (Celery Beat sweep)",
                         campaign.id,
-                        delay_seconds,
+                        eta_utc.isoformat(),
                     )
-                    spawn_kwargs = {"delay_seconds": delay_seconds}
-                    if request.language:
-                        spawn_kwargs["language"] = request.language
-                    self._spawn_broadcast_background_task(
-                        campaign.id,
-                        cleaned_emails,
-                        hospital_id,
-                        **spawn_kwargs,
-                    )
+
+            # If Redis/Celery is unavailable (e.g., local uvicorn dev), schedule in-process delayed execution.
+            if not enqueued_via_celery and delay_seconds <= 86400:
+                logger.info(
+                    "Redis/Celery unavailable; scheduling in-process delivery for campaign %s in %.1fs",
+                    campaign.id,
+                    delay_seconds,
+                )
+                spawn_kwargs = {"delay_seconds": delay_seconds}
+                if request.language:
+                    spawn_kwargs["language"] = request.language
+                self._spawn_broadcast_background_task(
+                    campaign.id,
+                    cleaned_emails,
+                    hospital_id,
+                    **spawn_kwargs,
+                )
 
         return BroadcastResponse(
             campaign_id=campaign.id,

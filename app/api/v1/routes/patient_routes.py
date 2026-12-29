@@ -1,7 +1,7 @@
 from typing import List, Optional
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, Header, Path, UploadFile, Query, Form, Request, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, Path, UploadFile, Query, Form, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
@@ -28,6 +28,9 @@ from app.schemas.patient_schema import (
     PatientDocumentCreate,
     PatientListResponse,
     PatientBarcodeScanResponse,
+    PatientBulkUploadJobResponse,
+    PatientBulkUploadJobSummaryResponse,
+    PatientBulkUploadQueuedResponse,
     PatientScanBarcodeRequest,
     PatientScanBarcodeResponse,
 )
@@ -317,8 +320,9 @@ async def download_bulk_template(
     _: User = Depends(require_permission("patients", "read")),
 ):
     tenant_hospital_id = resolve_tenant_id(current_user)
-    role_name = current_user.role.name if current_user.role else ""
-    if role_name != UserRole.SUPER_ADMIN:
+    role_name = current_user.role.name if (current_user and current_user.role and hasattr(current_user.role, "name")) else ""
+    role_norm = str(role_name or "").strip().lower().replace("_", " ")
+    if role_norm != UserRole.SUPER_ADMIN.lower():
         target_hospital_id = tenant_hospital_id
     else:
         target_hospital_id = hospital_id if hospital_id is not None else tenant_hospital_id
@@ -332,27 +336,63 @@ async def download_bulk_template(
     )
 
 
-@router.post("/bulk-upload", status_code=201)
+@router.post("/bulk-upload", response_model=APIResponse[PatientBulkUploadQueuedResponse], status_code=202)
 async def upload_patients_bulk(
+    background_tasks: BackgroundTasks,
     db: DbSession,
     current_user: CurrentUser,
     file: UploadFile = File(...),
     hospital_id: TenantWriteHospitalId = None,
     _: User = Depends(require_permission("patients", "create")),
 ):
-    if not file.filename.endswith(".xlsx"):
+    if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(
             status_code=400,
             detail="Unsupported file format. Only .xlsx files are supported."
         )
 
-    result = await PatientService(db).import_patients_from_excel(
+    result = await PatientService(db).enqueue_bulk_upload(
         file,
         current_user.id,
         current_user=current_user,
         hospital_id=hospital_id,
+        background_tasks=background_tasks,
     )
-    return APIResponse(message="Patients bulk upload processed", data=result)
+    return APIResponse(message="Patients bulk upload queued for background processing", data=result)
+
+
+@router.get("/bulk-upload/jobs", response_model=APIResponse[PaginatedResult[PatientBulkUploadJobSummaryResponse]])
+async def list_bulk_upload_jobs(
+    db: DbSession,
+    current_user: CurrentUser,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    hospital_id: Optional[int] = Query(None, description="Hospital ID (for Super Admin override)"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    result = await PatientService(db).list_bulk_upload_jobs(
+        page=page,
+        size=size,
+        current_user=current_user,
+        hospital_id=hospital_id,
+    )
+    return APIResponse(message="Bulk upload jobs retrieved", data=result)
+
+
+@router.get("/bulk-upload/{job_id}", response_model=APIResponse[PatientBulkUploadJobResponse])
+async def get_bulk_upload_job_status(
+    job_id: str,
+    db: DbSession,
+    current_user: CurrentUser,
+    hospital_id: Optional[int] = Query(None, description="Hospital ID (for Super Admin override)"),
+    _: User = Depends(require_permission("patients", "read")),
+):
+    result = await PatientService(db).get_bulk_upload_job(
+        job_id,
+        current_user=current_user,
+        hospital_id=hospital_id,
+    )
+    return APIResponse(message="Bulk upload job status retrieved", data=result)
 
 
 @router.get("/export")
@@ -373,8 +413,9 @@ async def export_patients(
             raise HTTPException(status_code=400, detail=str(e))
 
     tenant_hospital_id = resolve_tenant_id(current_user)
-    role_name = current_user.role.name if current_user.role else ""
-    if role_name != UserRole.SUPER_ADMIN:
+    role_name = current_user.role.name if (current_user and current_user.role and hasattr(current_user.role, "name")) else ""
+    role_norm = str(role_name or "").strip().lower().replace("_", " ")
+    if role_norm != UserRole.SUPER_ADMIN.lower():
         target_hospital_id = tenant_hospital_id
     else:
         target_hospital_id = hospital_id if hospital_id is not None else tenant_hospital_id

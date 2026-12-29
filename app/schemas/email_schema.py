@@ -157,7 +157,8 @@ class BroadcastEmailRequest(BaseModel):
     emails: list[EmailStr] = Field(..., min_items=1, description="List of recipient email addresses")
     scheduled_at: datetime | None = Field(
         None,
-        description="Optional scheduled datetime (ISO 8601; naive datetimes are interpreted in Asia/Kolkata IST)",
+        description="Optional scheduled datetime (ISO 8601). Values without a timezone (no trailing 'Z') are interpreted as Asia/Kolkata (IST); timezone-aware values are converted accordingly.",
+        examples=["2026-12-29T11:40:00"],
     )
 
     @field_validator("language")
@@ -210,17 +211,14 @@ class BroadcastResponse(BaseSchema):
     message: str
 
 
-class EmailDeliveryLogResponse(BaseModel):
+class EmailDeliveryLogResponse(BaseSchema):
     id: int
     status: str
     details: str | None = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
 
-
-class EmailMessageResponse(BaseModel):
+class EmailMessageResponse(BaseSchema):
     id: int
     hospital_id: int | None = None
     batch_id: str | None = None
@@ -242,11 +240,8 @@ class EmailMessageResponse(BaseModel):
     created_at: datetime
     deliveries: list[EmailDeliveryLogResponse] = []
 
-    class Config:
-        from_attributes = True
 
-
-class EmailTemplateResponse(BaseModel):
+class EmailTemplateResponse(BaseSchema):
     id: int
     hospital_id: int | None = None
     name: str
@@ -259,9 +254,6 @@ class EmailTemplateResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class EmailCampaignResponse(BaseSchema):

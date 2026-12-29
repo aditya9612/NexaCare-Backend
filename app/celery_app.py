@@ -22,6 +22,7 @@ celery_app = Celery(
         "app.tasks.email_tasks",
         "app.tasks.nurse_tasks",
         "app.tasks.subscription_tasks",
+        "app.tasks.patient_tasks",
     ],
 )
 

@@ -24,7 +24,7 @@ from app.models.nurse_model import (
     PatientUpdate,
     EmergencyAlert,
 )
-from app.models.patient_model import FamilyMember, Patient, PatientDocument
+from app.models.patient_model import FamilyMember, Patient, PatientBulkUploadJob, PatientDocument
 from app.models.referrer_model import Referrer
 from app.models.permission_model import Permission
 from app.models.pharmacy_model import (
@@ -128,6 +128,7 @@ __all__ = [
     "RolePermission",
     "RefreshToken",
     "Patient",
+    "PatientBulkUploadJob",
     "PatientDocument",
     "FamilyMember",
     "Referrer",

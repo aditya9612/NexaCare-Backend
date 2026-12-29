@@ -10,7 +10,7 @@ from app.core.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
-from app.models.patient_model import FamilyMember, Patient, PatientDocument
+from app.models.patient_model import FamilyMember, Patient, PatientBulkUploadJob, PatientDocument
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.patient_repository import PatientRepository
 from app.schemas.patient_schema import (
@@ -801,6 +801,729 @@ class PatientService:
         mapping = {"m": "Male", "male": "Male", "f": "Female", "female": "Female", "o": "Other", "other": "Other"}
         return mapping.get(raw.lower(), raw)
 
+    _BULK_HEADER_MAPPING = {
+        "patient_no": "patient_no",
+        "patient no": "patient_no",
+        "patientno": "patient_no",
+        "first name": "first_name",
+        "f_name": "first_name",
+        "first_name": "first_name",
+        "middle name": "middle_name",
+        "middle_name": "middle_name",
+        "m_name": "middle_name",
+        "last name": "last_name",
+        "l_name": "last_name",
+        "last_name": "last_name",
+        "gender": "gender",
+        "sex": "gender",
+        "date of birth": "dob",
+        "dob": "dob",
+        "blood group": "blood_group",
+        "marital status": "marital_status",
+        "phone": "phone",
+        "tel_no": "phone",
+        "email": "email",
+        "address": "address",
+        "city": "city",
+        "state": "state",
+        "pincode": "pincode",
+        "emergency contact name": "emergency_contact_name",
+        "emergency contact number": "emergency_contact_number",
+        "allergies": "allergies",
+        "medical history": "medical_history",
+        "chronic disease": "chronic_disease",
+        "personal history": "personal_history",
+        "personal_history": "personal_history",
+        "family history": "family_history",
+        "family_history": "family_history",
+        "diagnosis": "diagnosis",
+        "weight": "weight",
+        "weight (kg)": "weight",
+        "weight(kg)": "weight",
+        "blood pressure": "blood_pressure",
+        "blood_pressure": "blood_pressure",
+        "bp": "blood_pressure",
+        "insurance provider": "insurance_provider",
+        "insurance_number": "insurance_number",
+        "insurance number": "insurance_number",
+        "status": "status",
+        "preferred language": "preferred_language",
+        "lang": "preferred_language",
+    }
+
+    _BULK_DATE_FORMATS = (
+        "%Y-%m-%d",
+        "%d/%m/%Y",
+        "%m/%d/%Y",
+        "%d-%m-%Y",
+        "%Y/%m/%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%m/%d/%Y %H:%M:%S",
+        "%m/%d/%Y %H:%M",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+    )
+
+    _BULK_BATCH_SIZE = 250
+    _BULK_MAX_STORED_ERRORS = 500
+
+    @classmethod
+    def _extract_and_validate_bulk_headers(cls, header_row) -> list[str]:
+        if not header_row:
+            raise BadRequestException("The uploaded file is empty or has no headers.")
+        headers = [str(h).replace("*", "").strip().lower() if h is not None else "" for h in header_row]
+        mapped_headers = {cls._BULK_HEADER_MAPPING[h] for h in headers if h in cls._BULK_HEADER_MAPPING}
+        if not {"first_name", "last_name"}.issubset(mapped_headers):
+            raise BadRequestException("Missing required headers in the upload template.")
+        return headers
+
+    @classmethod
+    def _parse_bulk_patient_row(cls, headers: list[str], row, hospital_id: int | None) -> PatientCreate:
+        from datetime import date as _date, datetime as _datetime
+
+        row_dict: dict = {}
+        for header, val in zip(headers, row):
+            mapped_key = cls._BULK_HEADER_MAPPING.get(header)
+            if not mapped_key:
+                continue
+            if mapped_key == "weight":
+                scalar = cls._normalize_excel_scalar(val)
+                if scalar is None:
+                    row_dict[mapped_key] = None
+                else:
+                    try:
+                        row_dict[mapped_key] = float(val)
+                    except (ValueError, TypeError):
+                        row_dict[mapped_key] = scalar
+            elif mapped_key in ("phone", "emergency_contact_number"):
+                row_dict[mapped_key] = cls._normalize_excel_phone(val)
+            elif mapped_key == "gender":
+                row_dict[mapped_key] = cls._normalize_excel_gender(val)
+            elif mapped_key == "dob" and isinstance(val, (_datetime, _date)):
+                row_dict[mapped_key] = val.date() if isinstance(val, _datetime) else val
+            elif mapped_key in ("first_name", "middle_name", "last_name"):
+                scalar = cls._normalize_excel_scalar(val)
+                row_dict[mapped_key] = " ".join(scalar.split()) if scalar else None
+            else:
+                row_dict[mapped_key] = cls._normalize_excel_scalar(val)
+
+        middle_name = row_dict.pop("middle_name", None)
+        if middle_name and row_dict.get("first_name"):
+            row_dict["first_name"] = f"{row_dict['first_name']} {middle_name}".strip()
+
+        if not row_dict.get("first_name"):
+            row_dict["first_name"] = "Unknown"
+        if row_dict.get("last_name") is None:
+            row_dict["last_name"] = ""
+        if not row_dict.get("diagnosis"):
+            row_dict["diagnosis"] = ""
+        if not row_dict.get("status"):
+            row_dict["status"] = "active"
+        if hospital_id is not None:
+            row_dict["hospital_id"] = hospital_id
+
+        dob_raw = row_dict.get("dob")
+        if dob_raw:
+            if isinstance(dob_raw, _datetime):
+                row_dict["dob"] = dob_raw.date()
+            elif isinstance(dob_raw, _date):
+                row_dict["dob"] = dob_raw
+            else:
+                for fmt in cls._BULK_DATE_FORMATS:
+                    try:
+                        row_dict["dob"] = _datetime.strptime(dob_raw, fmt).date()
+                        break
+                    except ValueError:
+                        continue
+                else:
+                    raise BadRequestException(f"Invalid date format '{dob_raw}'. Expected YYYY-MM-DD.")
+
+        return PatientCreate.model_validate(row_dict, context={"bulk_import": True})
+
+    @staticmethod
+    def _build_bulk_job_response(job: PatientBulkUploadJob, *, include_errors: bool = True):
+        from app.schemas.patient_schema import (
+            PatientBulkUploadErrorItem,
+            PatientBulkUploadJobResponse,
+            PatientBulkUploadJobSummaryResponse,
+        )
+
+        progress = (
+            round((job.processed_rows / job.total_rows) * 100.0, 2)
+            if job.total_rows and job.total_rows > 0
+            else (100.0 if job.status == "COMPLETED" else 0.0)
+        )
+        base_kwargs = {
+            "job_id": job.job_id,
+            "status": job.status,
+            "filename": job.filename,
+            "hospital_id": job.hospital_id,
+            "uploaded_by": job.uploaded_by,
+            "total_rows": job.total_rows or 0,
+            "processed_rows": job.processed_rows or 0,
+            "created": job.created_count or 0,
+            "failed": job.failed_count or 0,
+            "error_message": job.error_message,
+            "progress_percent": min(progress, 100.0),
+            "started_at": job.started_at,
+            "completed_at": job.completed_at,
+            "created_at": job.created_at,
+            "updated_at": job.updated_at,
+        }
+        if include_errors:
+            raw_errors = job.errors_json or []
+            parsed_errors = [
+                PatientBulkUploadErrorItem(row=int(e.get("row", 0)), error=str(e.get("error", "")))
+                for e in raw_errors
+                if isinstance(e, dict)
+            ]
+            return PatientBulkUploadJobResponse(**base_kwargs, errors=parsed_errors)
+        return PatientBulkUploadJobSummaryResponse(**base_kwargs)
+
+    @staticmethod
+    def _bulk_upload_dir() -> str:
+        import os
+
+        path = os.path.join(settings.UPLOAD_DIR, "bulk_uploads")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    @staticmethod
+    def _safe_remove_file(file_path: str | None) -> None:
+        import os
+
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+
+    async def enqueue_bulk_upload(
+        self,
+        file,
+        user_id: int,
+        current_user=None,
+        hospital_id: int | None = None,
+        background_tasks=None,
+    ):
+        """Persist uploaded Excel, create a tracking job, and enqueue Celery processing."""
+        import logging
+        import os
+        import uuid
+        from io import BytesIO
+        import openpyxl
+        from app.core.constants import UserRole
+        from app.core.exceptions import ServiceUnavailableException
+        from app.schemas.patient_schema import PatientBulkUploadQueuedResponse
+        from app.utils.helpers import utc_now
+
+        role_name = current_user.role.name if (current_user and current_user.role) else ""
+        if role_name != UserRole.SUPER_ADMIN and current_user is not None:
+            hospital_id = self._resolve_tenant_hospital_id(current_user)
+        elif hospital_id is None and current_user is not None:
+            hospital_id = self._resolve_tenant_hospital_id(current_user)
+
+        contents = await file.read()
+        if not contents:
+            raise BadRequestException("The uploaded file is empty.")
+
+        # Validate headers and count data rows up front so invalid files fail immediately with 400.
+        try:
+            wb = openpyxl.load_workbook(BytesIO(contents), read_only=True, data_only=True)
+        except Exception as exc:
+            raise BadRequestException(f"Invalid Excel file: {exc}")
+
+        try:
+            ws = wb.active
+            rows_iter = ws.iter_rows(values_only=True)
+            header_row = next(rows_iter, None)
+            self._extract_and_validate_bulk_headers(header_row)
+            total_rows = sum(1 for row in rows_iter if any(cell is not None for cell in row))
+        finally:
+            wb.close()
+
+        job_id = f"PBULK-{uuid.uuid4().hex}"
+        file_path = os.path.join(self._bulk_upload_dir(), f"{job_id}.xlsx")
+        with open(file_path, "wb") as fp:
+            fp.write(contents)
+
+        filename = os.path.basename(getattr(file, "filename", None) or "patients.xlsx")[:255]
+        job = PatientBulkUploadJob(
+            job_id=job_id,
+            hospital_id=hospital_id,
+            uploaded_by=user_id,
+            filename=filename,
+            file_path=file_path,
+            status="QUEUED",
+            total_rows=total_rows,
+            processed_rows=0,
+            created_count=0,
+            failed_count=0,
+            errors_json=[],
+            created_at=utc_now(),
+        )
+        self.db.add(job)
+        commit_fn = getattr(self.db, "commit", None)
+        try:
+            await self.db.flush()
+            if callable(commit_fn):
+                res = commit_fn()
+                if hasattr(res, "__await__"):
+                    await res
+        except Exception:
+            self._safe_remove_file(file_path)
+            raise
+
+        try:
+            from app.tasks.patient_tasks import process_patient_bulk_upload_task
+
+            async_result = process_patient_bulk_upload_task.delay(job_id)
+            task_id = getattr(async_result, "id", None)
+            if task_id:
+                job.celery_task_id = str(task_id)[:100]
+                await self.db.flush()
+                if callable(commit_fn):
+                    res = commit_fn()
+                    if hasattr(res, "__await__"):
+                        await res
+        except Exception as exc:
+            if background_tasks is not None:
+                from app.tasks.patient_tasks import _process_patient_bulk_upload
+
+                logging.getLogger(__name__).warning(
+                    "Celery broker unavailable for bulk upload job %s (%s); falling back to in-process BackgroundTasks.",
+                    job_id,
+                    exc,
+                )
+                background_tasks.add_task(_process_patient_bulk_upload, job_id)
+            else:
+                self._safe_remove_file(file_path)
+                job.status = "FAILED"
+                job.error_message = f"Failed to enqueue background upload job: {exc}"
+                job.completed_at = utc_now()
+                await self.db.flush()
+                if callable(commit_fn):
+                    res = commit_fn()
+                    if hasattr(res, "__await__"):
+                        await res
+                raise ServiceUnavailableException(
+                    "Background bulk upload queue is currently unavailable. Please ensure Redis and Celery worker are running."
+                )
+
+        return PatientBulkUploadQueuedResponse(
+            job_id=job.job_id,
+            status=job.status,
+            filename=job.filename,
+            hospital_id=job.hospital_id,
+            total_rows=job.total_rows,
+            created_at=job.created_at,
+        )
+
+    async def get_bulk_upload_job(
+        self,
+        job_id: str,
+        current_user=None,
+        hospital_id: int | None = None,
+    ):
+        from sqlalchemy import select
+        from app.core.constants import UserRole
+
+        role_name = current_user.role.name if (current_user and current_user.role) else ""
+        if role_name != UserRole.SUPER_ADMIN and current_user is not None:
+            resolved_hospital_id = self._resolve_tenant_hospital_id(current_user)
+        else:
+            resolved_hospital_id = hospital_id if hospital_id is not None else self._resolve_tenant_hospital_id(current_user)
+
+        stmt = select(PatientBulkUploadJob).where(PatientBulkUploadJob.job_id == job_id)
+        if resolved_hospital_id is not None and role_name != UserRole.SUPER_ADMIN:
+            stmt = stmt.where(PatientBulkUploadJob.hospital_id == resolved_hospital_id)
+        job = (await self.db.execute(stmt)).scalar_one_or_none()
+        if not job:
+            raise NotFoundException("Bulk upload job not found")
+        return self._build_bulk_job_response(job, include_errors=True)
+
+    async def list_bulk_upload_jobs(
+        self,
+        page: int = 1,
+        size: int = 20,
+        current_user=None,
+        hospital_id: int | None = None,
+    ):
+        from sqlalchemy import func, select
+        from app.core.constants import UserRole
+
+        role_name = current_user.role.name if (current_user and current_user.role) else ""
+        if role_name != UserRole.SUPER_ADMIN and current_user is not None:
+            resolved_hospital_id = self._resolve_tenant_hospital_id(current_user)
+        else:
+            resolved_hospital_id = hospital_id if hospital_id is not None else self._resolve_tenant_hospital_id(current_user)
+
+        base = select(PatientBulkUploadJob)
+        count_stmt = select(func.count()).select_from(PatientBulkUploadJob)
+        if resolved_hospital_id is not None:
+            base = base.where(PatientBulkUploadJob.hospital_id == resolved_hospital_id)
+            count_stmt = count_stmt.where(PatientBulkUploadJob.hospital_id == resolved_hospital_id)
+
+        total = (await self.db.scalar(count_stmt)) or 0
+        skip = (page - 1) * size
+        rows = (
+            await self.db.execute(
+                base.order_by(PatientBulkUploadJob.created_at.desc(), PatientBulkUploadJob.id.desc())
+                .offset(skip)
+                .limit(size)
+            )
+        ).scalars().all()
+        items = [self._build_bulk_job_response(job, include_errors=False) for job in rows]
+        return build_paginated_result(items, total, page, size)
+
+    async def _preload_bulk_user_matches(
+        self,
+        parsed_items: list[tuple[int, PatientCreate]],
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        """Batch-resolve User IDs by phone/email for a chunk without full-table LIKE scans."""
+        from sqlalchemy import func, or_, select
+        from app.models.user_model import User
+        from app.utils.phone_utils import indian_mobile_last10
+
+        phone_candidates: set[str] = set()
+        email_candidates: set[str] = set()
+        for _, item in parsed_items:
+            if item.phone:
+                phone_candidates.add(item.phone)
+                last10 = indian_mobile_last10(item.phone)
+                if last10 and len(last10) == 10:
+                    phone_candidates.update({last10, f"+91{last10}", f"91{last10}", f"0{last10}"})
+            if item.email:
+                email_candidates.add(item.email.strip().lower())
+
+        conditions = []
+        if phone_candidates:
+            conditions.append(User.phone.in_(list(phone_candidates)))
+        if email_candidates:
+            conditions.append(func.lower(User.email).in_(list(email_candidates)))
+        if not conditions:
+            return {}, {}
+
+        rows = (
+            await self.db.execute(
+                select(User.id, User.phone, User.email)
+                .where(or_(*conditions))
+                .order_by(User.id.asc())
+            )
+        ).all()
+
+        phone_map: dict[str, int] = {}
+        email_map: dict[str, int] = {}
+        for uid, phone, email in rows:
+            if phone:
+                phone_map.setdefault(phone, uid)
+                last10 = indian_mobile_last10(phone)
+                if last10 and len(last10) == 10:
+                    phone_map.setdefault(last10, uid)
+            if email:
+                email_map.setdefault(email.strip().lower(), uid)
+        return phone_map, email_map
+
+    async def _flush_bulk_patient_batch(
+        self,
+        batch_items: list[tuple[int, PatientCreate]],
+        hospital_id: int | None,
+        errors: list[dict],
+    ) -> tuple[int, int]:
+        """Insert a batch of validated patients quickly; fall back to per-row savepoints on error."""
+        from app.utils.barcode_utils import format_patient_barcode
+        from app.utils.phone_utils import indian_mobile_last10
+
+        if not batch_items:
+            return 0, 0
+
+        phone_map, email_map = await self._preload_bulk_user_matches(batch_items)
+
+        def _build_patient_dict(item: PatientCreate) -> dict:
+            user_match_id = None
+            if item.phone:
+                user_match_id = phone_map.get(item.phone)
+                if user_match_id is None:
+                    last10 = indian_mobile_last10(item.phone)
+                    if last10:
+                        user_match_id = phone_map.get(last10)
+            if user_match_id is None and item.email:
+                user_match_id = email_map.get(item.email.strip().lower())
+
+            data_dict = item.model_dump(exclude={"referred_by", "referred_by_id"})
+            data_dict["user_id"] = user_match_id
+            data_dict["hospital_id"] = hospital_id
+            data_dict["referred_by_id"] = None
+            return data_dict
+
+        # Fast path: single batched insert + single batched barcode update
+        sp = self._begin_savepoint()
+        try:
+            patients = [
+                Patient(patient_code=generate_mrn(), **_build_patient_dict(item))
+                for _, item in batch_items
+            ]
+            if sp is not None:
+                async with sp:
+                    self.db.add_all(patients)
+                    await self.db.flush()
+                    for p in patients:
+                        if isinstance(getattr(p, "id", None), int) and p.id > 0 and not p.barcode_number:
+                            p.barcode_number = format_patient_barcode(p.id)
+                    await self.db.flush()
+            else:
+                self.db.add_all(patients)
+                await self.db.flush()
+                for p in patients:
+                    if isinstance(getattr(p, "id", None), int) and p.id > 0 and not p.barcode_number:
+                        p.barcode_number = format_patient_barcode(p.id)
+                await self.db.flush()
+            return len(patients), 0
+        except Exception:
+            # Fallback: isolate bad row(s) with per-row savepoint + patient_code collision retry
+            batch_created = 0
+            batch_failed = 0
+            for row_idx, item in batch_items:
+                data_dict = _build_patient_dict(item)
+                row_ok = False
+                row_err: str | None = None
+                for attempt in range(5):
+                    patient = Patient(patient_code=generate_mrn(), **data_dict)
+                    row_sp = self._begin_savepoint()
+                    try:
+                        if row_sp is not None:
+                            async with row_sp:
+                                self.db.add(patient)
+                                await self.db.flush()
+                                if isinstance(getattr(patient, "id", None), int) and patient.id > 0 and not patient.barcode_number:
+                                    patient.barcode_number = format_patient_barcode(patient.id)
+                                await self.db.flush()
+                        else:
+                            self.db.add(patient)
+                            await self.db.flush()
+                            if isinstance(getattr(patient, "id", None), int) and patient.id > 0 and not patient.barcode_number:
+                                patient.barcode_number = format_patient_barcode(patient.id)
+                            await self.db.flush()
+                        row_ok = True
+                        break
+                    except IntegrityError as exc:
+                        if self._is_patient_code_duplicate_error(exc) and attempt < 4:
+                            continue
+                        row_err = str(exc)
+                        break
+                    except Exception as exc:
+                        row_err = str(exc)
+                        break
+                if row_ok:
+                    batch_created += 1
+                else:
+                    batch_failed += 1
+                    if len(errors) < self._BULK_MAX_STORED_ERRORS:
+                        errors.append({"row": row_idx, "error": row_err or "Failed to insert row"})
+            return batch_created, batch_failed
+
+    async def process_bulk_upload_job(self, job_id: str) -> dict:
+        """Execute a queued PatientBulkUploadJob in chunked commits with live progress updates."""
+        import logging
+        import openpyxl
+        from pydantic import ValidationError
+        from sqlalchemy import select, update
+        from app.utils.helpers import utc_now
+
+        log = logging.getLogger(__name__)
+        now = utc_now()
+
+        # Atomically claim QUEUED job so redelivered Celery messages never double-import.
+        claim_res = await self.db.execute(
+            update(PatientBulkUploadJob)
+            .where(PatientBulkUploadJob.job_id == job_id, PatientBulkUploadJob.status == "QUEUED")
+            .values(status="PROCESSING", started_at=now)
+        )
+        if not claim_res.rowcount:
+            await self.db.rollback()
+            existing = (
+                await self.db.execute(
+                    select(PatientBulkUploadJob).where(PatientBulkUploadJob.job_id == job_id)
+                )
+            ).scalar_one_or_none()
+            return {
+                "job_id": job_id,
+                "status": existing.status if existing else "NOT_FOUND",
+                "skipped": True,
+            }
+        await self.db.commit()
+
+        job = (
+            await self.db.execute(
+                select(PatientBulkUploadJob).where(PatientBulkUploadJob.job_id == job_id)
+            )
+        ).scalar_one()
+        file_path = job.file_path
+        hospital_id = job.hospital_id
+        uploaded_by = job.uploaded_by
+        errors: list[dict] = []
+        total_rows = 0
+        processed_rows = 0
+        created_count = 0
+        failed_count = 0
+        wb = None
+
+        try:
+            # Check hospital subscription & patient limit ONCE instead of per row.
+            remaining_quota: int | None = None
+            if hospital_id is not None:
+                from app.services.subscription_service import SubscriptionService
+
+                sub_service = SubscriptionService(self.db)
+                await sub_service.enforce_patient_limit(hospital_id)
+                state = await sub_service.resolve_valid_subscription_state(hospital_id, bypass_cache=True)
+                max_patients = state.get("max_patients")
+                if max_patients is not None and int(max_patients) > 0:
+                    current_count = await sub_service.repo.count_active_patients(hospital_id)
+                    remaining_quota = max(0, int(max_patients) - int(current_count))
+
+            wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+            ws = wb.active
+            rows_iter = ws.iter_rows(values_only=True)
+            header_row = next(rows_iter, None)
+            headers = self._extract_and_validate_bulk_headers(header_row)
+
+            batch_items: list[tuple[int, PatientCreate]] = []
+            batch_parse_failed = 0
+
+            async def _commit_progress_and_batch():
+                nonlocal created_count, failed_count, processed_rows, remaining_quota, batch_parse_failed
+                c_ok = 0
+                c_fail = 0
+                if batch_items:
+                    c_ok, c_fail = await self._flush_bulk_patient_batch(batch_items, hospital_id, errors)
+                    created_count += c_ok
+                    failed_count += c_fail
+                    if remaining_quota is not None:
+                        remaining_quota = max(0, remaining_quota - c_ok)
+                batch_processed = len(batch_items) + batch_parse_failed
+                processed_rows += batch_processed
+                batch_items.clear()
+                batch_parse_failed = 0
+
+                await self.db.execute(
+                    update(PatientBulkUploadJob)
+                    .where(PatientBulkUploadJob.job_id == job_id)
+                    .values(
+                        total_rows=max(job.total_rows or 0, total_rows),
+                        processed_rows=processed_rows,
+                        created_count=created_count,
+                        failed_count=failed_count,
+                        errors_json=list(errors),
+                    )
+                )
+                await self.db.commit()
+
+            for row_idx, row in enumerate(rows_iter, start=2):
+                if all(cell is None for cell in row):
+                    continue
+                total_rows += 1
+
+                if remaining_quota is not None and (remaining_quota - len(batch_items)) <= 0:
+                    failed_count += 1
+                    batch_parse_failed += 1
+                    if len(errors) < self._BULK_MAX_STORED_ERRORS:
+                        errors.append({
+                            "row": row_idx,
+                            "error": "Patient limit reached for your hospital's current subscription plan.",
+                        })
+                else:
+                    try:
+                        patient_create = self._parse_bulk_patient_row(headers, row, hospital_id)
+                        batch_items.append((row_idx, patient_create))
+                    except ValidationError as exc:
+                        failed_count += 1
+                        batch_parse_failed += 1
+                        if len(errors) < self._BULK_MAX_STORED_ERRORS:
+                            err_msg = "; ".join(
+                                f"{'.'.join(str(loc) for loc in e['loc'])}: {e['msg']}" for e in exc.errors()
+                            )
+                            errors.append({"row": row_idx, "error": err_msg})
+                    except BadRequestException as exc:
+                        failed_count += 1
+                        batch_parse_failed += 1
+                        if len(errors) < self._BULK_MAX_STORED_ERRORS:
+                            errors.append({"row": row_idx, "error": str(exc.detail)})
+                    except Exception as exc:
+                        failed_count += 1
+                        batch_parse_failed += 1
+                        if len(errors) < self._BULK_MAX_STORED_ERRORS:
+                            errors.append({"row": row_idx, "error": str(exc)})
+
+                if (len(batch_items) + batch_parse_failed) >= self._BULK_BATCH_SIZE:
+                    await _commit_progress_and_batch()
+
+            if batch_items or batch_parse_failed:
+                await _commit_progress_and_batch()
+
+            await self.audit_repo.create(
+                "bulk_create",
+                "patients",
+                user_id=uploaded_by,
+                resource_id=job_id,
+                details=f"Bulk upload {job_id}: {created_count}/{total_rows} created, {failed_count} failed",
+                hospital_id=hospital_id,
+            )
+            await self.db.execute(
+                update(PatientBulkUploadJob)
+                .where(PatientBulkUploadJob.job_id == job_id)
+                .values(
+                    status="COMPLETED",
+                    total_rows=total_rows,
+                    processed_rows=processed_rows,
+                    created_count=created_count,
+                    failed_count=failed_count,
+                    errors_json=list(errors),
+                    completed_at=utc_now(),
+                )
+            )
+            await self.db.commit()
+            return {
+                "job_id": job_id,
+                "status": "COMPLETED",
+                "total_rows": total_rows,
+                "created": created_count,
+                "failed": failed_count,
+            }
+        except Exception as exc:
+            await self.db.rollback()
+            err_detail = getattr(exc, "detail", None) or str(exc)
+            log.error("Bulk upload job %s failed: %s", job_id, err_detail, exc_info=True)
+            await self.db.execute(
+                update(PatientBulkUploadJob)
+                .where(PatientBulkUploadJob.job_id == job_id)
+                .values(
+                    status="FAILED",
+                    error_message=str(err_detail),
+                    processed_rows=processed_rows,
+                    created_count=created_count,
+                    failed_count=failed_count,
+                    errors_json=list(errors),
+                    completed_at=utc_now(),
+                )
+            )
+            await self.db.commit()
+            return {
+                "job_id": job_id,
+                "status": "FAILED",
+                "error_message": str(err_detail),
+            }
+        finally:
+            if wb is not None:
+                try:
+                    wb.close()
+                except Exception:
+                    pass
+            self._safe_remove_file(file_path)
+
     async def import_patients_from_excel(
         self,
         file,
@@ -808,7 +1531,6 @@ class PatientService:
         current_user = None,
         hospital_id: int | None = None,
     ) -> dict:
-        from datetime import date, datetime
         from io import BytesIO
         from pydantic import ValidationError
         import openpyxl
@@ -826,64 +1548,7 @@ class PatientService:
         ws = wb.active
 
         header_row = next(ws.iter_rows(max_row=1, values_only=True), None)
-        if not header_row:
-            raise BadRequestException("The uploaded file is empty or has no headers.")
-
-        headers = [str(h).replace("*", "").strip().lower() if h is not None else "" for h in header_row]
-        
-        header_mapping = {
-            "patient_no": "patient_no",
-            "patient no": "patient_no",
-            "patientno": "patient_no",
-            "first name": "first_name",
-            "f_name": "first_name",
-            "first_name": "first_name",
-            "middle name": "middle_name",
-            "middle_name": "middle_name",
-            "m_name": "middle_name",
-            "last name": "last_name",
-            "l_name": "last_name",
-            "last_name": "last_name",
-            "gender": "gender",
-            "sex": "gender",
-            "date of birth": "dob",
-            "dob": "dob",
-            "blood group": "blood_group",
-            "marital status": "marital_status",
-            "phone": "phone",
-            "tel_no": "phone",
-            "email": "email",
-            "address": "address",
-            "city": "city",
-            "state": "state",
-            "pincode": "pincode",
-            "emergency contact name": "emergency_contact_name",
-            "emergency contact number": "emergency_contact_number",
-            "allergies": "allergies",
-            "medical history": "medical_history",
-            "chronic disease": "chronic_disease",
-            "personal history": "personal_history",
-            "personal_history": "personal_history",
-            "family history": "family_history",
-            "family_history": "family_history",
-            "diagnosis": "diagnosis",
-            "weight": "weight",
-            "weight (kg)": "weight",
-            "weight(kg)": "weight",
-            "blood pressure": "blood_pressure",
-            "blood_pressure": "blood_pressure",
-            "bp": "blood_pressure",
-            "insurance provider": "insurance_provider",
-            "insurance_number": "insurance_number",
-            "insurance number": "insurance_number",
-            "status": "status",
-            "preferred language": "preferred_language",
-            "lang": "preferred_language",
-        }
-
-        mapped_headers = {header_mapping[h] for h in headers if h in header_mapping}
-        if not {"first_name", "last_name"}.issubset(mapped_headers):
-            raise BadRequestException("Missing required headers in the upload template.")
+        headers = self._extract_and_validate_bulk_headers(header_row)
 
         total_rows = 0
         created = 0
@@ -895,87 +1560,8 @@ class PatientService:
                 continue
                 
             total_rows += 1
-            row_dict = {}
-            for header, val in zip(headers, row):
-                mapped_key = header_mapping.get(header)
-                if not mapped_key:
-                    continue
-                if mapped_key == "weight":
-                    scalar = self._normalize_excel_scalar(val)
-                    if scalar is None:
-                        row_dict[mapped_key] = None
-                    else:
-                        try:
-                            row_dict[mapped_key] = float(val)
-                        except (ValueError, TypeError):
-                            row_dict[mapped_key] = scalar
-                elif mapped_key in ("phone", "emergency_contact_number"):
-                    row_dict[mapped_key] = self._normalize_excel_phone(val)
-                elif mapped_key == "gender":
-                    row_dict[mapped_key] = self._normalize_excel_gender(val)
-                elif mapped_key == "dob" and isinstance(val, (datetime, date)):
-                    row_dict[mapped_key] = val.date() if isinstance(val, datetime) else val
-                elif mapped_key in ("first_name", "middle_name", "last_name"):
-                    scalar = self._normalize_excel_scalar(val)
-                    row_dict[mapped_key] = " ".join(scalar.split()) if scalar else None
-                else:
-                    row_dict[mapped_key] = self._normalize_excel_scalar(val)
-
-            middle_name = row_dict.pop("middle_name", None)
-            if middle_name and row_dict.get("first_name"):
-                row_dict["first_name"] = f"{row_dict['first_name']} {middle_name}".strip()
-
-            if not row_dict.get("first_name"):
-                row_dict["first_name"] = "Unknown"
-            if row_dict.get("last_name") is None:
-                row_dict["last_name"] = ""
-
-            if not row_dict.get("diagnosis"):
-                row_dict["diagnosis"] = ""
-
-            if not row_dict.get("status"):
-                row_dict["status"] = "active"
-                    
-            if hospital_id is not None:
-                row_dict["hospital_id"] = hospital_id
-
             try:
-                dob_raw = row_dict.get("dob")
-                if dob_raw:
-                    try:
-                        if isinstance(dob_raw, datetime):
-                            row_dict["dob"] = dob_raw.date()
-                        elif isinstance(dob_raw, date):
-                            row_dict["dob"] = dob_raw
-                        else:
-                            for fmt in (
-                                "%Y-%m-%d",
-                                "%d/%m/%Y",
-                                "%m/%d/%Y",
-                                "%d-%m-%Y",
-                                "%Y/%m/%d",
-                                "%Y-%m-%d %H:%M:%S",
-                                "%Y-%m-%d %H:%M",
-                                "%d/%m/%Y %H:%M:%S",
-                                "%d/%m/%Y %H:%M",
-                                "%m/%d/%Y %H:%M:%S",
-                                "%m/%d/%Y %H:%M",
-                                "%d-%m-%Y %H:%M:%S",
-                                "%d-%m-%Y %H:%M",
-                            ):
-                                try:
-                                    row_dict["dob"] = datetime.strptime(dob_raw, fmt).date()
-                                    break
-                                except ValueError:
-                                    continue
-                            else:
-                                raise ValueError(f"Invalid date format '{dob_raw}'. Expected YYYY-MM-DD.")
-                    except Exception as ex:
-                        raise BadRequestException(str(ex))
-
-                patient_create = PatientCreate.model_validate(
-                    row_dict, context={"bulk_import": True}
-                )
+                patient_create = self._parse_bulk_patient_row(headers, row, hospital_id)
 
                 sp = self._begin_savepoint()
                 if sp is not None:
@@ -1060,9 +1646,17 @@ class PatientService:
         if role_name == "patient":
             raise ForbiddenException("Patients are not authorized to export patient records")
 
-        raw_role_name = current_user.role.name if (current_user and current_user.role and hasattr(current_user.role, "name")) else role_name
-        if raw_role_name != UserRole.SUPER_ADMIN and current_user is not None:
+        raw_role_name = (
+            current_user.role.name
+            if (current_user and current_user.role and hasattr(current_user.role, "name"))
+            else role_name
+        )
+        role_norm = str(raw_role_name or "").strip().lower().replace("_", " ")
+        is_super_admin = role_norm == UserRole.SUPER_ADMIN.lower()
+        if not is_super_admin and current_user is not None:
             hospital_id = self._resolve_tenant_hospital_id(current_user)
+            if hospital_id is None:
+                raise ForbiddenException("Hospital context is required to export patients")
         else:
             if hospital_id is None and current_user is not None:
                 hospital_id = self._resolve_tenant_hospital_id(current_user)
@@ -1095,9 +1689,9 @@ class PatientService:
                 patients = []
             else:
                 if status:
-                    patients = await self.repo.filter_patients(status=status, limit=10000, nurse_id=nurse_id, hospital_id=hospital_id)
+                    patients = await self.repo.filter_patients(status=status, limit=None, nurse_id=nurse_id, hospital_id=hospital_id)
                 else:
-                    patients = await self.repo.list_all(limit=10000, nurse_id=nurse_id, hospital_id=hospital_id)
+                    patients = await self.repo.list_all(limit=None, nurse_id=nurse_id, hospital_id=hospital_id)
         else:
             allowed_patient_ids = await self._resolve_allowed_patient_ids(current_user)
             if allowed_patient_ids is not None and len(allowed_patient_ids) == 0:
@@ -1106,13 +1700,13 @@ class PatientService:
                 if status:
                     patients = await self.repo.filter_patients(
                         status=status,
-                        limit=10000,
+                        limit=None,
                         allowed_patient_ids=allowed_patient_ids,
                         hospital_id=hospital_id,
                     )
                 else:
                     patients = await self.repo.list_all(
-                        limit=10000,
+                        limit=None,
                         allowed_patient_ids=allowed_patient_ids,
                         hospital_id=hospital_id,
                     )
@@ -1228,7 +1822,11 @@ class PatientService:
 
             ws.row_dimensions[5].height = 24
 
-            # Data rows start at row 6
+            # Data rows start at row 6 (reuse Alignment instances & track column widths in one pass)
+            center_top_align = Alignment(horizontal="center", vertical="top")
+            left_top_wrap_align = Alignment(horizontal="left", vertical="top", wrap_text=True)
+            col_max_lens = [len(h) for h in headers]
+
             for sr_no, p in enumerate(patients, start=1):
                 row_idx = sr_no + 5
                 row = [
@@ -1250,29 +1848,25 @@ class PatientService:
                     getattr(p, "family_history", None) or "",
                 ]
                 for col_idx, val in enumerate(row, start=1):
-                    cell = ws.cell(row=row_idx, column=col_idx, value=sanitize_excel_cell(val))
-                    if col_idx in (1, 4, 6, 7, 8):
-                        cell.alignment = Alignment(horizontal="center", vertical="top")
-                    else:
-                        cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                    sanitized = sanitize_excel_cell(val)
+                    cell = ws.cell(row=row_idx, column=col_idx, value=sanitized)
+                    cell.alignment = center_top_align if col_idx in (1, 4, 6, 7, 8) else left_top_wrap_align
+                    val_str = str(sanitized) if sanitized is not None else ""
+                    if val_str:
+                        if "\n" in val_str:
+                            cur_len = max(len(line) for line in val_str.split("\n"))
+                        else:
+                            cur_len = len(val_str)
+                        if cur_len > col_max_lens[col_idx - 1]:
+                            col_max_lens[col_idx - 1] = cur_len
 
             # Freeze panes at A6 and enable auto-filter on Row 5 table headers
             ws.freeze_panes = "A6"
             ws.auto_filter.ref = f"A5:P{len(patients) + 5}"
 
-            # Auto-fit column widths with reasonable padding and min/max limits
-            for col in ws.columns:
-                max_len = 0
-                col_letter = get_column_letter(col[0].column)
-                for cell in col:
-                    if cell.row < 5:
-                        continue
-                    val_str = str(cell.value or "")
-                    if "\n" in val_str:
-                        lines = val_str.split("\n")
-                        max_len = max(max_len, max(len(l) for l in lines))
-                    else:
-                        max_len = max(max_len, len(val_str))
+            # Apply auto-fit column widths computed during write pass
+            for col_idx, max_len in enumerate(col_max_lens, start=1):
+                col_letter = get_column_letter(col_idx)
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
             if logo_img is not None:
                 # Ensure Columns A+B together are at least ~200 px wide so 50mm (~189px) logo never overlaps Column C text
@@ -1293,66 +1887,409 @@ class PatientService:
             return stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
         elif format_type == "pdf":
-            from jinja2 import Environment, FileSystemLoader
-            from app.utils.pdf_generator import html_to_pdf
-            from app.utils.helpers import utc_now
-            env = Environment(loader=FileSystemLoader("app/templates"))
-            template = env.get_template("patients_export_template.html")
+            from fastapi.concurrency import run_in_threadpool
 
-            formatted_patients = []
-            for p in patients:
-                formatted_patients.append({
-                    "id": p.id,
-                    "patient_code": p.patient_code,
-                    "first_name": p.first_name,
-                    "last_name": p.last_name,
-                    "gender": p.gender,
-                    "dob": str(p.dob) if p.dob else "",
-                    "blood_group": p.blood_group,
-                    "phone": p.phone,
-                    "email": p.email,
-                    "full_address": format_full_address(p.address, p.city, p.state, p.pincode),
-                    "status": p.status,
-                    "diagnosis": p.diagnosis,
-                    "weight": p.weight if p.weight is not None else "-",
-                    "blood_pressure": p.blood_pressure or "-",
-                    "emergency_contact": format_emergency_contact(p.emergency_contact_name, p.emergency_contact_number, "<br/>"),
-                    "created_at": format_datetime_ist(p.created_at),
-                })
-
-            pdf_logo_src = None
-            if hospital_logo and os.path.exists(hospital_logo):
-                import base64
-                import mimetypes
-                mime_type, _ = mimetypes.guess_type(hospital_logo)
-                if not mime_type:
-                    mime_type = "image/png"
-                try:
-                    with open(hospital_logo, "rb") as f:
-                        b64_data = base64.b64encode(f.read()).decode("utf-8")
-                    pdf_logo_src = f"data:{mime_type};base64,{b64_data}"
-                except Exception:
-                    pdf_logo_src = None
-
-            html_content = template.render(
-                patients=formatted_patients,
-                generated_at=format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True),
+            generated_at = format_datetime_ist_12h(utc_now(), assume_utc_if_naive=True)
+            rows_data = [
+                (
+                    str(sr_no),
+                    p.patient_code or "-",
+                    f"{p.first_name or ''} {p.last_name or ''}".strip() or "-",
+                    p.gender or "-",
+                    str(p.dob) if p.dob else "-",
+                    p.blood_group or "-",
+                    str(p.weight) if p.weight is not None else "-",
+                    p.blood_pressure or "-",
+                    p.phone or "-",
+                    p.email or "-",
+                    format_full_address(p.address, p.city, p.state, p.pincode),
+                    format_emergency_contact(p.emergency_contact_name, p.emergency_contact_number, "\n"),
+                    p.diagnosis or "-",
+                    format_datetime_ist(p.created_at) or "-",
+                )
+                for sr_no, p in enumerate(patients, start=1)
+            ]
+            pdf_data = await run_in_threadpool(
+                self._render_patients_export_pdf,
+                rows_data=rows_data,
+                generated_at=generated_at,
                 hospital_name=hospital_name,
                 hospital_address=hospital_address,
                 hospital_phone=hospital_phone,
                 hospital_email=hospital_email,
                 hospital_website=branding.hospital_website,
-                hospital_logo=branding.logo_data_uri or pdf_logo_src,
+                hospital_logo_path=hospital_logo,
                 logo_data_uri=branding.logo_data_uri,
-                logo_base64=branding.logo_base64,
                 is_nabh_accredited=branding.is_nabh_accredited,
                 accreditation_logo_data_uri=branding.accreditation_logo_data_uri,
-                report_title="Patients Report",
-                total_records=len(patients),
             )
-
-            pdf_data = html_to_pdf(html_content)
             return pdf_data, "application/pdf"
+
+    @staticmethod
+    def _render_patients_export_pdf(
+        *,
+        rows_data: list[tuple[str, ...]],
+        generated_at: str,
+        hospital_name: str | None,
+        hospital_address: str | None,
+        hospital_phone: str | None,
+        hospital_email: str | None,
+        hospital_website: str | None,
+        hospital_logo_path: str | None,
+        logo_data_uri: str | None,
+        is_nabh_accredited: bool,
+        accreditation_logo_data_uri: str | None,
+    ) -> bytes:
+        """Render large patient lists (10k+ rows) directly with ReportLab canvas to avoid Chromium OOM/502."""
+        import base64
+        import os
+        from io import BytesIO
+        from pathlib import Path
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.units import mm
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfgen import canvas as rl_canvas
+
+        page_w, page_h = landscape(A4)
+        margin_x = 9 * mm
+        margin_top = 10 * mm
+        margin_bottom = 13 * mm
+        content_w = page_w - 2 * margin_x
+
+        font_dir = Path(__file__).resolve().parent.parent / "static" / "fonts"
+        registered_fonts = set(pdfmetrics.getRegisteredFontNames())
+        body_font = "Helvetica"
+        bold_font = "Helvetica-Bold"
+        devanagari_font = None
+
+        dejavu_path = font_dir / "DejaVuSans.ttf"
+        if dejavu_path.is_file():
+            if "DejaVuSans" not in registered_fonts:
+                try:
+                    pdfmetrics.registerFont(TTFont("DejaVuSans", str(dejavu_path)))
+                    registered_fonts.add("DejaVuSans")
+                except Exception:
+                    pass
+            if "DejaVuSans" in registered_fonts:
+                body_font = "DejaVuSans"
+
+        noto_path = font_dir / "NotoSansDevanagari-Regular.ttf"
+        if noto_path.is_file():
+            if "NotoSansDevanagari" not in registered_fonts:
+                try:
+                    pdfmetrics.registerFont(TTFont("NotoSansDevanagari", str(noto_path)))
+                    registered_fonts.add("NotoSansDevanagari")
+                except Exception:
+                    pass
+            if "NotoSansDevanagari" in registered_fonts:
+                devanagari_font = "NotoSansDevanagari"
+
+        # 14 columns matching patients_export_template.html widths (%)
+        col_specs = [
+            ("Sr.", 0.035, "center"),
+            ("Patient Code", 0.115, "left"),
+            ("Full Name", 0.095, "left"),
+            ("Gender", 0.045, "center"),
+            ("DOB", 0.060, "left"),
+            ("Blood", 0.035, "center"),
+            ("Wt", 0.035, "center"),
+            ("BP", 0.045, "left"),
+            ("Phone", 0.080, "left"),
+            ("Email", 0.115, "left"),
+            ("Full Address", 0.115, "left"),
+            ("Emergency Contact", 0.095, "left"),
+            ("Diagnosis", 0.065, "left"),
+            ("Created At", 0.065, "left"),
+        ]
+        col_widths = [content_w * frac for _, frac, _ in col_specs]
+        col_xs = [margin_x]
+        for w in col_widths[:-1]:
+            col_xs.append(col_xs[-1] + w)
+
+        font_size = 6.2
+        header_font_size = 6.4
+        line_h = 7.6
+        pad_x = 2.5
+        pad_y = 2.2
+        table_header_h = 15.0
+
+        str_width = pdfmetrics.stringWidth
+        width_cache: dict[tuple[str, str], float] = {}
+
+        def _pick_font(text: str, is_header: bool = False) -> str:
+            if is_header:
+                return bold_font if not any("\u0900" <= ch <= "\u097f" for ch in text) else (devanagari_font or body_font)
+            if devanagari_font and any("\u0900" <= ch <= "\u097f" for ch in text):
+                return devanagari_font
+            return body_font
+
+        def _measure(text: str, f_name: str, f_size: float) -> float:
+            if f_size == font_size:
+                key = (text, f_name)
+                cached = width_cache.get(key)
+                if cached is None:
+                    cached = str_width(text, f_name, f_size)
+                    if len(width_cache) < 20000:
+                        width_cache[key] = cached
+                return cached
+            return str_width(text, f_name, f_size)
+
+        def _wrap_cell(text: str, max_w: float, f_name: str, max_lines: int = 3) -> list[str]:
+            if not text:
+                return ["-"]
+            lines: list[str] = []
+            for para in text.split("\n"):
+                para = para.strip()
+                if not para:
+                    continue
+                if _measure(para, f_name, font_size) <= max_w:
+                    lines.append(para)
+                else:
+                    words = para.split()
+                    cur = ""
+                    for word in words:
+                        cand = f"{cur} {word}".strip()
+                        if _measure(cand, f_name, font_size) <= max_w:
+                            cur = cand
+                        else:
+                            if cur:
+                                lines.append(cur)
+                                if len(lines) >= max_lines:
+                                    break
+                            # Hard-slice very long unbroken tokens (emails/codes)
+                            while _measure(word, f_name, font_size) > max_w and len(word) > 1:
+                                approx = max(1, int(len(word) * max_w / max(_measure(word, f_name, font_size), 1.0)))
+                                while approx > 1 and _measure(word[:approx], f_name, font_size) > max_w:
+                                    approx -= 1
+                                lines.append(word[:approx])
+                                word = word[approx:]
+                                if len(lines) >= max_lines:
+                                    break
+                            cur = word
+                        if len(lines) >= max_lines:
+                            break
+                    if cur and len(lines) < max_lines:
+                        lines.append(cur)
+                if len(lines) >= max_lines:
+                    break
+            return lines or ["-"]
+
+        def _load_image_reader(path: str | None, data_uri: str | None):
+            try:
+                if path and os.path.exists(path):
+                    return ImageReader(path)
+                if data_uri and "," in data_uri:
+                    b64_part = data_uri.split(",", 1)[1].strip()
+                    return ImageReader(BytesIO(base64.b64decode(b64_part)))
+            except Exception:
+                return None
+            return None
+
+        logo_reader = _load_image_reader(hospital_logo_path, logo_data_uri)
+        nabh_reader = _load_image_reader(None, accreditation_logo_data_uri) if is_nabh_accredited else None
+
+        buf = BytesIO()
+        c = rl_canvas.Canvas(buf, pagesize=landscape(A4), pageCompression=1)
+        h_name = hospital_name or "NexaCare Hospital"
+        total_records = len(rows_data)
+        c.setTitle(f"{h_name} - Patients Report")
+
+        # Colors matching HTML template
+        blue_brand = colors.HexColor("#1e40af")
+        blue_line = colors.HexColor("#2563eb")
+        slate_sub = colors.HexColor("#475569")
+        slate_muted = colors.HexColor("#64748b")
+        border_col = colors.HexColor("#cbd5e1")
+        header_border = colors.HexColor("#222222")
+        zebra_col = colors.HexColor("#f8fafc")
+        dark_text = colors.HexColor("#111111")
+
+        page_num = 1
+
+        def _draw_first_page_header() -> float:
+            top_y = page_h - margin_top
+            header_bottom_y = top_y - 42
+            x_text = margin_x
+
+            if logo_reader is not None:
+                try:
+                    iw, ih = logo_reader.getSize()
+                    target_w = min(46 * mm, 130)
+                    target_h = (ih / iw) * target_w if iw > 0 else 36
+                    if target_h > 38:
+                        target_w = target_w * (38 / target_h)
+                        target_h = 38
+                    c.drawImage(logo_reader, margin_x, top_y - target_h, width=target_w, height=target_h, mask="auto")
+                    c.setStrokeColor(border_col)
+                    c.setLineWidth(0.7)
+                    c.line(margin_x + target_w + 6, top_y, margin_x + target_w + 6, header_bottom_y + 4)
+                    x_text = margin_x + target_w + 12
+                except Exception:
+                    x_text = margin_x
+
+            c.setFillColor(blue_brand)
+            c.setFont(bold_font, 13)
+            c.drawString(x_text, top_y - 13, h_name[:70])
+
+            sub_y = top_y - 24
+            c.setFillColor(slate_sub)
+            c.setFont(body_font, 7.5)
+            if hospital_address:
+                c.drawString(x_text, sub_y, hospital_address[:95])
+                sub_y -= 9
+            contact_parts = []
+            if hospital_phone:
+                contact_parts.append(f"Phone: {hospital_phone}")
+            if hospital_email:
+                contact_parts.append(f"Email: {hospital_email}")
+            if hospital_website:
+                contact_parts.append(f"Web: {hospital_website}")
+            if contact_parts:
+                c.drawString(x_text, sub_y, " • ".join(contact_parts)[:105])
+
+            right_edge = page_w - margin_x
+            if nabh_reader is not None:
+                try:
+                    iw, ih = nabh_reader.getSize()
+                    nw = min(56, (iw / ih) * 34 if ih > 0 else 34)
+                    nh = min(34, (ih / iw) * nw if iw > 0 else 34)
+                    c.drawImage(nabh_reader, right_edge - nw, top_y - nh - 2, width=nw, height=nh, mask="auto")
+                    right_edge -= nw + 8
+                except Exception:
+                    pass
+
+            c.setFillColor(dark_text)
+            c.setFont(bold_font, 12)
+            c.drawRightString(right_edge, top_y - 14, "PATIENTS REPORT")
+            c.setFillColor(slate_sub)
+            c.setFont(body_font, 7.5)
+            c.drawRightString(right_edge, top_y - 26, f"Total Records: {total_records}  |  Generated At: {generated_at}")
+
+            c.setStrokeColor(blue_line)
+            c.setLineWidth(1.4)
+            c.line(margin_x, header_bottom_y, page_w - margin_x, header_bottom_y)
+            return header_bottom_y - 6
+
+        def _draw_table_header(y_top: float) -> float:
+            y_bot = y_top - table_header_h
+            c.setFillColor(colors.white)
+            c.rect(margin_x, y_bot, content_w, table_header_h, fill=1, stroke=0)
+            c.setStrokeColor(border_col)
+            c.setLineWidth(0.45)
+            c.rect(margin_x, y_bot, content_w, table_header_h, fill=0, stroke=1)
+            c.setFillColor(colors.black)
+            c.setFont(bold_font, header_font_size)
+            for idx, (label, _, align) in enumerate(col_specs):
+                x0 = col_xs[idx]
+                w = col_widths[idx]
+                if idx > 0:
+                    c.setStrokeColor(border_col)
+                    c.line(x0, y_bot, x0, y_top)
+                ty = y_bot + (table_header_h - header_font_size) / 2.0 + 1.0
+                if align == "center":
+                    c.drawCentredString(x0 + w / 2.0, ty, label)
+                else:
+                    c.drawString(x0 + pad_x, ty, label)
+            c.setStrokeColor(header_border)
+            c.setLineWidth(1.0)
+            c.line(margin_x, y_bot, page_w - margin_x, y_bot)
+            return y_bot
+
+        def _draw_page_footer(p_no: int) -> None:
+            c.setFillColor(slate_sub)
+            c.setFont(body_font, 7.5)
+            c.drawCentredString(page_w / 2.0, 6 * mm, f"Page {p_no}")
+
+        y = _draw_first_page_header()
+        y = _draw_table_header(y)
+        _draw_page_footer(page_num)
+
+        for row_idx, row_vals in enumerate(rows_data):
+            wrapped_cols: list[tuple[list[str], str]] = []
+            max_lines = 1
+            for col_idx, val in enumerate(row_vals):
+                f_name = _pick_font(val)
+                cell_w = col_widths[col_idx] - 2 * pad_x
+                # Created At splits date and time on two lines
+                if col_idx == 13 and val and val != "-" and " " in val:
+                    d_part, t_part = val.split(" ", 1)
+                    lines = [d_part, t_part]
+                else:
+                    lines = _wrap_cell(val, cell_w, f_name, max_lines=3)
+                wrapped_cols.append((lines, f_name))
+                if len(lines) > max_lines:
+                    max_lines = len(lines)
+
+            row_h = max_lines * line_h + 2 * pad_y
+            if y - row_h < margin_bottom:
+                c.showPage()
+                page_num += 1
+                y = _draw_table_header(page_h - margin_top)
+                _draw_page_footer(page_num)
+
+            y_bot = y - row_h
+            if row_idx % 2 == 1:
+                c.setFillColor(zebra_col)
+                c.rect(margin_x, y_bot, content_w, row_h, fill=1, stroke=0)
+
+            c.setStrokeColor(border_col)
+            c.setLineWidth(0.35)
+            c.rect(margin_x, y_bot, content_w, row_h, fill=0, stroke=1)
+
+            c.setFillColor(dark_text)
+            for col_idx, (lines, f_name) in enumerate(wrapped_cols):
+                x0 = col_xs[col_idx]
+                w = col_widths[col_idx]
+                align = col_specs[col_idx][2]
+                if col_idx > 0:
+                    c.line(x0, y_bot, x0, y)
+                c.setFont(f_name, font_size)
+                ty = y - pad_y - font_size
+                for line in lines:
+                    if align == "center":
+                        c.drawCentredString(x0 + w / 2.0, ty, line)
+                    else:
+                        c.drawString(x0 + pad_x, ty, line)
+                    ty -= line_h
+
+            y = y_bot
+
+        # Footer block after last row
+        footer_h = 34
+        if y - footer_h - 8 < margin_bottom:
+            c.showPage()
+            page_num += 1
+            y = page_h - margin_top
+            _draw_page_footer(page_num)
+
+        fy = y - 10
+        c.setStrokeColor(border_col)
+        c.setLineWidth(1.0)
+        c.line(margin_x, fy, page_w - margin_x, fy)
+        c.setFillColor(dark_text)
+        c.setFont(bold_font, 7.5)
+        c.drawCentredString(page_w / 2.0, fy - 11, f"{h_name} - Patient Management Export")
+        c.setFillColor(slate_muted)
+        c.setFont(body_font, 6.8)
+        c.drawCentredString(
+            page_w / 2.0,
+            fy - 20,
+            "This is an official computer-generated report and does not require a physical signature.",
+        )
+        if hospital_phone or hospital_email:
+            parts = []
+            if hospital_phone:
+                parts.append(f"Phone: {hospital_phone}")
+            if hospital_email:
+                parts.append(f"Email: {hospital_email}")
+            c.setFillColor(slate_sub)
+            c.drawCentredString(page_w / 2.0, fy - 29, "For inquiries: " + " | ".join(parts))
+
+        c.save()
+        return buf.getvalue()
 
     @staticmethod
     def _clean_display_text(value: object, default: str = "-") -> str:

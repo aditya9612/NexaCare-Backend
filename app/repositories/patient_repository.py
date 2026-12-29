@@ -56,7 +56,7 @@ class PatientRepository:
     async def list_all(
         self,
         skip: int = 0,
-        limit: int = 20,
+        limit: int | None = 20,
         sort_by: str = "created_at",
         sort_order: str = "desc",
         start_date: date | None = None,
@@ -96,7 +96,11 @@ class PatientRepository:
 
         column = getattr(Patient, sort_by, Patient.created_at)
         query = query.order_by(column.desc() if sort_order == "desc" else column.asc())
-        result = await self.db.execute(query.offset(skip).limit(limit))
+        if skip:
+            query = query.offset(skip)
+        if limit is not None:
+            query = query.limit(limit)
+        result = await self.db.execute(query)
         return list(result.scalars().all())
 
     async def count_all(
@@ -475,7 +479,7 @@ class PatientRepository:
         blood_group: str | None = None,
         status: str | None = None,
         skip: int = 0,
-        limit: int = 20,
+        limit: int | None = 20,
         nurse_id: int | None = None,
         allowed_patient_ids: list[int] | None = None,
         hospital_id: int | None = None,
@@ -487,7 +491,11 @@ class PatientRepository:
             query = query.where(Patient.blood_group == blood_group)
         if status:
             query = query.where(Patient.status == status)
-        result = await self.db.execute(query.offset(skip).limit(limit))
+        if skip:
+            query = query.offset(skip)
+        if limit is not None:
+            query = query.limit(limit)
+        result = await self.db.execute(query)
         return list(result.scalars().all())
 
     async def count_filter(

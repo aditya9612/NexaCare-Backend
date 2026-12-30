@@ -95,3 +95,17 @@ async def delete_clinical_record(
     await ClinicalRecordService(db).delete_record(record_id, current_user.id, current_user=current_user, hospital_id=hospital_id)
     return APIResponse(message="Record deleted successfully", data=MessageResponse(message="Soft deleted"))
 
+
+@router.post("/{record_id}/sign-off", response_model=APIResponse[ClinicalRecordResponse])
+async def sign_off_clinical_record(
+    record_id: int,
+    db: DbSession,
+    current_user: CurrentUser,
+    _: User = Depends(require_roles(UserRole.DOCTOR, allow_admin=False)),
+):
+    """Physician online legal sign-off for draft clinical records created offline.
+    Strictly restricted to authenticated physicians (no administrator impersonation).
+    """
+    record = await ClinicalRecordService(db).sign_off_record(record_id, current_user.id, current_user=current_user)
+    return APIResponse(message="Clinical record successfully signed off and finalized", data=record)
+

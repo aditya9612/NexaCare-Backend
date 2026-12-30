@@ -44,6 +44,6 @@ class ExceptionMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=400, content={"detail": str(exc)})
         except Exception as exc:
             logger.exception("Unhandled error on %s: %s", request.url.path, exc)
-            error_detail = str(exc) if getattr(settings, "DEBUG", False) else f"Internal server error: {str(exc)}"
+            error_detail = str(exc) if getattr(settings, "DEBUG", False) else "Internal server error"
             return JSONResponse(status_code=500, content={"detail": error_detail})
 

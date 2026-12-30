@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date, Float, ForeignKey, String, Text
+from sqlalchemy import Boolean, Date, Float, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -58,6 +58,10 @@ class Patient(Base, TimestampMixin, SoftDeleteMixin):
         ForeignKey("doctors.id", ondelete="SET NULL"), nullable=True, index=True
     )
     referral_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Offline-first sync provisional identity tracking (Phase 3 additive)
+    is_provisional: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", index=True)
+    registration_status: Mapped[str] = mapped_column(String(50), default="FINALIZED", server_default="FINALIZED", index=True)
 
     appointments = relationship("Appointment", back_populates="patient")
     documents = relationship("PatientDocument", back_populates="patient", cascade="all, delete-orphan")

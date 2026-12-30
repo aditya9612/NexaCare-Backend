@@ -65,6 +65,12 @@ class DischargeService:
         if data.patient_id and appointment.patient_id and data.patient_id != appointment.patient_id:
             raise BadRequestException("Provided patient_id does not match the patient linked to this appointment.")
 
+        if effective_patient_id:
+            from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+            await check_patient_not_provisional_by_id(
+                effective_patient_id, hospital_id or appointment.hospital_id, self.db
+            )
+
         # 2. Check IPD/Emergency eligibility: appointment_type in ("IPD", "EMERGENCY") and admission_status in ("Admitted", "Admit Recommended")
         appt_type = (appointment.appointment_type or "").strip().upper()
         adm_status = (appointment.admission_status or "").strip().lower()
@@ -269,6 +275,9 @@ class DischargeService:
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
+
         if discharge.discharge_status == "DISCHARGED":
             raise BadRequestException("Cannot modify clearance for an already discharged patient.")
 
@@ -312,6 +321,9 @@ class DischargeService:
         discharge = await self.repo.get_by_id(discharge_id, hospital_id=hospital_id)
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
+
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
 
         if discharge.discharge_status == "DISCHARGED":
             raise BadRequestException("Cannot generate or modify final bill for an already discharged patient.")
@@ -1150,6 +1162,9 @@ class DischargeService:
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
+
         if discharge.discharge_status == "DISCHARGED":
             raise BadRequestException("Cannot modify clearance for an already discharged patient.")
 
@@ -1226,6 +1241,9 @@ class DischargeService:
         discharge = await self.repo.get_by_id(discharge_id, hospital_id=hospital_id)
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
+
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
 
         if discharge.discharge_status == "DISCHARGED":
             raise BadRequestException("Cannot modify payment for an already discharged patient.")
@@ -1472,6 +1490,9 @@ class DischargeService:
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
+
         # Idempotent: If already discharged, return immediately
         if discharge.discharge_status == "DISCHARGED":
             return DischargeResponse.model_validate(discharge)
@@ -1578,6 +1599,9 @@ class DischargeService:
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
+
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
             from app.services.patient_service import PatientService
             allowed_ids = await PatientService(self.db)._resolve_allowed_patient_ids(current_user)
@@ -1625,6 +1649,9 @@ class DischargeService:
         discharge = await self.repo.get_by_id(discharge_id, hospital_id=hospital_id)
         if not discharge:
             raise NotFoundException(f"Discharge with id {discharge_id} not found")
+
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(discharge.patient_id, hospital_id or getattr(discharge, "hospital_id", None), self.db)
 
         if current_user and current_user.role and current_user.role.name.lower() == "patient":
             from app.services.patient_service import PatientService

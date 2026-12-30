@@ -422,6 +422,9 @@ class LabService:
         if not patient:
             raise NotFoundException("Patient not found")
 
+        from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+        verify_patient_not_provisional(patient)
+
         # Validate doctor existence if provided
         if data.doctor_id is not None:
             from app.models.doctor_model import Doctor

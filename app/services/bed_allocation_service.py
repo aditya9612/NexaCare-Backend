@@ -513,6 +513,9 @@ class BedAllocationService:
         if bed.hospital_id is not None and patient.hospital_id is not None and bed.hospital_id != patient.hospital_id:
             raise BadRequestException("Cannot allocate bed: Patient and Bed belong to different hospitals.")
 
+        from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+        verify_patient_not_provisional(patient)
+
         if patient.status == PatientStatus.INACTIVE:
             raise BadRequestException(
                 "Cannot allocate a bed to an inactive patient. Please activate the patient first."
@@ -867,6 +870,8 @@ class BedAllocationService:
             raise BadRequestException(f"Target bed '{target_bed.name}' is currently unavailable.")
 
         patient = await self.get_patient(source_bed.patient_id, current_user=current_user)
+        from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+        verify_patient_not_provisional(patient)
 
         allocation_time = source_bed.allocation_time
         admission_date = source_bed.admission_date

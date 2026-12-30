@@ -74,8 +74,23 @@ class ClinicalRecordResponse(BaseSchema):
     notes: Optional[str] = None
     patient_name: Optional[str] = None
     doctor_name: Optional[str] = None
+    is_draft: bool = False
+    is_finalized: bool = True
+    signed_by_doctor_id: Optional[int] = None
+    signed_at: Optional[datetime] = None
+    sync_op_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("is_draft", mode="before")
+    @classmethod
+    def default_is_draft(cls, v):
+        return False if v is None else v
+
+    @field_validator("is_finalized", mode="before")
+    @classmethod
+    def default_is_finalized(cls, v):
+        return True if v is None else v
 
 
 ClinicalRecordListResponse = PaginatedResponse[ClinicalRecordResponse]

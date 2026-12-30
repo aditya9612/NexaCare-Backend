@@ -662,6 +662,24 @@ class AppointmentService:
         )
         appointment = await self.repo.create(appointment)
         await self.audit_repo.create("create", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=appointment.hospital_id,
+            entity_type="appointment",
+            entity_id=appointment.id,
+            operation_type="ONLINE_CREATE",
+            payload={
+                "id": appointment.id,
+                "appointment_number": appointment.appointment_number,
+                "patient_id": appointment.patient_id,
+                "doctor_id": appointment.doctor_id,
+                "appointment_date": appointment.appointment_date.isoformat() if appointment.appointment_date else None,
+                "appointment_time": appointment.appointment_time.isoformat() if appointment.appointment_time else None,
+                "appointment_status": appointment.appointment_status,
+                "queue_status": appointment.queue_status,
+            },
+        )
         await self._notify_confirmation_safely(appointment, user_id)
 
         allocated_bed = None
@@ -865,6 +883,14 @@ class AppointmentService:
             raise NotFoundException("Appointment not found")
         await self.repo.delete(appointment)
         await self.audit_repo.create("delete", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_tombstone(
+            self.db,
+            hospital_id=appointment.hospital_id or target_hospital_id,
+            entity_type="appointment",
+            entity_id=appointment.id,
+            reason="Appointment deleted",
+        )
 
     async def reschedule(self, data: RescheduleRequest, user_id: int, current_user = None, hospital_id: int | None = None) -> AppointmentResponse:
         from app.core.dependencies import resolve_tenant_id
@@ -903,6 +929,21 @@ class AppointmentService:
         await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("reschedule", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=appointment.hospital_id or target_hospital_id,
+            entity_type="appointment",
+            entity_id=appointment.id,
+            operation_type="ONLINE_RESCHEDULE",
+            payload={
+                "id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "appointment_date": appointment.appointment_date.isoformat() if appointment.appointment_date else None,
+                "appointment_time": appointment.appointment_time.isoformat() if appointment.appointment_time else None,
+                "appointment_status": appointment.appointment_status,
+            },
+        )
 
         try:
             patient = await self.patient_repo.get_by_id(appointment.patient_id)
@@ -961,6 +1002,20 @@ class AppointmentService:
         await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("cancel", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=appointment.hospital_id or target_hospital_id,
+            entity_type="appointment",
+            entity_id=appointment.id,
+            operation_type="ONLINE_CANCEL",
+            payload={
+                "id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "appointment_status": appointment.appointment_status,
+                "queue_status": appointment.queue_status,
+            },
+        )
 
         try:
             patient = await self.patient_repo.get_by_id(appointment.patient_id)
@@ -1015,11 +1070,37 @@ class AppointmentService:
             raise BadRequestException("Cannot confirm a cancelled appointment")
         elif appointment.appointment_status == AppointmentStatus.NO_SHOW:
             raise BadRequestException("Cannot confirm a no-show appointment")
-            
+
+        # Validate online doctor schedule/slot availability for offline walk-in requests
+        # so stale offline slot assumptions are never confirmed blindly.
+        if getattr(appointment, "booking_source", None) == "offline_sync":
+            await self.validation_service.validate(
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                exclude_id=appointment.id,
+            )
+            if appointment.queue_status == "PENDING_ALLOCATION":
+                appointment.queue_status = "WAITING"
+
         appointment.appointment_status = AppointmentStatus.CONFIRMED
         await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("confirm", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=appointment.hospital_id or target_hospital_id,
+            entity_type="appointment",
+            entity_id=appointment.id,
+            operation_type="ONLINE_CONFIRM",
+            payload={
+                "id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "appointment_status": appointment.appointment_status,
+                "queue_status": appointment.queue_status,
+            },
+        )
         await self._notify_confirmation_safely(appointment, user_id)
         return AppointmentResponse.model_validate(appointment)
 
@@ -1987,6 +2068,13 @@ class AppointmentService:
         if not appointment:
             raise NotFoundException("Appointment not found")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(
+            appointment.patient_id,
+            hospital_id or getattr(appointment, "hospital_id", None),
+            self.db,
+        )
+
         doctor = await self.doctor_repo.get_by_user_id(user_id)
         if doctor and appointment.doctor_id != doctor.id:
             from app.models.user_model import User
@@ -2144,6 +2232,19 @@ class AppointmentService:
         await self._deactivate_nurse_assignments_if_discharged(appointment)
         appointment = await self.repo.update(appointment)
         await self.audit_repo.create("update_triage", "appointments", user_id=user_id, resource_id=str(appointment.id), hospital_id=appointment.hospital_id)
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=appointment.hospital_id or hospital_id,
+            entity_type="triage_assessment",
+            entity_id=appointment.id,
+            operation_type="ONLINE_TRIAGE_UPDATE",
+            payload={
+                "appointment_id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "triage_level": appointment.triage_level,
+            },
+        )
         return AppointmentResponse.model_validate(appointment)
 
     async def update_disposition(

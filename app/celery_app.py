@@ -21,6 +21,7 @@ celery_app = Celery(
         "app.tasks.faq_ai_tasks",
         "app.tasks.email_tasks",
         "app.tasks.nurse_tasks",
+        "app.tasks.sync_attachment_tasks",
     ],
 )
 

@@ -33,6 +33,11 @@ class TransactionService:
         if target_hospital_id and getattr(data, "hospital_id", None) is not None:
             validate_tenant_body_match(data.hospital_id, target_hospital_id)
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(
+            billing.patient_id, target_hospital_id or getattr(billing, "hospital_id", None), self.db
+        )
+
         if billing.status == BillingStatus.CANCELLED:
             raise BadRequestException("Cannot add transaction to a cancelled bill")
 

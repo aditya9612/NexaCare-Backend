@@ -394,6 +394,22 @@ class PatientService:
             )
             await self.repo.add_document(doc)
         await self.audit_repo.create("create", "patients", user_id=user_id, resource_id=str(patient.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=patient.hospital_id,
+            entity_type="patient",
+            entity_id=patient.id,
+            operation_type="ONLINE_CREATE",
+            payload={
+                "id": patient.id,
+                "patient_code": patient.patient_code,
+                "first_name": patient.first_name,
+                "last_name": patient.last_name,
+                "is_provisional": bool(getattr(patient, "is_provisional", False) is True),
+                "registration_status": getattr(patient, "registration_status", "FINALIZED"),
+            },
+        )
         if notify_admins and hospital_id is not None:
             try:
                 from app.services.notification_service import NotificationService
@@ -454,6 +470,23 @@ class PatientService:
         if patient.referred_by_id:
             await self.db.refresh(patient, attribute_names=["referrer"])
         await self.audit_repo.create("update", "patients", user_id=user_id, resource_id=str(patient.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=patient.hospital_id or target_hospital_id,
+            entity_type="patient",
+            entity_id=patient.id,
+            operation_type="ONLINE_UPDATE",
+            payload={
+                "id": patient.id,
+                "patient_code": patient.patient_code,
+                "first_name": patient.first_name,
+                "last_name": patient.last_name,
+                "status": patient.status,
+                "is_provisional": bool(getattr(patient, "is_provisional", False) is True),
+                "registration_status": getattr(patient, "registration_status", "FINALIZED"),
+            },
+        )
         return PatientResponse.model_validate(patient)
 
     async def delete(self, patient_id: int, user_id: int, current_user = None, hospital_id: int | None = None) -> None:
@@ -496,6 +529,14 @@ class PatientService:
             if user:
                 user.is_active = False
         await self.audit_repo.create("delete", "patients", user_id=user_id, resource_id=str(patient.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_tombstone(
+            self.db,
+            hospital_id=patient.hospital_id or target_hospital_id,
+            entity_type="patient",
+            entity_id=patient.id,
+            reason="Patient soft-deleted",
+        )
 
     async def search(self, q: str, page: int = 1, size: int = 20, current_user = None):
         hospital_id = self._resolve_tenant_hospital_id(current_user)

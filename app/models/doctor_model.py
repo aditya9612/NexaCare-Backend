@@ -32,7 +32,9 @@ class Doctor(Base, TimestampMixin):
     department = relationship("Department", back_populates="doctors")
     appointments = relationship("Appointment", back_populates="doctor")
     schedules = relationship("DoctorSchedule", back_populates="doctor", cascade="all, delete-orphan")
-    clinical_records = relationship("ClinicalRecord", back_populates="doctor")
+    clinical_records = relationship(
+        "ClinicalRecord", back_populates="doctor", foreign_keys="[ClinicalRecord.doctor_id]"
+    )
     hospital = relationship("Hospital", foreign_keys=[hospital_id], lazy="selectin")
 
     @property

@@ -551,6 +551,8 @@ class PharmacyService:
         patient_exists = await self.db.scalar(patient_stmt)
         if not patient_exists:
             raise NotFoundException("Patient not found")
+        from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+        verify_patient_not_provisional(patient_exists)
 
         # 3. Verify Appointment exists and belongs to active tenant
         appointment_stmt = select(Appointment).where(Appointment.id == data.appointment_id)
@@ -1170,6 +1172,11 @@ class PharmacyService:
         if not prescription:
             raise NotFoundException("Prescription not found")
         hospital_id = target_hospital_id or prescription.hospital_id
+
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(
+            prescription.patient_id, hospital_id or getattr(prescription, "hospital_id", None), self.db
+        )
         if (prescription.status or "").lower() in ["completed", "dispensed"]:
             raise BadRequestException("Prescription has already been dispensed")
         if (prescription.status or "").lower() == "cancelled":
@@ -1370,6 +1377,8 @@ class PharmacyService:
             patient = await self.patient_repo.get_by_id(data.patient_id)
             if not patient:
                 raise NotFoundException("Patient not found")
+            from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+            verify_patient_not_provisional(patient)
 
         prescription = None
         if data.prescription_id is not None:
@@ -1380,6 +1389,8 @@ class PharmacyService:
                 raise BadRequestException("Prescription does not belong to this patient")
             if data.patient_id is None:
                 data.patient_id = prescription.patient_id
+                from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+                await check_patient_not_provisional_by_id(prescription.patient_id, hospital_id, self.db)
 
             # Prevent duplicate invoices for the same prescription
             existing_invoice = await self.invoice_repo.get_by_prescription_id(data.prescription_id, hospital_id=hospital_id)

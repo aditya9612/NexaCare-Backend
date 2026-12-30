@@ -760,17 +760,31 @@ async def list_documents(
 
 def _resolve_document_file_path(stored_path: str) -> str | None:
     import os
+    from pathlib import Path
     from app.core.config import settings
 
+    if not stored_path or "\x00" in stored_path or ".." in Path(stored_path).parts:
+        return None
+
+    upload_root = Path(settings.UPLOAD_DIR).resolve()
     candidates = [
         stored_path,
         os.path.join(settings.UPLOAD_DIR, "secure", os.path.basename(stored_path)),
         os.path.join(settings.UPLOAD_DIR, "patients", os.path.basename(stored_path)),
         os.path.join(settings.UPLOAD_DIR, stored_path.lstrip("/\\")),
     ]
-    for p in candidates:
-        if os.path.isfile(p):
-            return p
+    for raw_p in candidates:
+        cand = Path(raw_p)
+        if cand.is_symlink():
+            continue
+        try:
+            resolved = cand.resolve()
+        except Exception:
+            continue
+        if not resolved.is_relative_to(upload_root):
+            continue
+        if resolved.is_file() and not resolved.is_symlink():
+            return str(resolved)
     return None
 
 
@@ -884,7 +898,7 @@ async def view_patient_document_by_path(
         mime_type = "application/octet-stream"
         
     return FileResponse(
-        path=doc.file_path,
+        path=resolved_path,
         media_type=mime_type,
         content_disposition_type="inline"
     )

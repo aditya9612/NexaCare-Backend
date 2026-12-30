@@ -291,6 +291,9 @@ class BillingService:
         if not patient:
             raise NotFoundException("Patient not found")
 
+        from app.core.guards.provisional_patient_guard import verify_patient_not_provisional
+        verify_patient_not_provisional(patient)
+
         appointment_id = data.appointment_id if (data.appointment_id and data.appointment_id > 0) else None
 
         if appointment_id is not None:
@@ -996,6 +999,9 @@ class BillingService:
         if billing.status in [BillingStatus.CANCELLED, BillingStatus.REFUNDED, "partially_refunded"]:
             raise BadRequestException(f"Cannot collect payment on {billing.status} bill")
 
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(billing.patient_id, hospital_id or getattr(billing, "hospital_id", None), self.db)
+
         # Defensive normalization
         method = data.payment_method.strip().lower()
         if method == "cheques":
@@ -1144,6 +1150,11 @@ class BillingService:
             invoice = res.scalar_one_or_none()
             if not invoice:
                 raise NotFoundException("Billing record not found")
+            if getattr(invoice, "patient_id", None):
+                from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+                await check_patient_not_provisional_by_id(
+                    invoice.patient_id, hospital_id or getattr(invoice, "hospital_id", None), self.db
+                )
             if data.amount > (invoice.paid_amount or 0.0):
                 raise BadRequestException("Refund amount exceeds paid amount")
 
@@ -1197,6 +1208,9 @@ class BillingService:
 
         if data.amount > billing.paid_amount:
             raise BadRequestException("Refund amount exceeds paid amount")
+
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(billing.patient_id, hospital_id or getattr(billing, "hospital_id", None), self.db)
 
         payment = Payment(
             billing_id=billing_id,
@@ -1930,6 +1944,8 @@ class BillingService:
             return path, pdf_bytes
 
         issuing_hospital_id = getattr(billing, "hospital_id", None) or hospital_id
+        from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+        await check_patient_not_provisional_by_id(billing.patient_id, issuing_hospital_id, self.db)
         branding_ctx = await self._resolve_invoice_hospital_branding(
             issuing_hospital_id, current_user=current_user
         )
@@ -3153,6 +3169,14 @@ class InsuranceService:
         return InsuranceResponse.model_validate(insurance)
 
     async def submit_claim(self, data: InsuranceClaimCreate, user_id: int) -> InsuranceClaimResponse:
+        billing_repo = BillingRepository(self.db)
+        billing = await billing_repo.get_by_id(data.billing_id)
+        if billing:
+            from app.core.guards.provisional_patient_guard import check_patient_not_provisional_by_id
+            await check_patient_not_provisional_by_id(
+                billing.patient_id, getattr(billing, "hospital_id", None), self.db
+            )
+
         claim = InsuranceClaim(
             claim_number=generate_claim_number(),
             submitted_at=utc_now(),
@@ -3161,7 +3185,6 @@ class InsuranceService:
         claim = await self.claim_repo.create(claim)
         await self.audit_repo.create("create", "billing_claim", user_id=user_id, resource_id=str(claim.id))
 
-        billing = await self.repo.get_by_id(claim.billing_id)
         hospital_id = billing.hospital_id if billing else None
 
         from app.services.transaction_history_service import TransactionHistoryService

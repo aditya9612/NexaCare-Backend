@@ -864,6 +864,20 @@ class NurseService:
         await self.audit_repo.create(
             action, "nurses", user_id=user_id, resource_id=str(attendance.id)
         )
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=getattr(nurse, "hospital_id", None) or getattr(user, "hospital_id", None),
+            entity_type="nurse_attendance",
+            entity_id=attendance.id,
+            operation_type="ONLINE_ATTENDANCE",
+            payload={
+                "id": attendance.id,
+                "nurse_id": attendance.nurse_id,
+                "attendance_date": attendance.attendance_date.isoformat() if attendance.attendance_date else None,
+                "status": attendance.status,
+            },
+        )
         return NurseAttendanceResponse.model_validate(attendance)
 
     async def auto_checkout_overdue_attendance(
@@ -1755,6 +1769,23 @@ class NurseService:
         await self.audit_repo.create(
             "create", "nurses", user_id=user_id, resource_id=str(vital.id)
         )
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=target_hospital_id,
+            entity_type="patient_vital",
+            entity_id=vital.id,
+            operation_type="ONLINE_CREATE",
+            payload={
+                "id": vital.id,
+                "patient_id": vital.patient_id,
+                "nurse_id": vital.nurse_id,
+                "temperature": vital.temperature,
+                "blood_pressure": vital.blood_pressure,
+                "pulse_rate": vital.pulse_rate,
+                "oxygen_saturation": vital.oxygen_saturation,
+            },
+        )
 
         # Check vital thresholds and trigger critical alert if breached
         await self._check_vital_thresholds_and_notify(
@@ -1956,6 +1987,23 @@ class NurseService:
         vital = await self.vital_repo.update(vital)
         await self.audit_repo.create(
             "update", "nurses", user_id=user_id, resource_id=str(vital.id)
+        )
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=target_hospital_id,
+            entity_type="patient_vital",
+            entity_id=vital.id,
+            operation_type="ONLINE_UPDATE",
+            payload={
+                "id": vital.id,
+                "patient_id": vital.patient_id,
+                "nurse_id": vital.nurse_id,
+                "temperature": vital.temperature,
+                "blood_pressure": vital.blood_pressure,
+                "pulse_rate": vital.pulse_rate,
+                "oxygen_saturation": vital.oxygen_saturation,
+            },
         )
 
         await self._check_vital_thresholds_and_notify(

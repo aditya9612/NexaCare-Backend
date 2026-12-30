@@ -90,6 +90,21 @@ class ClinicalRecordService:
         record = await self.record_repo.create(record)
 
         await self.audit_repo.create("create", "clinical_records", user_id=user_id, resource_id=str(record.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=record.hospital_id or target_hospital_id,
+            entity_type="clinical_record",
+            entity_id=record.id,
+            operation_type="ONLINE_CREATE",
+            payload={
+                "id": record.id,
+                "patient_id": record.patient_id,
+                "doctor_id": record.doctor_id,
+                "is_draft": bool(getattr(record, "is_draft", False)),
+                "is_finalized": bool(getattr(record, "is_finalized", True)),
+            },
+        )
         resp = self._to_response_schema(record)
 
         # Trigger doctor instruction notification
@@ -188,6 +203,10 @@ class ClinicalRecordService:
         if getattr(data, "hospital_id", None) is not None:
             validate_tenant_body_match(data.hospital_id, target_hospital_id or record.hospital_id)
 
+        # Legal Attestation Guard: Finalized records cannot be modified in-place
+        if getattr(record, "is_finalized", False) and not getattr(record, "is_draft", False):
+            raise BadRequestException("Finalized clinical records cannot be modified in-place. Create an addendum or new clinical record instead.")
+
         patient_id = data.patient_id if data.patient_id is not None else record.patient_id
         doctor_id = data.doctor_id if data.doctor_id is not None else record.doctor_id
         appointment_id = data.appointment_id if data.appointment_id is not None else record.appointment_id
@@ -198,6 +217,21 @@ class ClinicalRecordService:
 
         record = await self.record_repo.update(record)
         await self.audit_repo.create("update", "clinical_records", user_id=user_id, resource_id=str(record.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=record.hospital_id or target_hospital_id,
+            entity_type="clinical_record",
+            entity_id=record.id,
+            operation_type="ONLINE_UPDATE",
+            payload={
+                "id": record.id,
+                "patient_id": record.patient_id,
+                "doctor_id": record.doctor_id,
+                "is_draft": bool(getattr(record, "is_draft", False)),
+                "is_finalized": bool(getattr(record, "is_finalized", True)),
+            },
+        )
         resp = self._to_response_schema(record)
 
         # Trigger doctor instruction notification
@@ -237,3 +271,70 @@ class ClinicalRecordService:
 
         await self.record_repo.soft_delete(record)
         await self.audit_repo.create("delete", "clinical_records", user_id=user_id, resource_id=str(record.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_tombstone(
+            self.db,
+            hospital_id=record.hospital_id or target_hospital_id,
+            entity_type="clinical_record",
+            entity_id=record.id,
+            reason="Clinical record soft-deleted",
+        )
+
+    async def sign_off_record(
+        self, record_id: int, user_id: int, current_user: Any | None = None, hospital_id: int | None = None, **kwargs: Any
+    ) -> ClinicalRecordResponse:
+        target_hospital_id = hospital_id
+        if target_hospital_id is None and current_user is not None:
+            from app.core.dependencies import resolve_tenant_id
+            target_hospital_id = resolve_tenant_id(current_user)
+
+        record = await self.record_repo.get_by_id(record_id, hospital_id=target_hospital_id)
+        if not record:
+            raise NotFoundException(f"Clinical record with ID {record_id} not found")
+
+        if getattr(record, "is_finalized", False) and not getattr(record, "is_draft", False):
+            raise BadRequestException("Clinical record is already finalized and legally signed.")
+
+        # Find doctor strictly corresponding to the authenticated acting user (never fall back to record.doctor_id)
+        from datetime import datetime, timezone
+        from sqlalchemy import select
+        from app.core.exceptions import ForbiddenException
+        from app.models.doctor_model import Doctor
+
+        effective_hospital_id = target_hospital_id or record.hospital_id
+        doc_stmt = select(Doctor).where(Doctor.user_id == user_id)
+        if effective_hospital_id is not None:
+            doc_stmt = doc_stmt.where(Doctor.hospital_id == effective_hospital_id)
+        doc_res = await self.db.execute(doc_stmt)
+        doctor = doc_res.scalars().first()
+        if not doctor:
+            raise ForbiddenException(
+                "Only an authenticated, verified physician in this hospital can legally sign off a clinical record."
+            )
+        doctor_id = doctor.id
+
+        record.is_draft = False
+        record.is_finalized = True
+        record.signed_by_doctor_id = doctor_id
+        record.signed_at = datetime.now(timezone.utc)
+
+        record = await self.record_repo.update(record)
+        await self.audit_repo.create("sign_off", "clinical_records", user_id=user_id, resource_id=str(record.id))
+        from app.services.sync.change_capture import SyncChangeCaptureService
+        await SyncChangeCaptureService.emit_change(
+            self.db,
+            hospital_id=record.hospital_id or target_hospital_id,
+            entity_type="clinical_record",
+            entity_id=record.id,
+            operation_type="ONLINE_SIGN_OFF",
+            payload={
+                "id": record.id,
+                "patient_id": record.patient_id,
+                "doctor_id": record.doctor_id,
+                "is_draft": False,
+                "is_finalized": True,
+                "signed_by_doctor_id": record.signed_by_doctor_id,
+                "signed_at": record.signed_at.isoformat() if record.signed_at else None,
+            },
+        )
+        return self._to_response_schema(record)

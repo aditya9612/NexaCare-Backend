@@ -34,4 +34,5 @@ app/tests/test_exotel_voicebot_ws.py
 
 .env.development
 .env.testing
+.env.offline_sync_test
 .env.production.example

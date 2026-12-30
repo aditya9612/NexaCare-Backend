@@ -87,6 +87,17 @@ from app.models.email_model import (
     EmailMessage,
     EmailTemplate,
 )
+from app.models.sync_model import (
+    SyncDevice,
+    SyncTenantSequence,
+    SyncChangeLog,
+    SyncIdMapping,
+    SyncIdempotencyLog,
+    SyncConflict,
+    SyncAttachment,
+    NurseAttendancePunch,
+    SyncTriageAssessment,
+)
  
 __all__ = [
     "EmailBatch",
@@ -208,4 +219,13 @@ __all__ = [
     "NotificationSetting",
     "BillingSetting",
     "NurseSetting",
+    "SyncDevice",
+    "SyncTenantSequence",
+    "SyncChangeLog",
+    "SyncIdMapping",
+    "SyncIdempotencyLog",
+    "SyncConflict",
+    "SyncAttachment",
+    "NurseAttendancePunch",
+    "SyncTriageAssessment",
 ]

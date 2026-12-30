@@ -11,14 +11,26 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def _resolve_env_files() -> tuple[str, ...]:
+def _resolve_env_files(
+    env_override: str | None = None,
+    isolated_env_file: str | Path | None = None,
+) -> tuple[str, ...]:
     """
-    Determine which environment files to load in priority order:
-    1. .env.<environment> (if exists)
-    2. .env (if exists)
-    Environment is resolved from ENVIRONMENT or APP_ENV in os.environ, or pre-scanned from .env (default: 'development').
+    Determine which environment files to load in pydantic-settings precedence order.
+    Note: in pydantic-settings, LATER paths in env_file override EARLIER paths.
+    Priority (lowest to highest dotenv):
+      1. .env (base development configuration, if exists)
+      2. .env.<environment> (environment override, e.g. .env.testing, if exists)
+      3. Isolated sync test file (SYNC_TEST_ENV_FILE or .env.offline_sync_test when active)
+    OS environment variables always take highest precedence over all dotenv files.
     """
-    env = (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
+    if isolated_env_file is not None:
+        iso_path = Path(isolated_env_file)
+        if not iso_path.is_absolute():
+            iso_path = _PROJECT_ROOT / iso_path
+        return (str(iso_path),)
+
+    env = (env_override or os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
     if not env:
         dot_env_path = _PROJECT_ROOT / ".env"
         if dot_env_path.is_file():
@@ -40,10 +52,23 @@ def _resolve_env_files() -> tuple[str, ...]:
     if not env:
         env = "development"
 
-    candidates = [
-        _PROJECT_ROOT / f".env.{env}",
-        _PROJECT_ROOT / ".env",
-    ]
+    candidates: list[Path] = [_PROJECT_ROOT / ".env"]
+    env_specific = _PROJECT_ROOT / f".env.{env}"
+    if env_specific not in candidates:
+        candidates.append(env_specific)
+
+    sync_test_mode = os.environ.get("SYNC_TEST_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+    sync_test_env_file = (os.environ.get("SYNC_TEST_ENV_FILE") or "").strip()
+    if sync_test_env_file:
+        p = Path(sync_test_env_file)
+        if not p.is_absolute():
+            p = _PROJECT_ROOT / p
+        candidates.append(p)
+    elif sync_test_mode or env in ("test", "testing"):
+        iso_default = _PROJECT_ROOT / ".env.offline_sync_test"
+        if iso_default.is_file():
+            candidates.append(iso_default)
+
     resolved = [str(p) for p in candidates if p.is_file()]
     return tuple(resolved) if resolved else (str(_PROJECT_ROOT / ".env"),)
 
@@ -80,6 +105,14 @@ class Settings(BaseSettings):
     
     DATABASE_URL: str = "mysql+aiomysql://nexauser:nexa123@localhost/nexacare"
     DATABASE_URL_SYNC: str = "mysql+pymysql://nexauser:nexa123@localhost/nexacare"
+
+    # Isolated Offline-Sync test configuration markers (disabled / unset by default)
+    SYNC_TEST_MODE: bool = False
+    SYNC_TEST_ENV_FILE: str | None = None
+    SYNC_TEST_DB_USER: str | None = None
+    SYNC_TEST_DATABASE_URL: str | None = None
+    TEST_DATABASE_URL: str | None = None
+    ALEMBIC_DATABASE_URL: str | None = None
 
     
 
@@ -377,6 +410,19 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def load_isolated_settings(env_file: str | Path) -> Settings:
+    """Load an isolated Settings instance strictly from env_file + process env (never dev .env)."""
+    iso_path = Path(env_file)
+    if not iso_path.is_absolute():
+        iso_path = _PROJECT_ROOT / iso_path
+    return Settings(_env_file=str(iso_path), _env_file_encoding="utf-8")
+
+
+def create_fresh_settings() -> Settings:
+    """Instantiate Settings re-evaluating runtime os.environ and env file resolution dynamically."""
+    return Settings(_env_file=_resolve_env_files(), _env_file_encoding="utf-8")
 
 
 settings = get_settings()
